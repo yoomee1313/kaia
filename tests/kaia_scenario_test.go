@@ -2306,7 +2306,6 @@ func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.
 func cacheConfigForLivePruning() *blockchain.CacheConfig {
 	return &blockchain.CacheConfig{
 		ManagerConfig: state.ManagerConfig{
-			ArchiveMode:          false,
 			CacheSize:            0,
 			BlockInterval:        1,
 			TriesInMemory:        blockchain.DefaultTriesInMemory,
