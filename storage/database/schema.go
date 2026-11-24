@@ -109,6 +109,10 @@ const (
 	ChainConfigs
 	BadBlocks
 
+	BALs
+	BALReads
+	BALRange
+
 	tableIDSize // the number of tables; keep last
 )
 
@@ -198,6 +202,10 @@ var tables = [tableIDSize]table{
 	DatabaseVersion:         {"database version", "blockchain", MiscDB, "DatabaseVersion", ""},
 	ChainConfigs:            {"chain config", "blockchain", MiscDB, "klay-config-", ""},
 	BadBlocks:               {"bad blocks", "blockchain", MiscDB, "InvalidBlock", ""},
+
+	BALs:     {"block access list", "blockchain/state", BALDB, "j", ""},
+	BALReads: {"block access list reads", "blockchain/state", BALDB, "J", ""},
+	BALRange: {"stored block access lists", "blockchain/state", BALDB, "AccessListRange", ""},
 }
 
 // knownOverlaps are the pairs of tables whose prefixes are equal or one starts

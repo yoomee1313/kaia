@@ -58,6 +58,7 @@ const (
 	TxLookUpEntryDB
 	bridgeServiceDB
 	SnapshotDB
+	BALDB
 	// databaseEntryTypeSize should be the last item in this list!!
 	databaseEntryTypeSize
 )
@@ -76,6 +77,7 @@ var dbBaseDirs = [databaseEntryTypeSize]string{
 	"txlookup",
 	"bridgeservice",
 	"snapshot",
+	"bal",
 }
 
 // Sum of dbConfigRatio should be 100.
@@ -86,10 +88,11 @@ var dbConfigRatio = [databaseEntryTypeSize]int{
 	5,  // BodyDB
 	5,  // ReceiptsDB
 	40, // StateTrieDB
-	37, // StateTrieMigrationDB
+	35, // StateTrieMigrationDB
 	2,  // TXLookUpEntryDB
 	1,  // bridgeServiceDB
 	3,  // SnapshotDB
+	2,  // BALDB
 }
 
 // checkDBEntryConfigRatio checks if sum of dbConfigRatio is 100.
@@ -473,6 +476,7 @@ func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) kvStore {
 }
 
 func (dbm *databaseManager) Close() {
+
 	dbm.lockClose.Lock()
 	defer dbm.lockClose.Unlock()
 	dbm.closed = true
