@@ -1657,7 +1657,9 @@ func (s *StateDB) SetAccount(addr common.Address, acc account.Account, clearStor
 	prev := s.getStateObject(addr)
 	if prev == nil || clearStorage {
 		if pa != nil {
-			pa.SetStorageRoot(common.ExtHash{})
+			// The root of the empty storage trie the new object opens, so the
+			// root is not recomputed for it.
+			pa.SetStorageRoot(types.EmptyRootHash.ExtendZero())
 		}
 		newobj, _ := s.createObjectWithAccount(addr, acc)
 		newobj.touch() // sets the object to dirty

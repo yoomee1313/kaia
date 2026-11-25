@@ -168,6 +168,7 @@ func TestIntermediateLeaks(t *testing.T) {
 
 func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	addr := common.HexToAddress("0x1234")
+	slot := common.HexToHash("0x01")
 	newState := func() *StateDB {
 		stateDB, err := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
 		assert.NoError(t, err)
@@ -178,6 +179,7 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	t.Run("deleted object", func(t *testing.T) {
 		stateDB := newState()
 		stateDB.AddBalance(addr, big.NewInt(100))
+		stateDB.SetState(addr, slot, common.HexToHash("0x01"))
 		stateDB.Finalise(true, false)
 		assert.Contains(t, stateDB.stateObjectsDirtyStorage, addr)
 
@@ -195,6 +197,7 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	t.Run("recreated object", func(t *testing.T) {
 		stateDB := newState()
 		stateDB.AddBalance(addr, big.NewInt(100))
+		stateDB.SetState(addr, slot, common.HexToHash("0x01"))
 		stateDB.Finalise(true, false)
 		stateDB.SubBalance(addr, big.NewInt(100))
 		stateDB.Finalise(true, false)
@@ -208,6 +211,35 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 		assert.NotEqual(t, emptyRoot, root)
 		assert.Equal(t, root, committedRoot)
 	})
+
+	// An object whose storage trie was not written is marked only when its
+	// root is not the one of the trie, and the deferred root is the one set at
+	// once.
+	for _, tc := range []struct {
+		name   string
+		change func(*StateDB)
+		marked bool
+	}{
+		{"balance only", func(s *StateDB) { s.AddBalance(addr, big.NewInt(100)) }, false},
+		{"new contract without storage", func(s *StateDB) {
+			s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+			s.SetNonce(addr, 1)
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deferred, direct := newState(), newState()
+			tc.change(deferred)
+			tc.change(direct)
+			deferred.Finalise(true, false)
+			direct.Finalise(true, true)
+			if tc.marked {
+				assert.Contains(t, deferred.stateObjectsDirtyStorage, addr)
+			} else {
+				assert.NotContains(t, deferred.stateObjectsDirtyStorage, addr)
+			}
+			assert.Equal(t, direct.IntermediateRoot(true), deferred.IntermediateRoot(true))
+		})
+	}
 }
 
 // TestCopy tests that copying a statedb object indeed makes the original and
