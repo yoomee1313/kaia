@@ -424,6 +424,15 @@ func NewProtocolManager(config *params.ChainConfig, mode downloader.SyncMode, ne
 				return 0, nil
 			}
 			manager.acceptTxs.Store(1)
+			// An Amber block whose BAL came with it runs in parallel with
+			// the BAL, see BlockChain.ProvideAccessListWrites.
+			if bc, ok := manager.blockchain.(accessListWritesProvider); ok {
+				for _, b := range blocks {
+					if writes := manager.balSync.PropagatedWrites(b); writes != nil {
+						bc.ProvideAccessListWrites(b.Hash(), writes)
+					}
+				}
+			}
 			return manager.blockchain.InsertChain(blocks)
 		}
 		getBlock := blockchain.GetBlockByHash
@@ -1803,10 +1812,17 @@ func (pm *ProtocolManager) BroadcastBlock(block *types.Block) {
 	// Calculate the TD of the block (it's not imported yet, so block.Td is not valid)
 	td := new(big.Int).Add(block.BlockScore(), pm.blockchain.GetTd(block.ParentHash(), block.NumberU64()-1))
 	peersToSendBlock := pm.peers.SamplePeersToSendBlock(block, pm.nodetype)
+	// The BAL goes first, so that it is there when the block is inserted.
+	balsync.BroadcastBAL(pm.balSync, block, peersToSendBlock)
 	for _, peer := range peersToSendBlock {
 		peer.AsyncSendNewBlock(block, td)
 	}
-	balsync.BroadcastBAL(pm.balSync, block, peersToSendBlock)
+}
+
+// accessListWritesProvider is a chain that executes an Amber block in parallel
+// with the writes of its BAL, see BlockChain.ProvideAccessListWrites.
+type accessListWritesProvider interface {
+	ProvideAccessListWrites(hash common.Hash, writes *types.BlockAccessList)
 }
 
 // BroadcastBlockHash will propagate a blockHash to a subset of its peers.

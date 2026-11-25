@@ -31,6 +31,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hashchain"
+	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/networks/p2p"
 	"github.com/kaiachain/kaia/storage/database"
@@ -46,7 +47,10 @@ import (
 // hashes of the BALs of its segment of the BAL hash chain, which are fetched
 // from a peer and checked against the chain once per segment. A peer whose
 // data does not match is dropped.
-// New blocks are followed by their BAL when they are propagated.
+// New blocks are followed by their BAL when they are propagated. From Amber,
+// whose headers commit their BALs, a node sends the BAL with a block before it
+// inserts the block too: the one propagated to it, or the one it recorded as it
+// executed the block, so the BAL travels with the block from the producer.
 
 // SyncVersion is the first protocol version, kaia/69, that exchanges BALs.
 const SyncVersion = 69
@@ -129,8 +133,10 @@ type slimReceipt struct {
 	Logs    []*types.Log
 }
 
-// newBlockBAL follows a block a node inserted: its slim receipts and the
-// stored writes of its BAL, which a node applying BALs inserts it with.
+// newBlockBAL goes with a block: its slim receipts and the writes of its BAL,
+// which a node applying BALs inserts it with and a node executing it executes
+// it in parallel with. It follows a block the node inserted, or from Amber
+// comes with a block propagated to the node.
 type newBlockBAL struct {
 	Hash     common.Hash
 	Number   uint64
@@ -578,19 +584,35 @@ func (s *Sync) fetch(ctx context.Context, what string, holds func(*HistoryRange)
 	}
 }
 
-// BroadcastBAL sends the stored BAL and the receipts of an inserted block to
-// the kaia/69 peers among peers that did not send or get them yet.
+// RecentBALChain is a chain that keeps the BALs of the last Amber blocks it
+// executed, which its BAL history may not hold.
+type RecentBALChain interface {
+	RecentBALWrites(hash common.Hash) []byte
+}
+
+// BroadcastBAL sends the BAL and the receipts of a block to the kaia/69 peers
+// among peers that did not send or get them yet: those stored or recorded when
+// the block was inserted, or, for an Amber block not inserted yet, those
+// propagated with it once they match its header.
 func BroadcastBAL[P Conn](s *Sync, block *types.Block, peers []P) {
 	if s == nil {
 		return
 	}
 	hash, n := block.Hash(), block.NumberU64()
 	enc := s.db.ReadBAL(hash, n)
+	if c, ok := s.chain.(RecentBALChain); ok && enc == nil {
+		enc = c.RecentBALWrites(hash)
+	}
+	var slim []*slimReceipt
 	receipts := s.db.ReadReceipts(hash, n)
-	if enc == nil || (receipts == nil && block.Header().ReceiptHash != types.GetEmptyRootHash(block.Number())) {
+	if enc != nil && (receipts != nil || block.Header().ReceiptHash == types.GetEmptyRootHash(block.Number())) {
+		slim = slimReceipts(receipts)
+	} else if list, r, ok := s.PropagatedBAL(hash); ok && committed(block.Header(), list) {
+		enc, slim = list, r
+	} else {
 		return
 	}
-	m := &newBlockBAL{Hash: hash, Number: n, List: enc, Receipts: slimReceipts(receipts)}
+	m := &newBlockBAL{Hash: hash, Number: n, List: enc, Receipts: slim}
 	for _, p := range peers {
 		if p.GetVersion() < SyncVersion || !s.markKnown(p.GetID(), hash) {
 			continue
@@ -643,6 +665,31 @@ func (s *Sync) receive(conn Conn, m *newBlockBAL) {
 	}
 	s.received.Add(m.Hash, &propagated{list: m.List, receipts: m.Receipts})
 	s.signalTip()
+}
+
+// committed reports whether header commits enc, the encoded writes of a BAL,
+// as headers do from Amber.
+func committed(header *types.Header, enc []byte) bool {
+	return header.BlockAccessListHash != nil && crypto.Keccak256Hash(enc) == *header.BlockAccessListHash
+}
+
+// PropagatedWrites returns the writes of the BAL propagated with an Amber
+// block this node has not inserted, decoded, once they match its header; nil
+// if there are none. A node executing the block executes it in parallel with
+// them.
+func (s *Sync) PropagatedWrites(block *types.Block) *types.BlockAccessList {
+	if s == nil {
+		return nil
+	}
+	enc, _, ok := s.PropagatedBAL(block.Hash())
+	if !ok || !committed(block.Header(), enc) {
+		return nil
+	}
+	list, err := types.DecodeBAL(enc)
+	if err != nil {
+		return nil
+	}
+	return list
 }
 
 // PropagatedBAL returns the BAL and receipts propagated with a block this node

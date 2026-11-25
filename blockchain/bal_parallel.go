@@ -73,7 +73,26 @@ func (bc *BlockChain) ExecuteWithAccessList(ctx context.Context, block *types.Bl
 	if err != nil {
 		return nil, err
 	}
-	final, receipts, logs, usedGas, stats, err := sp.ProcessWithAccessList(ctx, block, parent, list, bc.vmConfig, ParallelExecutionWorkers, true)
+	return bc.executeInParallel(ctx, sp, block, parent, list, true)
+}
+
+// ExecuteWithAccessListWrites is ExecuteWithAccessList given the writes of
+// the list alone, such as the list propagated with a block, which the block
+// is checked against: the phases read what the list does not write from the
+// parent state.
+func (bc *BlockChain) ExecuteWithAccessListWrites(ctx context.Context, block *types.Block, parent *types.Header, writes *types.BlockAccessList) (*SpeculativeResult, error) {
+	if !bc.chainConfig.IsAmberForkEnabled(block.Number()) {
+		return nil, errors.New("block access list before the Amber hardfork")
+	}
+	sp, ok := bc.processor.(*StateProcessor)
+	if !ok {
+		return nil, errors.New("no state processor")
+	}
+	return bc.executeInParallel(ctx, sp, block, parent, writes, false)
+}
+
+func (bc *BlockChain) executeInParallel(ctx context.Context, sp *StateProcessor, block *types.Block, parent *types.Header, list *types.BlockAccessList, withReads bool) (*SpeculativeResult, error) {
+	final, receipts, logs, usedGas, stats, err := sp.ProcessWithAccessList(ctx, block, parent, list, bc.vmConfig, ParallelExecutionWorkers, withReads)
 	if err != nil {
 		return nil, err
 	}

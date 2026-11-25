@@ -29,6 +29,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hashchain"
+	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/datasync/downloader"
 	"github.com/kaiachain/kaia/networks/p2p"
 	"github.com/kaiachain/kaia/params"
@@ -250,6 +251,79 @@ func TestBALSyncPropagation(t *testing.T) {
 	server.receive(conn, &newBlockBAL{Hash: header.Hash(), Number: 2, List: []byte{0xc0}})
 	_, _, ok = server.PropagatedBAL(header.Hash())
 	require.False(t, ok, "the recorded BAL is kept")
+}
+
+// recentChain keeps the BALs of blocks it executed, see RecentBALChain.
+type recentChain struct {
+	balTestChain
+	recent map[common.Hash][]byte
+}
+
+func (c *recentChain) RecentBALWrites(hash common.Hash) []byte { return c.recent[hash] }
+
+// TestBALSyncAmberPropagation checks that a node sends the BAL of an Amber
+// block before inserting it, once the BAL matches the header, and the BAL it
+// recorded executing a block its history does not hold.
+func TestBALSyncAmberPropagation(t *testing.T) {
+	blockchain.InitDeriveSha(params.TestChainConfig.Copy())
+	list := &types.BlockAccessList{Accounts: []types.AccountChanges{{
+		Address:        common.Address{1},
+		BalanceChanges: []types.BalanceChange{{BlockAccessIndex: 1, PostBalance: big.NewInt(7)}},
+	}}}
+	enc, err := list.Writes().Encode()
+	require.NoError(t, err)
+	amberHeader := func(n int64, enc []byte) *types.Header {
+		h := &types.Header{Number: big.NewInt(n), ReceiptHash: types.GetEmptyRootHash(big.NewInt(n))}
+		if enc != nil {
+			hash := crypto.Keccak256Hash(enc)
+			h.BlockAccessListHash = &hash
+		}
+		return h
+	}
+	newPeer := func(s *Sync, id string) *sentConn {
+		p := &sentConn{id: id, version: SyncVersion}
+		s.peers[id] = &balPeer{conn: p, pending: make(map[uint64]chan interface{})}
+		return p
+	}
+	from := &loopConn{id: "from"}
+
+	// A relay forwards the BAL propagated with a block it did not insert.
+	relay := NewSync(database.NewMemoryDBManager(), &balTestChain{}, nil)
+	block := types.NewBlockWithHeader(amberHeader(5, enc))
+	relay.receive(from, &newBlockBAL{Hash: block.Hash(), Number: 5, List: enc})
+	got := relay.PropagatedWrites(block)
+	require.NotNil(t, got)
+	gotEnc, err := got.Encode()
+	require.NoError(t, err)
+	require.Equal(t, enc, gotEnc)
+	p := newPeer(relay, "p")
+	BroadcastBAL(relay, block, []*sentConn{p})
+	require.Equal(t, []sentMsg{{NewBlockBALMsg, &newBlockBAL{Hash: block.Hash(), Number: 5, List: enc}}}, p.sent)
+
+	// A BAL that does not match the header, or a block before Amber, whose
+	// header commits no BAL, is neither used nor forwarded.
+	other, err := (&types.BlockAccessList{}).Writes().Encode()
+	require.NoError(t, err)
+	for _, header := range []*types.Header{amberHeader(6, other), amberHeader(7, nil)} {
+		b := types.NewBlockWithHeader(header)
+		relay.receive(from, &newBlockBAL{Hash: b.Hash(), Number: header.Number.Uint64(), List: enc})
+		require.Nil(t, relay.PropagatedWrites(b), "block %d", header.Number)
+		q := newPeer(relay, "q"+header.Number.String())
+		BroadcastBAL(relay, b, []*sentConn{q})
+		require.Empty(t, q.sent, "block %d", header.Number)
+	}
+
+	// A node that executed a block sends the BAL it recorded.
+	header := amberHeader(8, enc)
+	b := types.NewBlockWithHeader(header)
+	chain := &recentChain{recent: map[common.Hash][]byte{b.Hash(): enc}}
+	producer := NewSync(database.NewMemoryDBManager(), chain, nil)
+	r := newPeer(producer, "r")
+	BroadcastBAL(producer, b, []*sentConn{r})
+	require.Equal(t, []sentMsg{{NewBlockBALMsg, &newBlockBAL{Hash: b.Hash(), Number: 8, List: enc, Receipts: slimReceipts(nil)}}}, r.sent)
+
+	var nilSync *Sync
+	require.Nil(t, nilSync.PropagatedWrites(b))
 }
 
 // TestBALSyncRange announces the held range and serves only what it holds.
