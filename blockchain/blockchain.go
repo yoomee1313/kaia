@@ -98,6 +98,7 @@ var (
 const (
 	maxFutureBlocks     = 256
 	maxAccessLists      = 8
+	maxRecentBALs       = 8
 	maxTimeFutureBlocks = 30
 )
 
@@ -189,6 +190,9 @@ type BlockChain struct {
 	// accessLists holds the block access lists given with blocks not inserted
 	// yet, by block hash, for InsertChain to execute them in parallel.
 	accessLists *lru.Cache
+	// recentBALs holds the lists of the last Amber blocks this node executed
+	// without one, by block hash, for it to send them with the blocks.
+	recentBALs *lru.Cache
 
 	txLookup atomic.Pointer[chainTxLookup]
 
@@ -226,6 +230,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 
 	futureBlocks, _ := lru.New(maxFutureBlocks)
 	accessLists, _ := lru.New(maxAccessLists)
+	recentBALs, _ := lru.New(maxRecentBALs)
 
 	if sealer == nil {
 		return nil, errors.New("consensus sealer is nil")
@@ -241,6 +246,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		vmConfig:        vmConfig,
 		specCache:       NewSpeculativeResultCache(),
 		accessLists:     accessLists,
+		recentBALs:      recentBALs,
 		parallelDBWrite: db.IsParallelDBWrite(),
 	}
 
@@ -627,15 +633,61 @@ func (bc *BlockChain) VMConfig() vm.Config {
 // execute the block and is not stored.
 func (bc *BlockChain) ProvideAccessList(hash common.Hash, list *types.BlockAccessList) {
 	if list != nil {
-		bc.accessLists.Add(hash, list)
+		bc.accessLists.Add(hash, &providedList{list: list})
 	}
 }
 
-func (bc *BlockChain) accessList(hash common.Hash) *types.BlockAccessList {
+// ProvideAccessListWrites gives the writes of the block access list of a
+// block from the Amber hardfork that is not inserted yet, such as the list
+// propagated with the block, so that InsertChain executes the block in
+// parallel with them. Unlike ProvideAccessList, the list is not a hint and
+// has no reads.
+func (bc *BlockChain) ProvideAccessListWrites(hash common.Hash, writes *types.BlockAccessList) {
+	if writes != nil {
+		bc.accessLists.Add(hash, &providedList{list: writes, writesOnly: true})
+	}
+}
+
+// providedList is a list given with ProvideAccessList or
+// ProvideAccessListWrites.
+type providedList struct {
+	list       *types.BlockAccessList
+	writesOnly bool
+}
+
+func (bc *BlockChain) accessList(hash common.Hash) *providedList {
 	if v, ok := bc.accessLists.Get(hash); ok {
-		return v.(*types.BlockAccessList)
+		return v.(*providedList)
 	}
 	return nil
+}
+
+// recentBAL is the list of a block kept in recentBALs, encoded once asked.
+type recentBAL struct {
+	once   sync.Once
+	list   *types.BlockAccessList
+	writes []byte
+}
+
+// RecentBALWrites returns the encoded writes of the block access list of one
+// of the last Amber blocks this node executed without a list, nil if it has
+// none. The node sends them with the block, as its BAL history may not hold
+// them.
+func (bc *BlockChain) RecentBALWrites(hash common.Hash) []byte {
+	v, ok := bc.recentBALs.Get(hash)
+	if !ok {
+		return nil
+	}
+	r := v.(*recentBAL)
+	r.once.Do(func() {
+		enc, err := r.list.Writes().Encode()
+		if err != nil {
+			logger.Warn("Failed to encode a block access list", "hash", hash, "err", err)
+			return
+		}
+		r.writes, r.list = enc, nil
+	})
+	return r.writes
 }
 
 // SpeculativeCache returns the speculative execution result cache.
@@ -1874,11 +1926,19 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 		// parallel with it. If that fails, it runs in order below, which
 		// decides whether it is valid.
 		var parallel bool
-		if list := bc.accessList(block.Hash()); !cacheHit && given == nil && list != nil && bc.chainConfig.IsAmberForkEnabled(block.Number()) {
+		if provided := bc.accessList(block.Hash()); !cacheHit && given == nil && provided != nil && bc.chainConfig.IsAmberForkEnabled(block.Number()) {
 			if err := bc.states.Settle(); err != nil {
 				return i, events, coalescedLogs, err
 			}
-			res, perr := bc.ExecuteWithAccessList(context.Background(), block, parent.Header(), list)
+			var (
+				res  *SpeculativeResult
+				perr error
+			)
+			if provided.writesOnly {
+				res, perr = bc.ExecuteWithAccessListWrites(context.Background(), block, parent.Header(), provided.list)
+			} else {
+				res, perr = bc.ExecuteWithAccessList(context.Background(), block, parent.Header(), provided.list)
+			}
 			if perr == nil {
 				validateStart = time.Now()
 				perr = bc.validator.ValidateStateWithCache(block, res)
@@ -1933,6 +1993,13 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 		}
 		afterValidate := time.Now()
 
+		// A live block from Amber executed without a list keeps its list
+		// for the node to send it with the block.
+		if len(chain) == 1 && given == nil && block.BAL() == nil && bc.chainConfig.IsAmberForkEnabled(block.Number()) {
+			if list := stateDB.BAL(); list != nil {
+				bc.recentBALs.Add(block.Hash(), &recentBAL{list: list})
+			}
+		}
 		// Write the block to the chain and get the writeResult.
 		// Pre-commit announcement is only worth its state copy for live
 		// single-block inserts; sync batches skip it.
