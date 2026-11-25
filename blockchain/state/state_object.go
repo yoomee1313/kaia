@@ -102,6 +102,10 @@ type stateObject struct {
 	// during the "update" phase of the state transition.
 	dirtyCode bool // true if the code was updated
 
+	// storageWritten is set when the storage trie is written and cleared when
+	// the storage root is set from it, see setStorageRoot.
+	storageWritten bool
+
 	// Flag whether the account was marked as self-destructed. The self-destructed account
 	// is still accessible in the scope of same transaction.
 	selfDestructed bool
@@ -412,6 +416,9 @@ func (s *stateObject) updateStorageTrie(db Database) Trie {
 		default:
 			s.setError(tr.TryUpdate(key[:], v))
 		}
+		if tr != nil {
+			s.storageWritten = true
+		}
 		// If state snapshotting is active, cache the data til commit
 		if s.db.snap != nil {
 			if storage == nil {
@@ -434,6 +441,7 @@ func (s *stateObject) updateStorageRoot(db Database) {
 			defer func(start time.Time) { s.db.StorageHashes += time.Since(start) }(time.Now())
 		}
 		acc.SetStorageRoot(s.storageTrie.HashExt())
+		s.storageWritten = false
 	}
 }
 
@@ -450,9 +458,16 @@ func (s *stateObject) setStorageRoot(updateStorageRoot bool, objectsToUpdate map
 				defer func(start time.Time) { s.db.StorageHashes += time.Since(start) }(time.Now())
 			}
 			acc.SetStorageRoot(s.storageTrie.HashExt())
+			s.storageWritten = false
 			return
 		}
 		// If updateStorageRoot == false, it just marks the object and updates its storage root later.
+		// An object whose storage trie was not written keeps its root, unless the root is not
+		// the one of the trie yet, as a new contract account starts with the zero hash. Hashing
+		// an unwritten trie only returns the hash of its root node.
+		if !s.storageWritten && s.storageTrie != nil && acc.GetStorageRoot() == s.storageTrie.HashExt() {
+			return
+		}
 		objectsToUpdate[s.Address()] = struct{}{}
 	}
 }
@@ -524,6 +539,7 @@ func (s *stateObject) deepCopy(db *StateDB) *stateObject {
 	stateObject.originStorage = s.originStorage.Copy()
 	stateObject.selfDestructed = s.selfDestructed
 	stateObject.dirtyCode = s.dirtyCode
+	stateObject.storageWritten = s.storageWritten
 	stateObject.deleted = s.deleted
 	stateObject.overlay = s.overlay
 	return stateObject
