@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"runtime"
 	"slices"
 	"sort"
 	"sync"
@@ -116,6 +117,10 @@ type StateDB struct {
 	// next recording starts reading the journal.
 	balRecorder *Recorder
 	balOffset   int
+
+	// errMu guards dbErr while objects update their storage tries in
+	// parallel, see FinaliseParallel.
+	errMu sync.Mutex
 
 	// Measurements gathered during execution for debugging purposes
 	AccountReads         time.Duration
@@ -274,6 +279,11 @@ func (s *StateDB) UnlockGCCachedNode() {
 
 // setError remembers the first non-nil error it is called with.
 func (s *StateDB) setError(err error) {
+	if err == nil {
+		return
+	}
+	s.errMu.Lock()
+	defer s.errMu.Unlock()
 	if s.dbErr == nil {
 		s.dbErr = err
 	}
@@ -1220,6 +1230,7 @@ func (s *StateDB) GetRefund() uint64 {
 // and clears the journal as well as the refunds.
 func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 	stateDB.balRecorder.Finalise(stateDB.balChanges(true, deleteEmptyObjects))
+	batch := stateDB.newAccountBatch(len(stateDB.journal.dirties))
 	for addr := range stateDB.journal.dirties {
 		so, exist := stateDB.stateObjects[addr]
 		if !exist {
@@ -1233,7 +1244,12 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 		}
 
 		if so.selfDestructed || (deleteEmptyObjects && so.empty()) {
-			stateDB.deleteStateObject(so)
+			if batch != nil {
+				so.deleted = true
+				batch.deletes = append(batch.deletes, so)
+			} else {
+				stateDB.deleteStateObject(so)
+			}
 
 			// If state snapshotting is active, also mark the destruction there.
 			// Note, we can't do this only at the end of a block because multiple
@@ -1243,20 +1259,35 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 		} else {
 			so.updateStorageTrie(stateDB.db)
 			so.setStorageRoot(setStorageRoot, stateDB.stateObjectsDirtyStorage)
-			stateDB.updateStateObject(so)
+			if batch != nil {
+				batch.updates = append(batch.updates, so)
+			} else {
+				stateDB.updateStateObject(so)
+			}
 		}
 		so.created = false
 		stateDB.stateObjectsDirty[addr] = struct{}{}
+	}
+	if batch != nil {
+		batch.apply(stateDB)
 	}
 	// Invalidate journal because reverting across transactions is not allowed.
 	stateDB.clearJournalAndRefund()
 
 	if setStorageRoot && len(stateDB.stateObjectsDirtyStorage) > 0 {
+		batch := stateDB.newAccountBatch(len(stateDB.stateObjectsDirtyStorage))
 		for addr := range stateDB.stateObjectsDirtyStorage {
 			if so := stateDB.getStateObject(addr); so != nil {
 				so.updateStorageRoot(stateDB.db)
-				stateDB.updateStateObject(so)
+				if batch != nil {
+					batch.updates = append(batch.updates, so)
+				} else {
+					stateDB.updateStateObject(so)
+				}
 			}
+		}
+		if batch != nil {
+			batch.apply(stateDB)
 		}
 		stateDB.stateObjectsDirtyStorage = make(map[common.Address]struct{})
 	}
@@ -1647,23 +1678,51 @@ func (s *StateDB) HashStorages(workers int) {
 		}
 	}
 	s.stateObjectsDirtyStorage = make(map[common.Address]struct{})
+	eachObject(objs, workers, func(so *stateObject) { so.updateStorageRoot(s.db) })
+	for _, so := range objs {
+		s.updateStateObject(so)
+	}
+}
 
-	// Each object hashes its own storage trie, so they do not share state.
+// FinaliseParallel finalises the state as Finalise does, after updating the
+// storage tries of the objects it keeps, and hashing them with setStorageRoot,
+// on up to workers goroutines. With a snapshot, whose storage maps the objects
+// share, it is Finalise.
+func (s *StateDB) FinaliseParallel(deleteEmptyObjects, setStorageRoot bool, workers int) {
+	if s.snap == nil && workers > 1 {
+		objs := make([]*stateObject, 0, len(s.journal.dirties))
+		for addr := range s.journal.dirties {
+			so, ok := s.stateObjects[addr]
+			if !ok || so.selfDestructed || (deleteEmptyObjects && so.empty()) || len(so.dirtyStorage) == 0 {
+				continue
+			}
+			objs = append(objs, so)
+		}
+		eachObject(objs, workers, func(so *stateObject) {
+			so.updateStorageTrie(s.db)
+			if setStorageRoot {
+				so.updateStorageRoot(s.db)
+			}
+		})
+	}
+	s.Finalise(deleteEmptyObjects, setStorageRoot)
+}
+
+// eachObject calls fn for each object on up to workers goroutines. Each
+// object has its own storage trie, so they do not share state.
+func eachObject(objs []*stateObject, workers int, fn func(*stateObject)) {
 	var (
 		wg   sync.WaitGroup
 		next atomic.Int64
 	)
-	for range max(1, workers) {
+	for range max(1, min(workers, len(objs))) {
 		wg.Go(func() {
 			for i := int(next.Add(1) - 1); i < len(objs); i = int(next.Add(1) - 1) {
-				objs[i].updateStorageRoot(s.db)
+				fn(objs[i])
 			}
 		})
 	}
 	wg.Wait()
-	for _, so := range objs {
-		s.updateStateObject(so)
-	}
 }
 
 // ApplyBAL writes the final values of a block access list to the state, which
@@ -1674,6 +1733,7 @@ func (s *StateDB) ApplyBAL(list *types.BlockAccessList) error {
 	if err := Apply(s, list); err != nil {
 		return err
 	}
+	s.FinaliseParallel(true, true, runtime.NumCPU())
 	s.IntermediateRoot(true)
 	return CheckStorageRoots(s, list)
 }
@@ -1686,7 +1746,7 @@ func (s *StateDB) ApplyBALUnchecked(list *types.BlockAccessList) error {
 	if err := Apply(s, list); err != nil {
 		return err
 	}
-	s.Finalise(true, false)
+	s.FinaliseParallel(true, false, runtime.NumCPU())
 	return nil
 }
 
