@@ -17,12 +17,14 @@
 package work
 
 import (
+	"context"
 	"errors"
 	"sync"
 
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus"
 	"github.com/kaiachain/kaia/event"
@@ -47,6 +49,7 @@ type DefaultExecutor struct {
 	chain    BlockChain
 	signer   types.Signer
 	nodeAddr common.Address
+	vmConfig vm.Config
 
 	// Current execution state
 	state    *state.StateDB
@@ -56,7 +59,7 @@ type DefaultExecutor struct {
 	logs     []*types.Log
 	usedGas  uint64
 
-	// exec runs the block, from Execute or ExecuteTransactions to FinalizeState.
+	// exec runs the block of the proposer, from Execute to FinalizeState.
 	exec *blockchain.BlockExecution
 
 	// Transaction bundling modules for gasless transactions
@@ -67,12 +70,16 @@ type DefaultExecutor struct {
 }
 
 // NewDefaultExecutor creates a new DefaultExecutor instance.
-func NewDefaultExecutor(config *params.ChainConfig, chain BlockChain, nodeAddr common.Address) *DefaultExecutor {
+// vmConfig controls EVM behavior during execution — pass the chain's vmConfig
+// so that speculative execution produces identical results to Process(),
+// including internal transaction traces when EnableInternalTxTracing is set.
+func NewDefaultExecutor(config *params.ChainConfig, chain BlockChain, nodeAddr common.Address, vmConfig vm.Config) *DefaultExecutor {
 	return &DefaultExecutor{
 		config:   config,
 		chain:    chain,
 		nodeAddr: nodeAddr,
 		signer:   types.MakeSigner(config, nil),
+		vmConfig: vmConfig,
 	}
 }
 
@@ -86,6 +93,7 @@ func (e *DefaultExecutor) Clone() consensus.Executor {
 		chain:             e.chain,
 		nodeAddr:          e.nodeAddr,
 		signer:            e.signer,
+		vmConfig:          e.vmConfig,
 		txBundlingModules: e.txBundlingModules,
 	}
 }
@@ -141,17 +149,20 @@ func (e *DefaultExecutor) Execute(txs *types.TransactionsByPriceAndNonce, mux *e
 	e.receipts = task.Receipts()
 	e.usedGas = e.header.GasUsed
 
-	return e.buildResult(), nil
+	// Execute (proposer path) does not collect internal tx traces;
+	// they are only needed for the speculative validation path.
+	return e.buildResult(nil), nil
 }
 
-// ExecuteTransactions executes the given transactions in the provided order
+// ProcessBlock executes the given transactions in the provided order
 // without re-sorting. This is the validator-path primitive used during
 // speculative execution of a received pre-prepare block.
 //
-// It runs the block like StateProcessor.Process, through a
-// blockchain.BlockExecution, but excludes FinalizeState — the caller must
-// invoke FinalizeState separately after this returns.
-func (e *DefaultExecutor) ExecuteTransactions(txs []*types.Transaction) (*consensus.ExecutionResult, error) {
+// Delegates to the same Process() that InsertChain uses. This runs
+// InitializeState + ApplyTransaction×N + FinalizeState in one call,
+// producing results identical to the normal block insertion path.
+// The caller must NOT call FinalizeState separately.
+func (e *DefaultExecutor) ProcessBlock(ctx context.Context, txs []*types.Transaction) (*consensus.ExecutionResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -159,31 +170,28 @@ func (e *DefaultExecutor) ExecuteTransactions(txs []*types.Transaction) (*consen
 		return nil, ErrExecutorNotInitialized
 	}
 
-	// Extract the block proposer from the header seal — must match
-	// StateProcessor.Process so COINBASE and reward distribution are identical.
-	// Using e.nodeAddr here would be wrong: the local validator is not
-	// necessarily the proposer of this block.
-	author, _ := e.chain.Sealer().Author(e.header)
+	// Construct a block preserving the exact header from ResetWithState.
+	// WithBody copies the header without modifying any fields (unlike NewBlock
+	// which rewrites TxHash/ReceiptHash). This ensures block.Hash() matches
+	// the proposed block's hash for correct SetTxContext behavior inside Process.
+	block := types.NewBlockWithHeader(e.header).WithBody(txs)
 
-	exec, err := blockchain.BeginBlockExecution(e.chain, e.config, e.header, e.state, blockchain.BlockExecutionConfig{
-		Author: author,
-	})
-	if err != nil {
-		return nil, err
-	}
-	receipts, allLogs, _, err := exec.ApplyTxs(txs)
+	// Delegate to Process() — the same function InsertChain uses.
+	receipts, logs, usedGas, internalTxTraces, procStats, err := e.chain.Processor().Process(ctx, block, e.state, e.vmConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	e.exec = exec
-	e.header.GasUsed = exec.UsedGas()
 	e.txs = txs
 	e.receipts = receipts
-	e.logs = allLogs
-	e.usedGas = exec.UsedGas()
+	e.logs = logs
+	e.usedGas = usedGas
 
-	return e.buildResult(), nil
+	result := e.buildResult(internalTxTraces)
+	result.BeforeApplyTxs = procStats.BeforeApplyTxs
+	result.AfterApplyTxs = procStats.AfterApplyTxs
+	result.AfterFinalize = procStats.AfterFinalize
+	return result, nil
 }
 
 // FinalizeState runs post-transaction state modifications and assembles final block.
@@ -197,19 +205,20 @@ func (e *DefaultExecutor) FinalizeState(result *consensus.ExecutionResult) (*typ
 	if result == nil {
 		return nil, errors.New("execution result is nil")
 	}
-	if e.exec == nil {
-		return nil, ErrExecutorNotInitialized
+	if e.exec != nil {
+		return e.exec.Finish(result.Txs, result.Receipts)
 	}
-	return e.exec.Finish(result.Txs, result.Receipts)
+	return e.chain.Processor().FinalizeState(e.header, result.State, result.Txs, result.Receipts)
 }
 
 // buildResult builds and returns the current execution result.
-func (e *DefaultExecutor) buildResult() *consensus.ExecutionResult {
+func (e *DefaultExecutor) buildResult(internalTxTraces []*vm.InternalTxTrace) *consensus.ExecutionResult {
 	return &consensus.ExecutionResult{
-		State:    e.state,
-		Receipts: e.receipts,
-		Logs:     e.logs,
-		UsedGas:  e.usedGas,
-		Txs:      e.txs,
+		State:            e.state,
+		Receipts:         e.receipts,
+		Logs:             e.logs,
+		UsedGas:          e.usedGas,
+		Txs:              e.txs,
+		InternalTxTraces: internalTxTraces,
 	}
 }

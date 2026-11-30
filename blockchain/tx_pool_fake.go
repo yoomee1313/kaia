@@ -18,6 +18,7 @@ package blockchain
 
 import (
 	"errors"
+	"math"
 	"math/big"
 
 	"github.com/kaiachain/kaia/blockchain/types"
@@ -59,6 +60,7 @@ func (*FakeTxPool) SetGasPrice(*big.Int)                      {}
 func (*FakeTxPool) Stop()                                     {}
 func (*FakeTxPool) Get(common.Hash) *types.Transaction        { return nil }
 func (*FakeTxPool) Stats() (int, int)                         { return 0, 0 }
+func (*FakeTxPool) CurrentBlockNumber() uint64                { return math.MaxUint64 }
 func (*FakeTxPool) StartSpamThrottler(*ThrottlerConfig) error { return errTxPoolDisabled }
 func (*FakeTxPool) StopSpamThrottler()                        {}
 

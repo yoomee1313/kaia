@@ -21,6 +21,7 @@
 package cn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -144,7 +145,7 @@ func (cn *CN) stateAtBlock(block *types.Block, reexec uint64, base *state.StateD
 		if current = cn.blockchain.GetBlockByNumber(next); current == nil {
 			return fail(fmt.Errorf("block #%d not found", next))
 		}
-		_, _, _, _, _, err := cn.blockchain.Processor().Process(current, statedb, vm.Config{})
+		_, _, _, _, _, err := cn.blockchain.Processor().Process(context.Background(), current, statedb, vm.Config{})
 		if err != nil {
 			return fail(fmt.Errorf("processing block %d failed: %v", current.NumberU64(), err))
 		}

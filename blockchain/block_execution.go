@@ -17,6 +17,7 @@
 package blockchain
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -135,7 +136,7 @@ func (e *BlockExecution) Finish(txs []*types.Transaction, receipts types.Receipt
 // state opened ForApply.
 func (bc *BlockChain) processBlock(block *types.Block, receipts types.Receipts, statedb *state.StateDB) (types.Receipts, []*types.Log, uint64, []*vm.InternalTxTrace, ProcessStats, error) {
 	if block.BAL() == nil {
-		return bc.processor.Process(block, statedb, bc.vmConfig)
+		return bc.processor.Process(context.Background(), block, statedb, bc.vmConfig)
 	}
 	stats := ProcessStats{BeforeApplyTxs: time.Now()}
 	receipts, logs, usedGas, err := bc.applyBALBlock(block, receipts, statedb)

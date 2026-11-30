@@ -421,6 +421,21 @@ func (tx *Transaction) WithoutBlobTxSidecar() *Transaction {
 	return cpy
 }
 
+// CopySenderFrom transplants the cached sender (and fee-payer) from a same-hash twin.
+func (tx *Transaction) CopySenderFrom(src *Transaction) {
+	if src == nil || src == tx {
+		return
+	}
+	if v := src.from.Load(); v != nil {
+		tx.from.Store(v)
+	}
+	if tx.IsFeeDelegatedTransaction() {
+		if v := src.feePayer.Load(); v != nil {
+			tx.feePayer.Store(v)
+		}
+	}
+}
+
 // WithBlobTxSidecar returns a copy of tx with the blob sidecar added.
 func (tx *Transaction) WithBlobTxSidecar(sideCar *BlobTxSidecar) *Transaction {
 	blobtx, ok := tx.GetTxInternalData().(*TxInternalDataEthereumBlob)
@@ -1227,6 +1242,15 @@ func (t *TransactionsByPriceAndNonce) Pop() {
 // than calling peek and checking for nil return.
 func (t *TransactionsByPriceAndNonce) Empty() bool {
 	return len(t.heads) == 0
+}
+
+// Len returns the total number of transactions remaining in the set.
+func (t *TransactionsByPriceAndNonce) Len() int {
+	n := len(t.heads)
+	for _, txs := range t.txs {
+		n += len(txs)
+	}
+	return n
 }
 
 // Clear removes the entire content of the heap.
