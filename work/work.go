@@ -68,6 +68,9 @@ type TxPool interface {
 	// NewTxsEvent and send events to the given channel.
 	SubscribeNewTxsEvent(chan<- blockchain.NewTxsEvent) event.Subscription
 
+	// CurrentBlockNumber returns the head block number the pool last reset to.
+	CurrentBlockNumber() uint64
+
 	GetPendingNonce(addr common.Address) uint64
 	AddLocal(tx *types.Transaction) error
 	GasPrice() *big.Int
@@ -169,7 +172,7 @@ func (self *Miner) Start() {
 		logger.Info("Starting mining operation")
 	}
 	self.worker.start()
-	// commitNewWork() is triggered by NewSequenceEvent from startNewRound()
+	// New work is triggered by NewSequenceEvent from startNewRound().
 }
 
 func (self *Miner) Stop() {
@@ -253,6 +256,7 @@ type BlockChain interface {
 	ContractCode(hash common.Hash) ([]byte, error)
 	ContractCodeWithPrefix(hash common.Hash) ([]byte, error)
 	Config() *params.ChainConfig
+	VMConfig() vm.Config
 	State() (*state.StateDB, error)
 	Rollback(chain []common.Hash)
 	InsertReceiptChain(blockChain types.Blocks, receiptChain []types.Receipts) (int, error)
@@ -292,6 +296,7 @@ type BlockChain interface {
 	Validator() blockchain.Validator
 	HasBadBlock(hash common.Hash) bool
 	ValidateProposalExecution(block *types.Block) error
+	TxLookup() func(common.Hash) *types.Transaction
 	WriteBlockWithState(block *types.Block, receipts []*types.Receipt, stateDB *state.StateDB) (blockchain.WriteResult, error)
 	PostChainEvents(events []interface{}, logs []*types.Log)
 	ApplyTransaction(config *params.ChainConfig, author *common.Address, statedb *state.StateDB, header *types.Header, tx *types.Transaction, usedGas *uint64, cfg *vm.Config) (*types.Receipt, *vm.InternalTxTrace, error)

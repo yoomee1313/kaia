@@ -24,6 +24,7 @@ package blockchain
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/binary"
 	"encoding/json"
@@ -33,10 +34,9 @@ import (
 	"math/rand"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
-
-	"sync/atomic"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/holiman/uint256"
@@ -319,7 +319,7 @@ func testBlockChainImport(chain types.Blocks, blockchain *BlockChain) error {
 		if err != nil {
 			return err
 		}
-		receipts, _, usedGas, _, _, err := blockchain.Processor().Process(block, statedb, vm.Config{})
+		receipts, _, usedGas, _, _, err := blockchain.Processor().Process(context.Background(), block, statedb, vm.Config{})
 		if err != nil {
 			blockchain.reportBlock(block, receipts, err)
 			return err
@@ -3102,7 +3102,7 @@ func TestBALStateAt(t *testing.T) {
 	sdb, err := chain.StateAt(headers[4])
 	require.NoError(t, err)
 	require.True(t, sdb.ReadOnly())
-	receipts, _, usedGas, _, _, err := chain.Processor().Process(blocks[4], sdb, vm.Config{})
+	receipts, _, usedGas, _, _, err := chain.Processor().Process(context.Background(), blocks[4], sdb, vm.Config{})
 	require.NoError(t, err)
 	require.Equal(t, blocks[4].GasUsed(), usedGas)
 	wantReceipts, err := rlp.EncodeToBytes(chain.GetReceiptsByBlockHash(blocks[4].Hash()))

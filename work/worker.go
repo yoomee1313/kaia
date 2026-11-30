@@ -60,6 +60,9 @@ const (
 	chainSideChanSize = 10
 	// maxResendSize is the size of resending transactions to peer in order to prevent the txs from missing.
 	maxResendTxSize = 1000
+	// maxPoolResetWait bounds how long commitNewWork waits for the txpool to
+	// reset to the parent block before snapshotting pending transactions.
+	maxPoolResetWait = 100 * time.Millisecond
 )
 
 var (
@@ -170,10 +173,9 @@ type worker struct {
 	executionModules  []kaiax.ExecutionModule
 	txBundlingModules []builder.TxBundlingModule
 
-	// Channels for consensus-worker communication
-	// finalizeCh receives finalized block results for DB write and broadcast
+	// finalizeCh receives finalized block results for DB write and broadcast.
 	finalizeCh <-chan *consensus.ExecutionResult
-	// newSequenceSub receives signals when a new block sequence starts (not round change)
+	// newSequenceSub receives new-sequence signals and lazy round-change build requests.
 	newSequenceSub *event.TypeMuxSubscription
 	// Pending work context for async execution
 	pendingWork      *Task
@@ -248,7 +250,7 @@ func (self *worker) start() {
 
 	self.mining.Store(1)
 
-	executor := NewDefaultExecutor(self.config, self.chain, self.nodeAddr)
+	executor := NewDefaultExecutor(self.config, self.chain, self.nodeAddr, self.chain.VMConfig())
 	executor.SetTxBundlingModules(self.txBundlingModules)
 	self.engine.Start(self.chain, executor)
 }
@@ -305,7 +307,12 @@ func (self *worker) update() {
 			self.handleFinalizedBlock(result)
 
 		// Handle new sequence event from consensus - start mining next block
-		case <-self.newSequenceSub.Chan():
+		case ev := <-self.newSequenceSub.Chan():
+			// Only the proposer builds a block (non-proposers rely on speculative
+			// execution of the received proposal).
+			if req, ok := ev.Data.(consensus.NewSequenceEvent); ok && !req.IsProposer {
+				continue
+			}
 			self.commitNewWork()
 
 			// TODO-Klaytn-Issue264 If we are using istanbul BFT, then we always have a canonical chain.
@@ -358,6 +365,21 @@ func (self *worker) waitForIdealBlockTime(parent *types.Block) {
 	}
 }
 
+// waitPoolReset blocks until the txpool has reset to the parent block, so the
+// pending snapshot excludes its mined txs. Normally immediate (the pool resets
+// on ChainPreCommitEvent during the block write); bounded to never stall mining.
+func (self *worker) waitPoolReset(parent *types.Block) {
+	start := time.Now()
+	for self.backend.TxPool().CurrentBlockNumber() < parent.NumberU64() {
+		if time.Since(start) > maxPoolResetWait {
+			logger.Warn("TxPool reset wait timed out, pending snapshot may be stale",
+				"parent", parent.NumberU64(), "poolHead", self.backend.TxPool().CurrentBlockNumber())
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func (self *worker) commitNewWork() {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -380,9 +402,14 @@ func (self *worker) commitNewWork() {
 		}
 	}
 
-	// Wait for ideal block time to ensure consistent block intervals
+	// Wait for the ideal block time to keep block intervals consistent and the
+	// header timestamp valid. After a round change this is a no-op in practice
+	// (the round-change timeout already exceeds the block interval), matching
+	// istanbul's behavior of always proposing a normally-timed block.
 	self.waitForIdealBlockTime(parent)
 	tstart := time.Now()
+
+	self.waitPoolReset(parent)
 
 	var pending map[common.Address]types.Transactions
 	var err error
@@ -435,8 +462,7 @@ func (self *worker) commitNewWork() {
 		header.ExcessBlobGas = &excessBlobGas
 	}
 	// Could potentially happen if starting to mine in an odd state.
-	err = self.makeCurrent(parent, header)
-	if err != nil {
+	if err := self.makeCurrent(parent, header); err != nil {
 		logger.Error("Failed to create mining context", "err", err)
 		return
 	}
@@ -472,6 +498,8 @@ func (self *worker) handleFinalizedBlock(result *consensus.ExecutionResult) {
 
 	if result == nil || result.Block == nil {
 		// Not the proposer - block will be received via ChainHeadEvent
+		self.pendingWork = nil
+		self.finalizeCh = nil
 		logger.Debug("Not proposer, waiting for block via ChainHeadEvent")
 		return
 	}
@@ -648,15 +676,15 @@ func (env *Task) ApplyTransactions(txs *types.TransactionsByPriceAndNonce, bc Bl
 		}
 	}
 
-	var (
-		arrayTxs                 = builder.Arrayify(txs)
-		incorporatedTxs, bundles = builder.ExtractBundlesAndIncorporate(arrayTxs, txBundlingModules)
-		totalTxs                 = len(incorporatedTxs)
-		totalBundles             = len(bundles)
-		coalescedLogs            []*types.Log
-	)
+	// Capture first tx hash and total count before heap draining.
+	totalTxs := txs.Len()
+	var firstTxHash common.Hash
+	if txs.Peek() != nil {
+		firstTxHash = txs.Peek().Hash()
+	}
 
-	// Limit the execution time of all transactions in a block
+	// Limit the execution time of all transactions in a block.
+	// Timer covers Arrayify + ExtractBundles + CommitTransactionLoop.
 	var abort int32 = 0                   // To break the below `CommitTransactionLoop` for loop when timed out
 	var isExecutingBundleTxs atomic.Int32 // To wait for abort while the bundle is running
 	chDone := make(chan bool)             // To stop the goroutine below when processing txs is completed
@@ -690,12 +718,12 @@ func (env *Task) ApplyTransactions(txs *types.TransactionsByPriceAndNonce, bc Bl
 				if env.tcount > 0 && isExecutingBundleTxs.Load() == 0 {
 					// The total time limit reached, thus we stop the currently running EVM.
 					evm.Cancel(vm.CancelByTotalTimeLimit)
-				} else if env.tcount == 0 && len(arrayTxs) > 0 {
+				} else if env.tcount == 0 && totalTxs > 0 {
 					// Case 'Single long tx':
 					//   T0 (executing tx) ------- T_limit --> abort=1 (but let T0 finish)
 					//   Result: tcount=0 → Log "A single transaction exceeds limit" and "unexecuted transactions due to time limit"
 					//
-					logger.Warn("A single transaction exceeds total time limit", "hash", arrayTxs[0].Hash().String())
+					logger.Warn("A single transaction exceeds total time limit", "hash", firstTxHash.String())
 					tooLongTxCounter.Inc(1)
 				}
 				evm = nil
@@ -707,6 +735,13 @@ func (env *Task) ApplyTransactions(txs *types.TransactionsByPriceAndNonce, bc Bl
 		RunningEVM: chEVM,
 	}
 	exec := env.exec.WithVMConfig(vmConfig)
+
+	txLimit := params.BlockGenerationTxLimit
+	arrayTxs := builder.ArrayifyByCount(txs, txLimit)
+	incorporatedTxs, bundles := builder.ExtractBundlesAndIncorporate(arrayTxs, txBundlingModules)
+	totalBundles := len(bundles)
+
+	var coalescedLogs []*types.Log
 
 	var numTxsChecked int64 = 0
 	var numTxsNonceTooLow int64 = 0
@@ -744,6 +779,9 @@ CommitTransactionLoop:
 				builder.PopTxs(&incorporatedTxs, numShift, &bundles, env.signer)
 				continue
 			}
+		}
+		if txLimit > 0 && numTxsChecked+int64(numShift) > int64(txLimit) {
+			break
 		}
 
 		tx, err := txOrGen.GetTx(env.state.GetNonce(nodeAddr))
@@ -881,7 +919,6 @@ CommitTransactionLoop:
 			)
 		}
 	}
-
 	// Update the number of transactions checked and dropped during ApplyTransactions.
 	checkedTxsGauge.Update(numTxsChecked)
 	nonceTooLowTxsGauge.Update(numTxsNonceTooLow)

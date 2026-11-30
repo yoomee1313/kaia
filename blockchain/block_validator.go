@@ -553,12 +553,22 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 // itself. ValidateState returns a database batch if the validation was a success
 // otherwise nil and an error is returned.
 func (v *BlockValidator) ValidateState(block, parent *types.Block, statedb *state.StateDB, receipts types.Receipts, usedGas uint64) error {
-	if err := validateReceipts(block, receipts, usedGas); err != nil {
+	return validateState(block, types.CreateBloom(receipts), types.DeriveReceiptsRoot(receipts, block.Number()), statedb.IntermediateRoot(true), usedGas)
+}
+
+// ValidateStateWithCache performs the same checks as ValidateState but reuses
+// the bloom and receipt root that were computed during speculative execution.
+func (v *BlockValidator) ValidateStateWithCache(block *types.Block, cached *SpeculativeResult) error {
+	return validateState(block, cached.Bloom, cached.ReceiptHash, cached.State.IntermediateRoot(true), cached.UsedGas)
+}
+
+func validateState(block *types.Block, bloom types.Bloom, receiptHash, root common.Hash, usedGas uint64) error {
+	if err := checkReceipts(block, bloom, receiptHash, usedGas); err != nil {
 		return err
 	}
 	// Validate the state root against the received state root and throw
 	// an error if they don't match.
-	if root := statedb.IntermediateRoot(true); block.Root() != root {
+	if root != block.Root() {
 		return fmt.Errorf("invalid merkle root (remote: %x local: %x)", block.Root(), root)
 	}
 	return nil
@@ -567,20 +577,19 @@ func (v *BlockValidator) ValidateState(block, parent *types.Block, statedb *stat
 // validateReceipts checks the gas used, bloom and receipts root of a block
 // against its receipts.
 func validateReceipts(block *types.Block, receipts types.Receipts, usedGas uint64) error {
+	return checkReceipts(block, types.CreateBloom(receipts), types.DeriveReceiptsRoot(receipts, block.Number()), usedGas)
+}
+
+func checkReceipts(block *types.Block, bloom types.Bloom, receiptHash common.Hash, usedGas uint64) error {
 	header := block.Header()
 	if block.GasUsed() != usedGas {
 		return fmt.Errorf("invalid gas used (remote: %d local: %d)", block.GasUsed(), usedGas)
 	}
-	// Validate the received block's bloom with the one derived from the generated receipts.
-	// For valid blocks this should always validate to true.
-	rbloom := types.CreateBloom(receipts)
-	if rbloom != header.Bloom {
-		return fmt.Errorf("invalid bloom (remote: %x  local: %x)", header.Bloom, rbloom)
+	if bloom != header.Bloom {
+		return fmt.Errorf("invalid bloom (remote: %x local: %x)", header.Bloom, bloom)
 	}
-	// Tre receipt Trie's root (R = (Tr [[H1, R1], ... [Hn, R1]]))
-	receiptSha := types.DeriveReceiptsRoot(receipts, block.Number())
-	if receiptSha != header.ReceiptHash {
-		return fmt.Errorf("invalid receipt root hash (remote: %x local: %x)", header.ReceiptHash, receiptSha)
+	if receiptHash != header.ReceiptHash {
+		return fmt.Errorf("invalid receipt root hash (remote: %x local: %x)", header.ReceiptHash, receiptHash)
 	}
 	return nil
 }

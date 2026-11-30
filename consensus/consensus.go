@@ -80,6 +80,12 @@ type ChainReader interface {
 
 	// StateAt retrieves the statedb of the block of header, to read it
 	StateAt(header *types.Header) (*state.StateDB, error)
+
+	// States returns the manager of the states of the chain.
+	States() *state.Manager
+
+	// TxLookup returns the optional hash→tx resolver used by sender warming.
+	TxLookup() func(common.Hash) *types.Transaction
 }
 
 // ChainContext extends ChainReader with transaction execution capability.
@@ -171,4 +177,8 @@ type Handler interface {
 
 	// SetBroadcaster sets the broadcaster to send message to peers
 	SetBroadcaster(Broadcaster)
+}
+
+type NewSequenceEvent struct {
+	IsProposer bool
 }

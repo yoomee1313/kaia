@@ -24,7 +24,7 @@ package blockchain
 
 import (
 	"container/list"
-
+	"context"
 	"crypto/ecdsa"
 	"math/big"
 	"testing"
@@ -298,7 +298,7 @@ func CheckBAL(t *testing.T, chain *BlockChain, blocks []*types.Block) []*types.B
 			}
 			statedb, err := chain.States().Open(parent, use)
 			require.NoError(t, err)
-			receipts, _, usedGas, _, _, err := chain.Processor().Process(block, statedb, vm.Config{})
+			receipts, _, usedGas, _, _, err := chain.Processor().Process(context.Background(), block, statedb, vm.Config{})
 			require.NoError(t, err)
 			return receipts, usedGas, statedb.IntermediateRoot(true), statedb
 		}

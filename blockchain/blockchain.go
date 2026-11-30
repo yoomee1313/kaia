@@ -104,7 +104,6 @@ const (
 	DefaultTriesInMemory        = 128
 	DefaultBlockInterval        = 128
 	DefaultLivePruningRetention = 172800 // 2*params.DefaultStakeUpdateInterval
-	MaxPrefetchTxs              = 20000
 
 	// BlockChainVersion ensures that an incompatible database forces a resync from scratch.
 	// Changelog:
@@ -151,14 +150,15 @@ type BlockChain struct {
 
 	db database.DBManager // Low level persistent database to store final content in
 
-	hc            *HeaderChain
-	rmLogsFeed    event.Feed
-	chainFeed     event.Feed
-	chainSideFeed event.Feed
-	chainHeadFeed event.Feed
-	logsFeed      event.Feed
-	scope         event.SubscriptionScope
-	genesisBlock  *types.Block
+	hc                 *HeaderChain
+	rmLogsFeed         event.Feed
+	chainFeed          event.Feed
+	chainSideFeed      event.Feed
+	chainHeadFeed      event.Feed
+	chainPreCommitFeed event.Feed
+	logsFeed           event.Feed
+	scope              event.SubscriptionScope
+	genesisBlock       *types.Block
 
 	mu sync.RWMutex // global mutex for locking chain operations
 
@@ -183,10 +183,10 @@ type BlockChain struct {
 	prefetcher Prefetcher // Block state prefetcher interface
 	validator  Validator  // block and state validator interface
 	vmConfig   vm.Config
+	specCache  *SpeculativeResultCache // single-entry cache for speculative execution results
+	txLookup   atomic.Pointer[chainTxLookup]
 
 	parallelDBWrite bool // TODO-Kaia-Storage parallelDBWrite will be replaced by number of goroutines when worker pool pattern is introduced.
-
-	prefetchTxCh chan prefetchTx
 
 	// kaiax modules
 	headerModules     []kaiax.HeaderModule
@@ -194,13 +194,6 @@ type BlockChain struct {
 	rewindableModules []kaiax.RewindableModule
 
 	genesisSpec atomic.Pointer[Genesis]
-}
-
-// prefetchTx is used to prefetch transactions, when fetcher works.
-type prefetchTx struct {
-	ti                int
-	block             *types.Block
-	followupInterrupt *uint32
 }
 
 // NewBlockChain returns a fully initialised block chain using information
@@ -239,8 +232,8 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		futureBlocks:    futureBlocks,
 		sealer:          sealer,
 		vmConfig:        vmConfig,
+		specCache:       NewSpeculativeResultCache(),
 		parallelDBWrite: db.IsParallelDBWrite(),
-		prefetchTxCh:    make(chan prefetchTx, MaxPrefetchTxs),
 	}
 
 	// set hardForkBlockNumberConfig which will be used as a global variable
@@ -314,35 +307,10 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 
 	bc.states.Start()
 
-	for i := 1; i <= bc.cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker; i++ {
-		bc.wg.Add(1)
-		go bc.prefetchTxWorker(i)
-	}
-	logger.Info("prefetchTxWorkers are started", "num", bc.cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker)
-
 	// Take ownership of this particular state
 	go bc.update()
 
 	return bc, nil
-}
-
-// prefetchTxWorker receives a block and a transaction index, which it pre-executes
-// to retrieve and cache the data for the actual block processing.
-func (bc *BlockChain) prefetchTxWorker(index int) {
-	defer bc.wg.Done()
-
-	logger.Debug("prefetchTxWorker is started", "index", index)
-	for followup := range bc.prefetchTxCh {
-		stateDB, err := bc.states.Open(bc.CurrentBlock().Header(), state.ForPrefetch)
-		if err != nil {
-			logger.Debug("failed to retrieve stateDB for prefetchTxWorker", "err", err)
-			continue
-		}
-		vmCfg := bc.vmConfig
-		vmCfg.Prefetching = true
-		bc.prefetcher.PrefetchTx(followup.block, followup.ti, stateDB, vmCfg, followup.followupInterrupt)
-	}
-	logger.Debug("prefetchTxWorker is terminated", "index", index)
 }
 
 // SetCanonicalBlock resets the canonical as the block with the given block number.
@@ -638,6 +606,17 @@ func (bc *BlockChain) CurrentFastBlock() *types.Block {
 // Validator returns the current validator.
 func (bc *BlockChain) Validator() Validator {
 	return bc.validator
+}
+
+// VMConfig returns the VM configuration used for block processing.
+func (bc *BlockChain) VMConfig() vm.Config {
+	return bc.vmConfig
+}
+
+// SpeculativeCache returns the speculative execution result cache.
+// The consensus engine populates this cache; InsertChain consumes it.
+func (bc *BlockChain) SpeculativeCache() *SpeculativeResultCache {
+	return bc.specCache
 }
 
 // SetValidator overrides the blockchain/headerchain validator pair.
@@ -983,7 +962,6 @@ func (bc *BlockChain) Stop() {
 		bc.CloseBlockSubscriptionLoop()
 	}
 
-	close(bc.prefetchTxCh)
 	close(bc.quit)
 	atomic.StoreInt32(&bc.procInterrupt, 1)
 
@@ -1270,13 +1248,19 @@ func (bc *BlockChain) WriteBlockWithState(block *types.Block, receipts []*types.
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	return bc.writeBlockWithState(block, receipts, stateDB)
+	return bc.writeBlockWithState(block, receipts, stateDB, true)
 }
 
 // writeBlockWithState writes the block and all associated state to the database.
 // If BlockChain.parallelDBWrite is true, it calls writeBlockWithStateParallel.
 // If not, it calls writeBlockWithStateSerial.
-func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.Receipt, stateDB *state.StateDB) (WriteResult, error) {
+// When announce is set, a ChainPreCommitEvent is published so subscribers can
+// prepare for the new head in parallel; bulk (sync) inserts skip it.
+func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.Receipt, stateDB *state.StateDB, announce bool) (WriteResult, error) {
+	if announce {
+		bc.announceChainPreCommit(block, stateDB)
+	}
+
 	var status WriteResult
 	var err error
 	if bc.parallelDBWrite {
@@ -1717,13 +1701,6 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 		var followupInterrupt uint32
 
 		if given == nil && bc.cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker > 0 && parent != nil {
-			// Tx prefetcher is enabled for all cases (both single and multiple block insertion).
-			for ti := range block.Transactions() {
-				select {
-				case bc.prefetchTxCh <- prefetchTx{ti, block, &followupInterrupt}:
-				default:
-				}
-			}
 			if i < len(chain)-1 {
 				// current block is not the last one, so prefetch the right next block
 				followup := chain[i+1]
@@ -1834,42 +1811,80 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 		if given == nil && block.BAL() != nil {
 			block = block.WithBAL(nil)
 		}
-		use := state.ForExec
-		if block.BAL() != nil {
-			use = state.ForApply
-		}
-		stateDB, err := bc.states.Open(parent.Header(), use)
-		if err != nil {
-			return i, events, coalescedLogs, err
-		}
 
-		// Process block using the parent state as reference point.
-		var blockReceipts types.Receipts
-		if given != nil {
-			blockReceipts = given[i]
-		}
-		receipts, logs, usedGas, internalTxTraces, procStats, err := bc.processBlock(block, blockReceipts, stateDB)
-		if err != nil {
-			bc.reportExecutionFailure(block, receipts, stateDB, err)
-			atomic.StoreUint32(&followupInterrupt, 1)
-			return i, events, coalescedLogs, err
-		}
+		// --- Speculative cache fast path ---
+		// If the consensus engine speculatively executed this block during
+		// pre-prepare handling, use the cached result to skip Process().
+		// ValidateState always runs regardless of path.
+		var (
+			stateDB          *state.StateDB
+			receipts         types.Receipts
+			logs             []*types.Log
+			usedGas          uint64
+			internalTxTraces []*vm.InternalTxTrace
+			procStats        ProcessStats
+			cacheHit         bool
+			validateStart    time.Time
+		)
 
-		// Validate the state using the default validator
-		err = bc.states.Check(block, stateDB, func(sdb *state.StateDB) error {
-			return bc.validator.ValidateState(block, parent, sdb, receipts, usedGas)
-		})
-		if err != nil {
-			if rb := (*state.RollbackError)(nil); !errors.As(err, &rb) {
-				bc.reportExecutionFailure(block, receipts, stateDB, err)
+		if given == nil {
+			if cached := bc.specCache.TryGet(block.Hash(), params.BlockGenerationTimeLimit*2); cached != nil {
+				validateStart = time.Now()
+				if err = bc.validator.ValidateStateWithCache(block, cached); err == nil {
+					stateDB = cached.State
+					receipts = cached.Receipts
+					logs = cached.Logs
+					usedGas = cached.UsedGas
+					internalTxTraces = cached.InternalTxTraces
+					procStats = cached.ProcessStats
+					cacheHit = true
+				} else {
+					logger.Warn("Speculative cache hit but validation failed, falling back to sync execution",
+						"number", block.NumberU64(), "hash", block.Hash(), "err", err)
+				}
 			}
-			atomic.StoreUint32(&followupInterrupt, 1)
-			return i, events, coalescedLogs, err
+		}
+
+		if !cacheHit {
+			use := state.ForExec
+			if block.BAL() != nil {
+				use = state.ForApply
+			}
+			stateDB, err = bc.states.Open(parent.Header(), use)
+			if err != nil {
+				return i, events, coalescedLogs, err
+			}
+
+			// Process block using the parent state as reference point.
+			var blockReceipts types.Receipts
+			if given != nil {
+				blockReceipts = given[i]
+			}
+			receipts, logs, usedGas, internalTxTraces, procStats, err = bc.processBlock(block, blockReceipts, stateDB)
+			if err != nil {
+				bc.reportExecutionFailure(block, receipts, stateDB, err)
+				atomic.StoreUint32(&followupInterrupt, 1)
+				return i, events, coalescedLogs, err
+			}
+
+			// Validate the state using the default validator
+			err = bc.states.Check(block, stateDB, func(sdb *state.StateDB) error {
+				return bc.validator.ValidateState(block, parent, sdb, receipts, usedGas)
+			})
+			if err != nil {
+				if rb := (*state.RollbackError)(nil); !errors.As(err, &rb) {
+					bc.reportExecutionFailure(block, receipts, stateDB, err)
+				}
+				atomic.StoreUint32(&followupInterrupt, 1)
+				return i, events, coalescedLogs, err
+			}
 		}
 		afterValidate := time.Now()
 
 		// Write the block to the chain and get the writeResult.
-		writeResult, err := bc.writeBlockWithState(block, receipts, stateDB)
+		// Pre-commit announcement is only worth its state copy for live
+		// single-block inserts; sync batches skip it.
+		writeResult, err := bc.writeBlockWithState(block, receipts, stateDB, len(chain) == 1)
 		if err != nil {
 			atomic.StoreUint32(&followupInterrupt, 1)
 			if err == ErrKnownBlock {
@@ -1886,7 +1901,8 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 			spamThrottler.updateThrottlerState(block.Transactions(), receipts)
 		}
 
-		// Update the metrics subsystem with all the measurements
+		// StateDB timers are valid on both paths: on cache hit, stateDB is
+		// the speculative StateDB whose counters accumulated during Process.
 		accountReadTimer.Update(stateDB.AccountReads)
 		accountHashTimer.Update(stateDB.AccountHashes)
 		accountUpdateTimer.Update(stateDB.AccountUpdates)
@@ -1908,22 +1924,33 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 
 		switch writeResult.Status {
 		case CanonStatTy:
+			// procStats is from Process() — either InsertChain's own or the speculative cache's.
 			processTxsTime := common.PrettyDuration(procStats.AfterApplyTxs.Sub(procStats.BeforeApplyTxs))
 			processFinalizeTime := common.PrettyDuration(procStats.AfterFinalize.Sub(procStats.AfterApplyTxs))
-			validateTime := common.PrettyDuration(afterValidate.Sub(procStats.AfterFinalize))
-			totalTime := common.PrettyDuration(time.Since(bstart))
-			logger.Info("Inserted a new block", "number", block.Number(), "hash", block.Hash(),
-				"txs", len(block.Transactions()), "gas", block.GasUsed(), "elapsed", totalTime,
-				"processTxs", processTxsTime, "finalize", processFinalizeTime, "validateState", validateTime,
-				"totalWrite", writeResult.TotalWriteTime, "trieWrite", writeResult.TrieWriteTime)
-
-			if block.Header().BaseFee != nil {
-				blockBaseFee.Update(block.Header().BaseFee.Int64() / int64(params.Gkei))
+			var validateTime common.PrettyDuration
+			if cacheHit {
+				validateTime = common.PrettyDuration(afterValidate.Sub(validateStart))
+			} else {
+				validateTime = common.PrettyDuration(afterValidate.Sub(procStats.AfterFinalize))
 			}
+
+			// procStats come from Process() in both paths (speculative or
+			// inline), so these timers are valid on every block.
 			blockProcessTimer.Update(time.Duration(processTxsTime))
 			blockExecutionTimer.Update(time.Duration(processTxsTime) - trieAccess)
 			blockFinalizeTimer.Update(time.Duration(processFinalizeTime))
 			blockValidateTimer.Update(time.Duration(validateTime))
+
+			totalTime := common.PrettyDuration(time.Since(bstart))
+			logger.Info("Inserted a new block", "number", block.Number(), "hash", block.Hash(),
+				"txs", len(block.Transactions()), "gas", block.GasUsed(), "elapsed", totalTime,
+				"processTxs", processTxsTime, "finalize", processFinalizeTime, "validateState", validateTime,
+				"totalWrite", writeResult.TotalWriteTime, "trieWrite", writeResult.TrieWriteTime,
+				"cacheHit", cacheHit)
+
+			if block.Header().BaseFee != nil {
+				blockBaseFee.Update(block.Header().BaseFee.Int64() / int64(params.Gkei))
+			}
 			blockInsertTimer.Update(time.Duration(totalTime))
 
 			coalescedLogs = append(coalescedLogs, logs...)
@@ -2392,7 +2419,7 @@ func (bc *BlockChain) ValidateProposalExecution(block *types.Block) error {
 	if err != nil {
 		return err
 	}
-	receipts, _, usedGas, _, _, err := bc.processor.Process(block, stateDB, bc.vmConfig)
+	receipts, _, usedGas, _, _, err := bc.processor.Process(context.Background(), block, stateDB, bc.vmConfig)
 	if err == nil {
 		err = bc.validator.ValidateState(block, parent, stateDB, receipts, usedGas)
 	}
@@ -2532,9 +2559,6 @@ func (bc *BlockChain) Config() *params.ChainConfig { return bc.chainConfig }
 // Sealer retrieves the blockchain's sealer.
 func (bc *BlockChain) Sealer() consensus.Sealer { return bc.sealer }
 
-// VMConfig returns the VM configuration blocks are processed with.
-func (bc *BlockChain) VMConfig() vm.Config { return bc.vmConfig }
-
 // ValidateHeader validates a header via the configured validator.
 func (bc *BlockChain) ValidateHeader(header *types.Header) error {
 	return bc.validator.ValidateHeader(header)
@@ -2563,6 +2587,22 @@ func (bc *BlockChain) SubscribeChainEvent(ch chan<- ChainEvent) event.Subscripti
 // SubscribeChainHeadEvent registers a subscription of ChainHeadEvent.
 func (bc *BlockChain) SubscribeChainHeadEvent(ch chan<- ChainHeadEvent) event.Subscription {
 	return bc.scope.Track(bc.chainHeadFeed.Subscribe(ch))
+}
+
+// SubscribeChainPreCommitEvent registers a subscription of ChainPreCommitEvent.
+func (bc *BlockChain) SubscribeChainPreCommitEvent(ch chan<- ChainPreCommitEvent) event.Subscription {
+	return bc.scope.Track(bc.chainPreCommitFeed.Subscribe(ch))
+}
+
+// announceChainPreCommit publishes the upcoming head with a private copy of its
+// post-execution state. Blocks not extending the current head are skipped.
+func (bc *BlockChain) announceChainPreCommit(block *types.Block, stateDB *state.StateDB) {
+	if block.ParentHash() != bc.CurrentBlock().Hash() {
+		return
+	}
+	ev := ChainPreCommitEvent{Block: block, State: stateDB.Copy()}
+	// Feed.Send blocks until delivery; keep it off the bc.mu critical section.
+	go bc.chainPreCommitFeed.Send(ev)
 }
 
 // SubscribeChainSideEvent registers a subscription of ChainSideEvent.

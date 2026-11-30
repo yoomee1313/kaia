@@ -23,7 +23,9 @@
 package blockchain
 
 import (
+	"context"
 	"errors"
+	"math/big"
 	"time"
 
 	"github.com/kaiachain/kaia/blockchain/state"
@@ -65,7 +67,7 @@ func NewStateProcessor(config *params.ChainConfig, bc *BlockChain) *StateProcess
 // Process returns the receipts and logs accumulated during the process and
 // returns the amount of gas that was used in the process. If any of the
 // transactions failed to execute due to insufficient gas it will return an error.
-func (p *StateProcessor) Process(block *types.Block, statedb *state.StateDB, cfg vm.Config) (types.Receipts, []*types.Log, uint64, []*vm.InternalTxTrace, ProcessStats, error) {
+func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, cfg vm.Config) (types.Receipts, []*types.Log, uint64, []*vm.InternalTxTrace, ProcessStats, error) {
 	var stats ProcessStats
 	header := block.Header()
 	author, _ := p.bc.sealer.Author(header) // Ignore error, we're past header validation
@@ -79,13 +81,29 @@ func (p *StateProcessor) Process(block *types.Block, statedb *state.StateDB, cfg
 	}
 
 	stats.BeforeApplyTxs = time.Now()
-	receipts, logs, traces, err := exec.ApplyTxs(block.Transactions())
-	if err != nil {
-		return nil, nil, 0, nil, stats, err
+	var (
+		receipts types.Receipts
+		logs     []*types.Log
+		traces   []*vm.InternalTxTrace
+	)
+	for i, tx := range block.Transactions() {
+		// Abort between txs when the speculative result is no longer needed.
+		// InsertChain passes context.Background(), so this never fires on commit.
+		if err := ctx.Err(); err != nil {
+			return nil, nil, 0, nil, stats, err
+		}
+		receipt, trace, err := exec.ApplyTx(i, tx)
+		if err != nil {
+			return nil, nil, 0, nil, stats, err
+		}
+		receipts = append(receipts, receipt)
+		logs = append(logs, receipt.Logs...)
+		traces = append(traces, trace)
 	}
 	stats.AfterApplyTxs = time.Now()
 
-	if _, err := exec.Finish(block.Transactions(), receipts); err != nil {
+	// Block assembly is skipped: insertion/speculative paths never use the assembled block.
+	if err := p.finalizeStateRoot(header, statedb, block.Transactions(), receipts); err != nil {
 		return nil, nil, 0, nil, stats, err
 	}
 	stats.AfterFinalize = time.Now()
@@ -125,15 +143,56 @@ func (p *StateProcessor) RegisterBlockStateModule(modules ...kaiax.BlockStateMod
 
 // FinalizeState runs post-transaction state modifications and assembles final block.
 func (p *StateProcessor) FinalizeState(header *types.Header, statedb *state.StateDB, txs []*types.Transaction, receipts types.Receipts) (*types.Block, error) {
+	if err := p.finalizeStateModules(header, statedb, txs, receipts); err != nil {
+		return nil, err
+	}
+
+	// Derive roots/bloom concurrently with state-root hashing; txs/receipts are
+	// immutable here. number is passed in so the goroutine never reads header,
+	// whose Root field IntermediateRoot writes concurrently.
+	var (
+		txRoot, receiptRoot common.Hash
+		bloom               types.Bloom
+		derived             = make(chan struct{})
+	)
+	go func(number *big.Int) {
+		defer close(derived)
+		if len(txs) > 0 {
+			txRoot = types.DeriveTransactionsRoot(txs, number)
+		}
+		if len(receipts) > 0 {
+			receiptRoot = types.DeriveReceiptsRoot(receipts, number)
+			bloom = types.CreateBloom(receipts)
+		}
+	}(header.Number)
+
+	header.Root = statedb.IntermediateRoot(true)
+	<-derived
+
+	// Assemble and return the final block for sealing
+	return types.NewBlockWithRoots(header, txs, receipts, txRoot, receiptRoot, bloom), nil
+}
+
+// finalizeStateRoot is FinalizeState without block assembly, for callers that
+// only need the post-block state and header root (Process).
+func (p *StateProcessor) finalizeStateRoot(header *types.Header, statedb *state.StateDB, txs []*types.Transaction, receipts types.Receipts) error {
+	if err := p.finalizeStateModules(header, statedb, txs, receipts); err != nil {
+		return err
+	}
+	header.Root = statedb.IntermediateRoot(true)
+	return nil
+}
+
+func (p *StateProcessor) finalizeStateModules(header *types.Header, statedb *state.StateDB, txs []*types.Transaction, receipts types.Receipts) error {
 	// We can assure that if the magma hard forked block should have the field of base fee
 	if p.config.IsMagmaForkEnabled(header.Number) {
 		if header.BaseFee == nil {
 			logger.Error("Magma hard forked block should have baseFee", "blockNum", header.Number.Uint64())
-			return nil, errors.New("Invalid Magma block without baseFee")
+			return errors.New("Invalid Magma block without baseFee")
 		}
 	} else if header.BaseFee != nil {
 		logger.Error("A block before Magma hardfork shouldn't have baseFee", "blockNum", header.Number.Uint64())
-		return nil, ErrInvalidBaseFee
+		return ErrInvalidBaseFee
 	}
 
 	// Changes of FinalizeState belong to the index after the last tx.
@@ -141,14 +200,10 @@ func (p *StateProcessor) FinalizeState(header *types.Header, statedb *state.Stat
 
 	for _, module := range p.blockStateModules {
 		if err := module.FinalizeState(header, statedb, txs, receipts); err != nil {
-			return nil, err
+			return err
 		}
 	}
-
-	header.Root = statedb.IntermediateRoot(true)
-
-	// Assemble and return the final block for sealing
-	return types.NewBlock(header, txs, receipts), nil
+	return nil
 }
 
 // ProcessParentBlockHash stores the parent block hash in the history storage contract

@@ -17,11 +17,13 @@
 package tests
 
 import (
+	"context"
 	"math/big"
 	"testing"
 
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/profile"
 	"github.com/kaiachain/kaia/log"
@@ -40,7 +42,7 @@ func TestDefaultExecutor_Clone(t *testing.T) {
 	require.NoError(t, err)
 	defer bcdata.Shutdown()
 
-	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, nodeAddr)
+	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, nodeAddr, vm.Config{})
 
 	// Clone before initialization — clone should also be uninitialized.
 	clone := executor.Clone()
@@ -59,7 +61,7 @@ func TestDefaultExecutor_Clone(t *testing.T) {
 	require.NoError(t, executor.ResetWithState(parentState, header))
 
 	// Clone should fail ExecuteTransactions because it was never initialized.
-	_, err = clone.ExecuteTransactions(nil)
+	_, err = clone.ProcessBlock(context.Background(), nil)
 	assert.ErrorIs(t, err, work.ErrExecutorNotInitialized)
 
 	// Initialize clone separately — should succeed independently.
@@ -67,7 +69,7 @@ func TestDefaultExecutor_Clone(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, clone.ResetWithState(cloneState, header))
 
-	result, err := clone.ExecuteTransactions(nil)
+	result, err := clone.ProcessBlock(context.Background(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(0), result.UsedGas)
 }
@@ -122,10 +124,10 @@ func TestExecuteTransactions_MatchesInsertChain(t *testing.T) {
 	parentState, err := bcdata.bc.States().Open(parent.Header(), state.ForBuild)
 	require.NoError(t, err)
 
-	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, common.Address{})
+	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, common.Address{}, vm.Config{})
 	require.NoError(t, executor.ResetWithState(parentState, block.Header()))
 
-	specResult, err := executor.ExecuteTransactions(block.Transactions())
+	specResult, err := executor.ProcessBlock(context.Background(), block.Transactions())
 	require.NoError(t, err)
 
 	specBlock, err := executor.FinalizeState(specResult)
