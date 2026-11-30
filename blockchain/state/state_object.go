@@ -40,6 +40,7 @@ import (
 	"github.com/kaiachain/kaia/kerrors"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 var emptyCodeHash = crypto.Keccak256(nil)
@@ -359,6 +360,9 @@ func (s *stateObject) updateStorageTrie(db Database) Trie {
 	var storage map[common.Hash][]byte
 	// Insert all the pending updates into the trie
 	tr := s.getStorageTrie(db)
+	bt, batched := tr.(batchTrie)
+	batched = batched && TrieUpdateWorkers > 1 && len(s.dirtyStorage) >= statedb.MinParallelBatch
+	var keys, hashKeys, hexKeys, values [][]byte
 	for key, value := range s.dirtyStorage {
 		delete(s.dirtyStorage, key)
 
@@ -369,16 +373,19 @@ func (s *stateObject) updateStorageTrie(db Database) Trie {
 		s.originStorage[key] = value
 
 		var v []byte
-		if (value == common.Hash{}) {
-			if tr != nil {
-				s.setError(tr.TryDelete(key[:]))
-			}
-		} else {
+		if (value != common.Hash{}) {
 			// Encoding []byte cannot fail, ok to ignore the error.
 			v, _ = rlp.EncodeToBytes(bytes.TrimLeft(value[:], "\x00"))
-			if tr != nil {
-				s.setError(tr.TryUpdate(key[:], v))
-			}
+		}
+		switch {
+		case tr == nil:
+		case batched:
+			hashKey, hexKey := statedb.GetHashAndHexKey(key[:])
+			keys, hashKeys, hexKeys, values = append(keys, key[:]), append(hashKeys, hashKey), append(hexKeys, hexKey), append(values, v)
+		case v == nil:
+			s.setError(tr.TryDelete(key[:]))
+		default:
+			s.setError(tr.TryUpdate(key[:], v))
 		}
 		// If state snapshotting is active, cache the data til commit
 		if s.db.snap != nil {
@@ -387,6 +394,9 @@ func (s *stateObject) updateStorageTrie(db Database) Trie {
 			}
 			storage[crypto.Keccak256Hash(key[:])] = v // v will be nil if it's deleted
 		}
+	}
+	if len(keys) > 0 {
+		s.setError(bt.TryUpdateBatch(keys, hashKeys, hexKeys, values, TrieUpdateWorkers))
 	}
 	return tr
 }
