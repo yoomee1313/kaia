@@ -267,7 +267,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 		chainConfig:       chainConfig,
 		eventMux:          ctx.EventMux,
 		accountManager:    ctx.AccountManager,
-		engine:            engine.NewEngine(&engine.Opts{IstanbulConfig: &config.Istanbul, PrivateKey: ctx.NodeKey(), NodeType: ctx.NodeType()}),
+		engine:            engine.NewEngine(&engine.Opts{EngineType: engine.EngineType(config.ConsensusEngine), IstanbulConfig: &config.Istanbul, PrivateKey: ctx.NodeKey(), NodeType: ctx.NodeType()}),
 		networkId:         config.NetworkId,
 		rewardbase:        config.Rewardbase,
 		bloomRequests:     make(chan chan *bloombits.Retrieval),
@@ -391,6 +391,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	} else {
 		cn.txPool = blockchain.NewTxPool(config.TxPool, cn.chainConfig, bc, mGov)
 	}
+	bc.SetTxLookup(cn.txPool.Get)
 
 	// Permit the downloader to use the trie cache allowance during fast sync
 	cacheLimit := cacheConfig.TrieNodeCacheConfig.LocalCacheSizeMiB
