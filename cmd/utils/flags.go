@@ -320,6 +320,13 @@ var (
 		EnvVars:  []string{"KLAYTN_KES_NODETYPE_SERVICE", "KAIA_KES_NODETYPE_SERVICE"},
 		Category: "MISC",
 	}
+	ConsensusEngineFlag = &cli.StringFlag{
+		Name:     "consensus.engine",
+		Usage:    `Consensus engine type: "kaiabft" (default) or "istanbul" (legacy)`,
+		Value:    "kaiabft",
+		EnvVars:  []string{"KAIA_CONSENSUS_ENGINE"},
+		Category: "CONSENSUS",
+	}
 	SingleDBFlag = &cli.BoolFlag{
 		Name:     "db.single",
 		Usage:    "Create a single persistent storage. MiscDB, headerDB and etc are stored in one DB.",
@@ -2073,12 +2080,21 @@ var (
 	}
 	BlockGenerationTimeLimitFlag = &cli.DurationFlag{
 		Name: "block-generation-time-limit",
-		Usage: "(experimental option) Set the vm execution time limit during block generation. " +
-			"Less than half of the block generation interval is recommended for this value. " +
-			"This flag is only applicable to CN",
+		Usage: "(experimental option) Override the tx execution time limit during block generation. " +
+			"Default is 250ms (istanbul) or 400ms (kaiabft) and should not be changed in normal operation. " +
+			"Only applicable to CN.",
 		Value:    params.DefaultBlockGenerationTimeLimit,
 		Aliases:  []string{"experimental.block-generation-time-limit"},
 		EnvVars:  []string{"KLAYTN_BLOCK_GENERATION_TIME_LIMIT", "KAIA_BLOCK_GENERATION_TIME_LIMIT"},
+		Category: "KAIA",
+	}
+	BlockGenerationTxLimitFlag = &cli.IntFlag{
+		Name: "block-generation-tx-limit",
+		Usage: "(experimental option) Cap the number of top-priced transactions inspected during block generation. " +
+			"Preserves price priority within the bounded set. Zero disables the cap. Only applicable to CN.",
+		Value:    params.DefaultBlockGenerationTxLimit,
+		Aliases:  []string{"experimental.block-generation-tx-limit"},
+		EnvVars:  []string{"KLAYTN_BLOCK_GENERATION_TX_LIMIT", "KAIA_BLOCK_GENERATION_TX_LIMIT"},
 		Category: "KAIA",
 	}
 	OpcodeComputationCostLimitFlag = &cli.Uint64Flag{
