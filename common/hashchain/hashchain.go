@@ -142,9 +142,9 @@ func verifySegmentProof(root common.Hash, i int, leaf common.Hash, proof []commo
 	return h == root
 }
 
-// merkleRoot returns the root of the tree over leaves, whose number is a power
+// MerkleRoot returns the root of the tree over leaves, whose number is a power
 // of two.
-func merkleRoot(leaves []common.Hash) common.Hash {
+func MerkleRoot(leaves []common.Hash) common.Hash {
 	levels := merkleLevels(leaves)
 	return levels[len(levels)-1][0]
 }
@@ -196,7 +196,7 @@ func (c *Chain) Root() common.Hash {
 	}
 	leaves := make([]common.Hash, size)
 	copy(leaves, c.Roots)
-	return crypto.Keccak256Hash(merkleRoot(leaves).Bytes(), binary.BigEndian.AppendUint64(nil, c.Last))
+	return crypto.Keccak256Hash(MerkleRoot(leaves).Bytes(), binary.BigEndian.AppendUint64(nil, c.Last))
 }
 
 // Covers reports whether the chain covers a block.
