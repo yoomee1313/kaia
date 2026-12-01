@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
@@ -352,6 +353,10 @@ type Recorder struct {
 	index    uint32
 	accounts map[common.Address]*accountEntry
 
+	// merged, if set, is the list of the whole block that List returns, see
+	// StateDB.SetMergedBAL.
+	merged *types.BlockAccessList
+
 	pendingAccounts map[common.Address]struct{}
 	pendingSlots    map[common.Address]map[common.Hash]struct{}
 
@@ -457,6 +462,7 @@ func (r *Recorder) Copy() *Recorder {
 	}
 	cpy := &Recorder{
 		index:           r.index,
+		merged:          r.merged,
 		accounts:        make(map[common.Address]*accountEntry, len(r.accounts)),
 		seen:            maps.Clone(r.seen),
 		pendingAccounts: maps.Clone(r.pendingAccounts),
@@ -697,6 +703,9 @@ func (r *Recorder) List() *types.BlockAccessList {
 	if r == nil {
 		return nil
 	}
+	if r.merged != nil {
+		return r.merged
+	}
 	addrs := slices.SortedFunc(maps.Keys(r.accounts), func(x, y common.Address) int { return bytes.Compare(x[:], y[:]) })
 	list := &types.BlockAccessList{Accounts: make([]types.AccountChanges, 0, len(addrs))}
 	for _, addr := range addrs {
@@ -799,9 +808,9 @@ func Apply(w Writer, list *types.BlockAccessList) error {
 // 0 is InitializeState and index i+1 the i-th tx.
 func ApplyBALBefore(s *StateDB, list *types.BlockAccessList, k int) error {
 	for i := range list.Accounts {
-		a := list.Accounts[i].Before(uint32(k))
-		if err := applyAccount(s, &a); err != nil {
-			return fmt.Errorf("account %s: %w", a.Address.Hex(), err)
+		p := prepareAccount(&list.Accounts[i], uint32(k))
+		if err := p.install(s); err != nil {
+			return fmt.Errorf("account %s: %w", list.Accounts[i].Address.Hex(), err)
 		}
 	}
 	s.Finalise(true, true)
@@ -824,52 +833,8 @@ func CheckStorageRoots(w Writer, list *types.BlockAccessList) error {
 }
 
 func applyAccount(w Writer, a *types.AccountChanges) error {
-	if !a.Changed() {
-		return nil
-	}
-	addr := a.Address
-
-	// Changes before from are superseded by a deletion or a recreation.
-	from, cleared, deleted := a.Reset()
-	if deleted {
-		if w.Exist(addr) {
-			w.SelfDestruct(addr)
-		}
-		return nil
-	}
-
-	if n := len(a.AccountRecords); n > 0 && a.AccountRecords[n-1].BlockAccessIndex >= from {
-		ser := account.NewAccountSerializer()
-		if err := rlp.DecodeBytes(a.AccountRecords[n-1].Account, ser); err != nil {
-			return err
-		}
-		w.SetAccount(addr, ser.GetAccount(), cleared)
-	} else if cleared {
-		return errBALMissingAccount
-	}
-	if !w.Exist(addr) {
-		return errBALNoAccount
-	}
-
-	// Every change of a field is recorded, so the last one in range is the
-	// final value, consistent with the whole account record if there is one.
-	if n := len(a.BalanceChanges); n > 0 && a.BalanceChanges[n-1].BlockAccessIndex >= from {
-		w.SetBalance(addr, a.BalanceChanges[n-1].PostBalance)
-	}
-	if n := len(a.NonceChanges); n > 0 && a.NonceChanges[n-1].BlockAccessIndex >= from {
-		w.SetNonce(addr, a.NonceChanges[n-1].NewNonce)
-	}
-	if n := len(a.CodeChanges); n > 0 && a.CodeChanges[n-1].BlockAccessIndex >= from {
-		if err := w.ApplyCode(addr, a.CodeChanges[n-1].NewCode); err != nil {
-			return err
-		}
-	}
-	for _, sc := range a.StorageChanges {
-		if last := sc.Changes[len(sc.Changes)-1]; last.BlockAccessIndex >= from {
-			w.SetState(addr, sc.Slot, last.NewValue)
-		}
-	}
-	return nil
+	p := prepareAccount(a, math.MaxUint32)
+	return p.install(w)
 }
 
 // loop indexes the lists that were not added as they were written, and
@@ -1620,4 +1585,153 @@ func VerifyHashChainBlock(c *hashchain.Chain, number uint64, list *types.BlockAc
 		return err
 	}
 	return c.VerifyBlock(number, h, proof)
+}
+
+// StopBAL stops recording the block access list.
+func (s *StateDB) StopBAL() {
+	s.balRecorder, s.balOffset = nil, 0
+}
+
+// RecordingBAL reports whether the state records its block access list.
+func (s *StateDB) RecordingBAL() bool {
+	return s.balRecorder != nil
+}
+
+// SetMergedBAL makes BAL return list, the list of a whole block whose phases
+// were executed on states of their own and merged.
+func (s *StateDB) SetMergedBAL(list *types.BlockAccessList) {
+	if s.balRecorder != nil {
+		s.balRecorder.merged = list
+	}
+}
+
+// Upper bounds of the RLP size of the parts of a list, used by BALStats and by
+// a block producer that adds the accesses of a running tx.
+const (
+	listHeaderSize = 9 // the longest RLP list or string header
+	indexSize      = 5
+
+	MaxAccountSize = 21 + 9*listHeaderSize           // an address and the headers of the account and its lists
+	MaxSlotSize    = 33 + listHeaderSize             // a slot, read or with the header of its writes
+	MaxChangeSize  = indexSize + 33 + listHeaderSize // an index and a value of up to 32 bytes
+
+	// wholeAccountExtraSize bounds what a whole account adds to its Kaia
+	// fields: a balance, a nonce, a code hash and a storage root with their
+	// headers.
+	wholeAccountExtraSize = 33 + 9 + 33 + 40 + 4*9
+)
+
+// MaxBytesChangeSize bounds the size of a change that holds n bytes, a code or
+// a whole account.
+func MaxBytesChangeSize(n int) uint64 {
+	return indexSize + 2*listHeaderSize + uint64(n)
+}
+
+// BALStats returns the write entries of the block access list recorded so
+// far, as BlockAccessList.WriteEntryCount counts them, and an upper bound of
+// the encoded size of the whole list, reads included. It includes the
+// accesses of the running tx that are not finalised yet, so a block producer
+// can check a tx before it keeps it: every account changed by the journal and
+// every written slot count as writes, even if the value ends up the same, and
+// the changes not recorded yet are bounded by a change of every field. It
+// returns zeros if no list is recorded.
+func (s *StateDB) BALStats() (entries, size uint64) {
+	r := s.balRecorder
+	if r == nil {
+		return 0, 0
+	}
+	size = listHeaderSize
+	for _, a := range r.accounts {
+		if a.changed() {
+			entries += 1 + uint64(len(a.slots))
+		}
+		size += MaxAccountSize
+		for _, changes := range a.slots {
+			size += MaxSlotSize + uint64(len(changes))*MaxChangeSize
+		}
+		for slot := range a.reads {
+			if _, written := a.slots[slot]; !written {
+				size += MaxSlotSize
+			}
+		}
+		size += uint64(len(a.balances)+len(a.nonces)) * MaxChangeSize
+		for _, c := range a.codes {
+			size += MaxBytesChangeSize(len(c.NewCode))
+		}
+		for _, c := range a.accounts {
+			size += MaxBytesChangeSize(len(c.Account))
+		}
+		size += uint64(len(a.deleted)+len(a.cleared)) * indexSize
+	}
+	// Reads only add to the size.
+	readAccounts := make(map[common.Address]struct{})
+	readSlots := make(map[common.Address]map[common.Hash]struct{})
+	readAccount := func(addr common.Address) {
+		if _, ok := readAccounts[addr]; ok {
+			return
+		}
+		readAccounts[addr] = struct{}{}
+		if r.accounts[addr] == nil {
+			size += MaxAccountSize
+		}
+	}
+	readSlot := func(addr common.Address, slot common.Hash) {
+		readAccount(addr)
+		if _, ok := readSlots[addr][slot]; ok {
+			return
+		}
+		if readSlots[addr] == nil {
+			readSlots[addr] = make(map[common.Hash]struct{})
+		}
+		readSlots[addr][slot] = struct{}{}
+		if a := r.accounts[addr]; a == nil || !a.has(slot) {
+			size += MaxSlotSize
+		}
+	}
+	for addr := range r.pendingAccounts {
+		readAccount(addr)
+	}
+	for addr, slots := range r.pendingSlots {
+		for slot := range slots {
+			readSlot(addr, slot)
+		}
+	}
+	// Changes of the journal are writes.
+	changes, _ := s.accessChanges(s.balOffset, false, false)
+	for i := range changes {
+		c := &changes[i]
+		a := r.accounts[c.Address]
+		if a == nil || !a.changed() {
+			entries++
+		}
+		readAccount(c.Address)
+		for slot := range c.Slots {
+			if a == nil || !a.changed() || a.slots[slot] == nil {
+				entries++
+			}
+			readSlot(c.Address, slot)
+			size += MaxChangeSize
+		}
+		// A balance, a nonce and the whole account, which adds a balance, a
+		// nonce, a code hash and a storage root to the Kaia fields.
+		if c.Account != nil {
+			size += 2*MaxChangeSize + MaxBytesChangeSize(len(kaiaFields(c.Account))+wholeAccountExtraSize)
+			if prev := r.seen[c.Address]; prev == nil || prev.codeHash != newAccountView(c.Account).codeHash {
+				size += MaxBytesChangeSize(len(c.Code()))
+			}
+		}
+	}
+	return entries, size
+}
+
+// changed reports whether the account has a change, so that it is in Writes().
+func (a *accountEntry) changed() bool {
+	return len(a.slots)+len(a.balances)+len(a.nonces)+len(a.codes)+len(a.accounts)+len(a.deleted)+len(a.cleared) > 0
+}
+
+// has reports whether the entry has the slot, read or written.
+func (a *accountEntry) has(slot common.Hash) bool {
+	_, read := a.reads[slot]
+	_, written := a.slots[slot]
+	return read || written
 }

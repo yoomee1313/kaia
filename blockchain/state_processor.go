@@ -51,6 +51,10 @@ type ProcessStats struct {
 	BeforeApplyTxs time.Time
 	AfterApplyTxs  time.Time
 	AfterFinalize  time.Time
+
+	// ComputationCost is the sum of the opcode computation costs of the txs,
+	// which the Amber block limit bounds.
+	ComputationCost uint64
 }
 
 // NewStateProcessor initialises a new StateProcessor.
@@ -70,6 +74,19 @@ func NewStateProcessor(config *params.ChainConfig, bc *BlockChain) *StateProcess
 func (p *StateProcessor) Process(ctx context.Context, block *types.Block, statedb *state.StateDB, cfg vm.Config) (types.Receipts, []*types.Log, uint64, []*vm.InternalTxTrace, ProcessStats, error) {
 	var stats ProcessStats
 	header := block.Header()
+
+	// Sum the computation costs of the txs, keeping a hook the caller set.
+	hook := cfg.BeforeTxFinalise
+	cfg.BeforeTxFinalise = func(cost uint64) error {
+		if hook != nil {
+			if err := hook(cost); err != nil {
+				return err
+			}
+		}
+		stats.ComputationCost += cost
+		return nil
+	}
+
 	author, _ := p.bc.sealer.Author(header) // Ignore error, we're past header validation
 	exec, err := BeginBlockExecution(processorChain{p.bc, p}, p.config, header, statedb, BlockExecutionConfig{
 		Author:    author,
@@ -101,6 +118,9 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		traces = append(traces, trace)
 	}
 	stats.AfterApplyTxs = time.Now()
+	if err := CheckBlockComputationCost(p.config, header.Number, stats.ComputationCost); err != nil {
+		return nil, nil, 0, nil, stats, err
+	}
 
 	// Block assembly is skipped: insertion/speculative paths never use the assembled block.
 	if err := p.finalizeStateRoot(header, statedb, block.Transactions(), receipts); err != nil {
@@ -168,6 +188,9 @@ func (p *StateProcessor) FinalizeState(header *types.Header, statedb *state.Stat
 
 	header.Root = statedb.IntermediateRoot(true)
 	<-derived
+	if err := p.setBlockAccessListHash(header, statedb); err != nil {
+		return nil, err
+	}
 
 	// Assemble and return the final block for sealing
 	return types.NewBlockWithRoots(header, txs, receipts, txRoot, receiptRoot, bloom), nil
@@ -180,6 +203,23 @@ func (p *StateProcessor) finalizeStateRoot(header *types.Header, statedb *state.
 		return err
 	}
 	header.Root = statedb.IntermediateRoot(true)
+	return p.setBlockAccessListHash(header, statedb)
+}
+
+// setBlockAccessListHash commits the block access list hash in the header from
+// the Amber hardfork. The list is complete after IntermediateRoot. Without a
+// recorder the hash is left unset and the block fails ValidateState.
+func (p *StateProcessor) setBlockAccessListHash(header *types.Header, statedb *state.StateDB) error {
+	if !p.config.IsAmberForkEnabled(header.Number) {
+		return nil
+	}
+	if list := statedb.BAL(); list != nil {
+		hash, err := list.Hash()
+		if err != nil {
+			return err
+		}
+		header.BlockAccessListHash = &hash
+	}
 	return nil
 }
 

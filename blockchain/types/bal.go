@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 
 	"github.com/kaiachain/kaia/common"
@@ -325,8 +326,15 @@ func (a *AccountChanges) Changed() bool {
 // and cleared tells that the account was recreated from scratch at from, with
 // an empty storage. Changes with the same index as a deletion happened after it.
 func (a *AccountChanges) Reset() (from uint32, cleared, deleted bool) {
+	last, written := a.LastWriteIndex()
+	return a.ResetAfter(last, written)
+}
+
+// ResetAfter is Reset given the result of LastWriteIndex, for a caller that
+// knows the last write without the storage changes.
+func (a *AccountChanges) ResetAfter(last uint32, written bool) (from uint32, cleared, deleted bool) {
 	if n := len(a.Deleted); n > 0 {
-		if last, ok := a.LastWriteIndex(); !ok || last < a.Deleted[n-1] {
+		if !written || last < a.Deleted[n-1] {
 			return 0, false, true
 		}
 		from, cleared = a.Deleted[n-1], true
@@ -394,4 +402,82 @@ func (a *AccountChanges) LastWriteIndex() (idx uint32, ok bool) {
 		update(a.StorageCleared[n-1])
 	}
 	return idx, ok
+}
+
+// MergeBAL combines the lists of the phases of one block, given in phase
+// order with disjoint phase indices, into the list of the block. Slots read in
+// one phase and written in another are writes, as the recorder of a whole
+// block lists them.
+func MergeBAL(lists ...*BlockAccessList) *BlockAccessList {
+	type merged struct {
+		acc   AccountChanges
+		slots map[common.Hash]int // index in acc.StorageChanges
+		reads map[common.Hash]struct{}
+	}
+	accounts := make(map[common.Address]*merged)
+	for _, list := range lists {
+		for i := range list.Accounts {
+			a := &list.Accounts[i]
+			m := accounts[a.Address]
+			if m == nil {
+				m = &merged{acc: AccountChanges{Address: a.Address}, slots: make(map[common.Hash]int), reads: make(map[common.Hash]struct{})}
+				accounts[a.Address] = m
+			}
+			for _, w := range a.StorageChanges {
+				if j, ok := m.slots[w.Slot]; ok {
+					m.acc.StorageChanges[j].Changes = append(m.acc.StorageChanges[j].Changes, w.Changes...)
+				} else {
+					m.slots[w.Slot] = len(m.acc.StorageChanges)
+					m.acc.StorageChanges = append(m.acc.StorageChanges, SlotChanges{Slot: w.Slot, Changes: slices.Clone(w.Changes)})
+				}
+			}
+			for _, r := range a.StorageReads {
+				m.reads[r] = struct{}{}
+			}
+			m.acc.BalanceChanges = append(m.acc.BalanceChanges, a.BalanceChanges...)
+			m.acc.NonceChanges = append(m.acc.NonceChanges, a.NonceChanges...)
+			m.acc.CodeChanges = append(m.acc.CodeChanges, a.CodeChanges...)
+			m.acc.AccountRecords = append(m.acc.AccountRecords, a.AccountRecords...)
+			m.acc.Deleted = append(m.acc.Deleted, a.Deleted...)
+			m.acc.StorageCleared = append(m.acc.StorageCleared, a.StorageCleared...)
+		}
+	}
+	out := &BlockAccessList{Accounts: make([]AccountChanges, 0, len(accounts))}
+	for _, m := range accounts {
+		slices.SortFunc(m.acc.StorageChanges, func(x, y SlotChanges) int { return bytes.Compare(x.Slot[:], y.Slot[:]) })
+		for r := range m.reads {
+			if _, written := m.slots[r]; !written {
+				m.acc.StorageReads = append(m.acc.StorageReads, r)
+			}
+		}
+		slices.SortFunc(m.acc.StorageReads, func(x, y common.Hash) int { return bytes.Compare(x[:], y[:]) })
+		out.Accounts = append(out.Accounts, m.acc)
+	}
+	slices.SortFunc(out.Accounts, func(x, y AccountChanges) int { return bytes.Compare(x.Address[:], y.Address[:]) })
+	return out
+}
+
+// EntryCount returns the accounts plus the storage slots of the list, read or
+// written. It is what the consensus limit of the block access list hint of a
+// proposal counts.
+func (s *BlockAccessList) EntryCount() uint64 {
+	n := uint64(len(s.Accounts))
+	for i := range s.Accounts {
+		n += uint64(len(s.Accounts[i].StorageChanges) + len(s.Accounts[i].StorageReads))
+	}
+	return n
+}
+
+// WriteEntryCount returns the entries of the writes of the list, which the
+// Amber entry limit counts: the accounts of Writes() plus their written
+// storage slots. Reads are not counted, so every node that has the writes of
+// a block, whose hash the header commits, counts the same.
+func (s *BlockAccessList) WriteEntryCount() uint64 {
+	var n uint64
+	for i := range s.Accounts {
+		if a := &s.Accounts[i]; a.Changed() {
+			n += 1 + uint64(len(a.StorageChanges))
+		}
+	}
+	return n
 }

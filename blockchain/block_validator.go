@@ -553,13 +553,57 @@ func (v *BlockValidator) ValidateBody(block *types.Block) error {
 // itself. ValidateState returns a database batch if the validation was a success
 // otherwise nil and an error is returned.
 func (v *BlockValidator) ValidateState(block, parent *types.Block, statedb *state.StateDB, receipts types.Receipts, usedGas uint64) error {
-	return validateState(block, types.CreateBloom(receipts), types.DeriveReceiptsRoot(receipts, block.Number()), statedb.IntermediateRoot(true), usedGas)
+	if err := validateState(block, types.CreateBloom(receipts), types.DeriveReceiptsRoot(receipts, block.Number()), statedb.IntermediateRoot(true), usedGas); err != nil {
+		return err
+	}
+	return v.validateBlockAccessListHash(block, statedb)
 }
 
 // ValidateStateWithCache performs the same checks as ValidateState but reuses
 // the bloom and receipt root that were computed during speculative execution.
 func (v *BlockValidator) ValidateStateWithCache(block *types.Block, cached *SpeculativeResult) error {
-	return validateState(block, cached.Bloom, cached.ReceiptHash, cached.State.IntermediateRoot(true), cached.UsedGas)
+	if err := validateState(block, cached.Bloom, cached.ReceiptHash, cached.State.IntermediateRoot(true), cached.UsedGas); err != nil {
+		return err
+	}
+	return v.validateBlockAccessListHash(block, cached.State)
+}
+
+// validateBlockAccessListHash checks the block access list hash committed from
+// the Amber hardfork against the list recorded while executing the block. A
+// block inserted with its list had it checked by applyBALBlock before the list
+// was applied.
+func (v *BlockValidator) validateBlockAccessListHash(block *types.Block, statedb *state.StateDB) error {
+	header := block.Header()
+	if !v.config.IsAmberForkEnabled(header.Number) {
+		if header.BlockAccessListHash != nil {
+			return errors.New("block access list hash before the Amber hardfork")
+		}
+		return nil
+	}
+	list := statedb.BAL()
+	if list == nil {
+		if block.BAL() != nil {
+			return nil
+		}
+		return errors.New("block access list not recorded")
+	}
+	return checkBlockAccessList(v.config, header, list)
+}
+
+// checkBlockAccessList checks the list of a block from the Amber hardfork
+// against the hash its header commits and the limit on its write entries.
+func checkBlockAccessList(config *params.ChainConfig, header *types.Header, list *types.BlockAccessList) error {
+	if header.BlockAccessListHash == nil {
+		return errors.New("missing block access list hash")
+	}
+	hash, err := list.Hash()
+	if err != nil {
+		return err
+	}
+	if hash != *header.BlockAccessListHash {
+		return fmt.Errorf("invalid block access list hash (remote: %x local: %x)", *header.BlockAccessListHash, hash)
+	}
+	return CheckBlockAccessListEntries(config, header.Number, list.WriteEntryCount())
 }
 
 func validateState(block *types.Block, bloom types.Bloom, receiptHash, root common.Hash, usedGas uint64) error {
