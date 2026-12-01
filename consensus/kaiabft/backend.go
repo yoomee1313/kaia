@@ -147,6 +147,9 @@ type backend struct {
 	// Speculative execution (cache set in Start from chain type assertion;
 	// cancel/wg track the in-flight goroutine launched by the machine).
 	specCache  *blockchain.SpeculativeResultCache
+	validator  blockchain.Validator // checks a speculative result from Amber
+	parallel   accessListExecutor   // executes an Amber proposal with its BAL
+	specHash   common.Hash          // proposal of the in-flight execution
 	specCancel context.CancelFunc
 	specWg     sync.WaitGroup
 	specMu     sync.Mutex
@@ -190,6 +193,8 @@ func (b *backend) Start(chain consensus.ChainReader, executor consensus.Executor
 	// Grab the speculative cache from the concrete BlockChain if available.
 	if bc, ok := chain.(*blockchain.BlockChain); ok {
 		b.specCache = bc.SpeculativeCache()
+		b.validator = bc.Validator()
+		b.parallel = bc
 	}
 
 	b.startPrepreparedRelay()
@@ -273,6 +278,17 @@ func (b *backend) SubmitTransactions(txs *types.TransactionsByPriceAndNonce, sta
 			return
 		}
 
+		// From Amber the txs go ahead in fragments while they are executed.
+		frag := b.newFragmenter(header, statedb)
+		if frag != nil {
+			if h, ok := b.executor.(commitHooker); ok {
+				h.SetCommitHook(frag.commit)
+				defer h.SetCommitHook(nil)
+			} else {
+				frag = nil
+			}
+		}
+
 		executeStart := time.Now()
 		result, err := b.executor.Execute(txs, mux)
 		if err != nil {
@@ -290,6 +306,21 @@ func (b *backend) SubmitTransactions(txs *types.TransactionsByPriceAndNonce, sta
 		result.FinalizeTime = time.Since(finalizeStart)
 		result.Block = block
 
+		// From Amber the proposal carries the hint of its BAL, reads
+		// included, without what validators predict from the txs, and the
+		// hash of the whole BAL.
+		request := bft.Request{Proposal: block}
+		if b.isAmberAt(block.NumberU64()) {
+			enc, err := encodeAccessList(result.State)
+			if err != nil {
+				logger.Error("Failed to encode the block access list of the proposal", "number", block.Number(), "err", err)
+				resultCh <- nil
+				return
+			}
+			request.AccessList = b.accessListHint(block, enc)
+			request.AccessListHash = crypto.Keccak256Hash(enc)
+		}
+
 		// Log block preparation completion (all validators log this, before seal)
 		logger.Info("Prepared new block",
 			"number", result.Block.Number(),
@@ -300,7 +331,10 @@ func (b *backend) SubmitTransactions(txs *types.TransactionsByPriceAndNonce, sta
 			"finalizeTime", common.PrettyDuration(result.FinalizeTime))
 
 		sealStart := time.Now()
-		sealedBlock, err := b.seal(block)
+		if frag != nil {
+			request.Fragments, request.FinalHint = frag.fragments(block)
+		}
+		sealedBlock, err := b.seal(block, request)
 		result.SealTime = time.Since(sealStart)
 
 		if err != nil {
@@ -473,7 +507,7 @@ func (b *backend) SignalPeerRegistrable() {
 // Seal — triggers BFT consensus on a proposed block
 // ---------------------------------------------------------------------------
 
-func (b *backend) seal(block *types.Block) (*types.Block, error) {
+func (b *backend) seal(block *types.Block, request bft.Request) (*types.Block, error) {
 	header := block.Header()
 	number := header.Number.Uint64()
 
@@ -488,7 +522,7 @@ func (b *backend) seal(block *types.Block) (*types.Block, error) {
 	}
 	defer b.cleanupSealState(commitCh)
 
-	go b.eventMux.Post(requestEvent{Proposal: block})
+	go b.eventMux.Post(requestEvent{Proposal: block, AccessList: request.AccessList, AccessListHash: request.AccessListHash, Fragments: request.Fragments, FinalHint: request.FinalHint})
 
 	for result := range commitCh {
 		if result == nil {
@@ -771,6 +805,19 @@ func (b *backend) lastProposal() (bft.Proposal, common.Address) {
 	return block, proposer
 }
 
+// executeProposal executes a proposal on its parent state without importing
+// it or recording a bad block, and reports whether a failure is one of this
+// node. A chain without ExecuteProposal falls back to
+// ValidateProposalExecution, whose bad block record tells a definite failure.
+func (b *backend) executeProposal(block *types.Block) (err error, local bool) {
+	if c, ok := b.chain.(interface{ ExecuteProposal(*types.Block) error }); ok {
+		err = c.ExecuteProposal(block)
+		return err, errors.Is(err, blockchain.ErrProposalExecutionLocal)
+	}
+	err = b.chain.ValidateProposalExecution(block)
+	return err, err != nil && !b.hasBadProposal(block.Hash())
+}
+
 func (b *backend) hasBadProposal(hash common.Hash) bool {
 	if b.chain == nil {
 		return false
@@ -814,11 +861,68 @@ func (b *backend) committedSealPreimage(view *bft.View, digest common.Hash) []by
 // Speculative execution
 // ---------------------------------------------------------------------------
 
+// accessListExecutor executes an Amber block in parallel with its BAL, as
+// *blockchain.BlockChain does.
+type accessListExecutor interface {
+	ExecuteWithAccessList(ctx context.Context, block *types.Block, parent *types.Header, hint *types.BlockAccessList) (*blockchain.SpeculativeResult, error)
+	ProvideAccessList(hash common.Hash, hint *types.BlockAccessList)
+	AccessListHint(block *types.Block, list *types.BlockAccessList) (*types.BlockAccessList, error)
+}
+
+// accessListHint returns the RLP of the block access list hint of an Amber
+// proposal from enc, the RLP of the list recorded by executing it, see
+// blockchain.AccessListHint. Without a chain to make one, or if it cannot, it
+// is the list: the hint only helps validators execute the block.
+func (b *backend) accessListHint(block *types.Block, enc []byte) []byte {
+	if b.parallel == nil {
+		return enc
+	}
+	list, err := types.DecodeBAL(enc)
+	if err != nil {
+		return enc
+	}
+	hint, err := b.parallel.AccessListHint(block, list)
+	if err != nil {
+		logger.Debug("Failed to make the block access list hint", "number", block.NumberU64(), "err", err)
+		return enc
+	}
+	hintEnc, err := hint.Encode()
+	if err != nil {
+		return enc
+	}
+	return hintEnc
+}
+
+// verifiedEvent is the outcome of a valid Amber proposal executed by this
+// node, from enc, the RLP of the BAL of its execution: the hash the
+// PRE-PREPARE must carry, and the hint this node proposes the block with if
+// it proposes it again.
+func (b *backend) verifiedEvent(block *types.Block, enc []byte) execResultEvent {
+	return execResultEvent{AccessList: b.accessListHint(block, enc), ListHash: crypto.Keccak256Hash(enc)}
+}
+
+// provideAccessList gives the checked BAL of an Amber proposal to the chain,
+// so that InsertChain executes the block in parallel if it has no speculative
+// result for it.
+func (b *backend) provideAccessList(hash common.Hash, list *types.BlockAccessList) {
+	if b.parallel != nil {
+		b.parallel.ProvideAccessList(hash, list)
+	}
+}
+
 // startSpeculativeExecution validates the proposed block in a background
 // goroutine and populates the speculative cache so InsertChain can skip
 // re-execution. Cancels any prior in-flight execution. Caller (the machine)
 // owns the decision of when to trigger; this method owns the execution.
-func (b *backend) startSpeculativeExecution(proposal bft.Proposal) {
+//
+// From Amber, with the checked BAL of the PRE-PREPARE, the block first runs
+// in parallel with it. That result is taken only if it is valid with the BAL
+// of the PRE-PREPARE as the BAL of the execution; anything else, including a
+// failure of the parallel execution or an invalid block, runs the block in
+// order, which alone decides that a proposal is invalid. So a wrong BAL or a
+// failure of this node never rejects a proposal by itself. A proposal invalid
+// in order is recorded as a bad block.
+func (b *backend) startSpeculativeExecution(proposal bft.Proposal, list *types.BlockAccessList) {
 	block, ok := proposal.(*types.Block)
 	if !ok || b.specCache == nil || b.executor == nil {
 		return
@@ -837,16 +941,33 @@ func (b *backend) startSpeculativeExecution(proposal bft.Proposal) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b.specCancel = cancel
+	b.specHash = blockHash
 	b.specMu.Unlock()
 
 	entry := b.specCache.Reserve(blockHash)
+
+	// From Amber the machine waits for the outcome to send its COMMIT.
+	amber := b.isAmberAt(block.NumberU64())
+	report := func(ev execResultEvent) {
+		if amber {
+			ev.Number, ev.Hash = block.NumberU64(), blockHash
+			go b.eventMux.Post(ev)
+		}
+	}
+	// An invalid proposal is refused for its height by the machine; it is
+	// not committed, so it is not recorded as a bad block.
+	reject := func(_ types.Receipts, err error) {
+		report(execResultEvent{Err: err})
+	}
 
 	signer := types.MakeSigner(b.chain.Config(), block.Number())
 	executor := b.executor.Clone()
 
 	parentHeader := b.chain.GetHeader(block.ParentHash(), block.NumberU64()-1)
 	if parentHeader == nil {
-		entry.Complete(nil, errors.New("parent header not found"))
+		err := errors.New("parent header not found")
+		entry.Complete(nil, err)
+		report(execResultEvent{Err: err, Local: true})
 		cancel()
 		return
 	}
@@ -855,28 +976,56 @@ func (b *backend) startSpeculativeExecution(proposal bft.Proposal) {
 	// synchronously so execution and prefetch always see warmed senders.
 	blockchain.WarmSenders(signer, block, b.chain.TxLookup())
 
+	if !amber || b.parallel == nil {
+		list = nil
+	}
+
 	// Warm trie-node cache for spec-exec; ctx ties prefetch to this round.
-	b.specWg.Add(1)
-	go func() {
-		defer b.specWg.Done()
-		blockchain.PrefetchBlockState(ctx, b.chain, parentHeader, block.NumberU64(), block.Transactions(), signer)
-	}()
+	// With a BAL the parallel execution prefetches its keys.
+	if list == nil {
+		b.specWg.Add(1)
+		go func() {
+			defer b.specWg.Done()
+			blockchain.PrefetchBlockState(ctx, b.chain, parentHeader, block.NumberU64(), block.Transactions(), signer)
+		}()
+	}
 
 	b.specWg.Add(1)
 	go func() {
 		defer b.specWg.Done()
 		defer cancel()
 
+		if list != nil {
+			if res, err := b.parallel.ExecuteWithAccessList(ctx, block, parentHeader, list); err == nil {
+				accessList, local, verr := verifyExecution(b.chain.Config(), b.validator, block, res)
+				if verr == nil {
+					report(b.verifiedEvent(block, accessList))
+					entry.Complete(res, nil)
+					logger.Info("Speculative execution completed in parallel",
+						"number", block.NumberU64(), "hash", blockHash, "txs", len(block.Transactions()))
+					return
+				}
+				logger.Debug("Executing the proposal in order, its parallel result is invalid", "number", block.NumberU64(), "hash", blockHash, "local", local, "err", verr)
+			} else if ctx.Err() != nil {
+				entry.Complete(nil, ctx.Err())
+				return
+			} else {
+				logger.Debug("Executing the proposal in order, parallel execution with its block access list failed", "number", block.NumberU64(), "hash", blockHash, "err", err)
+			}
+		}
+
 		// Opened to build on the head, it marks obsolete trie nodes for live
 		// pruning as InsertChain does.
 		parentState, err := b.chain.States().Open(parentHeader, state.ForBuild)
 		if err != nil {
 			entry.Complete(nil, err)
+			report(execResultEvent{Err: err, Local: true})
 			return
 		}
 
 		if err := executor.ResetWithState(parentState, block.Header()); err != nil {
 			entry.Complete(nil, err)
+			report(execResultEvent{Err: err, Local: true})
 			return
 		}
 
@@ -893,6 +1042,15 @@ func (b *backend) startSpeculativeExecution(proposal bft.Proposal) {
 		result, err := executor.ProcessBlock(ctx, block.Transactions())
 		if err != nil {
 			entry.Complete(nil, err)
+			// A cancelled execution has no outcome. A failed one is a bad
+			// block unless the state could not be read.
+			if ctx.Err() == nil {
+				if parentState.Error() != nil {
+					report(execResultEvent{Err: err, Local: true})
+				} else {
+					reject(nil, err)
+				}
+			}
 			return
 		}
 
@@ -902,20 +1060,37 @@ func (b *backend) startSpeculativeExecution(proposal bft.Proposal) {
 		bloom := types.CreateBloom(result.Receipts)
 		receiptHash := types.DeriveReceiptsRoot(result.Receipts, block.Number())
 
-		entry.Complete(&blockchain.SpeculativeResult{
+		specResult := &blockchain.SpeculativeResult{
 			State:            result.State,
 			Receipts:         result.Receipts,
 			Logs:             result.Logs,
 			UsedGas:          result.UsedGas,
 			InternalTxTraces: result.InternalTxTraces,
 			ProcessStats: blockchain.ProcessStats{
-				BeforeApplyTxs: result.BeforeApplyTxs,
-				AfterApplyTxs:  result.AfterApplyTxs,
-				AfterFinalize:  result.AfterFinalize,
+				BeforeApplyTxs:  result.BeforeApplyTxs,
+				AfterApplyTxs:   result.AfterApplyTxs,
+				AfterFinalize:   result.AfterFinalize,
+				ComputationCost: result.ComputationCost,
 			},
 			Bloom:       bloom,
 			ReceiptHash: receiptHash,
-		}, nil)
+		}
+		if amber {
+			accessList, local, err := verifyExecution(b.chain.Config(), b.validator, block, specResult)
+			if local {
+				// No outcome: a later PRE-PREPARE or re-proposal of the block
+				// executes it again.
+				entry.Complete(nil, err)
+				report(execResultEvent{Err: err, Local: true})
+				return
+			}
+			if err != nil {
+				reject(specResult.Receipts, err)
+			} else {
+				report(b.verifiedEvent(block, accessList))
+			}
+		}
+		entry.Complete(specResult, nil)
 
 		logger.Info("Speculative execution completed",
 			"number", block.NumberU64(), "hash", blockHash, "txs", len(block.Transactions()))
@@ -925,8 +1100,17 @@ func (b *backend) startSpeculativeExecution(proposal bft.Proposal) {
 // cancelSpeculativeExecution signals any in-flight speculative execution to
 // abort. Safe to call when nothing is running.
 func (b *backend) cancelSpeculativeExecution() {
+	b.cancelSpeculativeExecutionExcept(common.Hash{})
+}
+
+// cancelSpeculativeExecutionExcept cancels the in-flight execution unless it
+// executes the proposal keep.
+func (b *backend) cancelSpeculativeExecutionExcept(keep common.Hash) {
 	b.specMu.Lock()
 	defer b.specMu.Unlock()
+	if !common.EmptyHash(keep) && b.specHash == keep {
+		return
+	}
 	if b.specCancel != nil {
 		b.specCancel()
 		b.specCancel = nil
@@ -938,7 +1122,11 @@ func (b *backend) cancelSpeculativeExecution() {
 // ---------------------------------------------------------------------------
 
 type requestEvent struct {
-	Proposal bft.Proposal
+	Proposal       bft.Proposal
+	AccessList     []byte      // RLP of the BAL hint of the proposal, from Amber
+	AccessListHash common.Hash // hash of the RLP of its whole BAL, from Amber
+	Fragments      []bft.Part  // fragments of the proposal already sent, from Amber
+	FinalHint      []byte      // RLP of the hint of the phases after the fragments
 }
 
 type messageEvent struct {

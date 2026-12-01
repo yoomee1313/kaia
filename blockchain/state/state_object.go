@@ -115,6 +115,10 @@ type stateObject struct {
 	created bool
 
 	encoded atomic.Value // RLP-encoded data
+
+	// overlay, if set, gives the slots their value at the start of a phase of
+	// a block access list, see StateDB.SetAccessOverlay.
+	overlay func(slot common.Hash) (common.Hash, bool)
 }
 
 type encodedData struct {
@@ -226,6 +230,18 @@ func (s *stateObject) GetCommittedState(db Database, key common.Hash) common.Has
 	value, cached := s.originStorage[key]
 	if cached {
 		return value
+	}
+	if s.overlay != nil {
+		if v, ok := s.overlay(key); ok {
+			s.originStorage[key] = v
+			return v
+		}
+	}
+	if p := s.db.prestate; p != nil {
+		if v, ok := p.slot(s.address, s.storageRoot(), key); ok {
+			s.originStorage[key] = v
+			return v
+		}
 	}
 	if r := s.db.reader; r != nil {
 		// If the object was destructed in *this* block (and potentially resurrected),
@@ -348,6 +364,15 @@ func (s *stateObject) setState(key, value common.Hash) {
 
 func (s *stateObject) UpdateKey(newKey accountkey.AccountKey, currentBlockNumber uint64) error {
 	return s.account.UpdateKey(newKey, currentBlockNumber)
+}
+
+// commitStorageInMemory makes the written slots the committed ones, as
+// updateStorageTrie does, without writing them to the storage trie.
+func (s *stateObject) commitStorageInMemory() {
+	for key, value := range s.dirtyStorage {
+		s.originStorage[key] = value
+		delete(s.dirtyStorage, key)
+	}
 }
 
 // updateStorageTrie writes cached storage modifications into the object's storage trie.
@@ -500,6 +525,7 @@ func (s *stateObject) deepCopy(db *StateDB) *stateObject {
 	stateObject.selfDestructed = s.selfDestructed
 	stateObject.dirtyCode = s.dirtyCode
 	stateObject.deleted = s.deleted
+	stateObject.overlay = s.overlay
 	return stateObject
 }
 

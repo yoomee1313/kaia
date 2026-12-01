@@ -220,6 +220,34 @@ const (
 	// The p2p message size is max 12 MiB, so a block is capped to it minus a safety margin for any metadata that may accompany the block message.
 	// MaxBlockSize (10 MiB) = ProtocolMaxMsgSize (12 MiB) - margin (2 MiB)
 	MaxBlockSize = 10_485_760 // maximum size of an RLP-encoded block, not counting committed seals
+
+	// From the Amber hardfork the txs of a KaiaBFT proposal and its block
+	// access list hint must fit in MaxProposalSize together, whether the
+	// proposal is sent whole or in fragments. Sent whole it is one p2p
+	// message, with a margin of 1 MiB under ProtocolMaxMsgSize (12 MiB) for
+	// the header and the rest of the message.
+	MaxProposalSize = 11_534_336
+)
+
+// Default limits of a block from the Amber hardfork, used when the chain
+// config does not set them.
+const (
+	// DefaultAmberBlockComputationCostLimit matches the KaiaBFT tx execution
+	// time limit of the proposer (400ms), as the per-tx limits do (150,000,000
+	// for 150ms, see OpcodeComputationCostLimitCancun).
+	DefaultAmberBlockComputationCostLimit = 400_000_000
+	// DefaultAmberBlockAccessListEntryLimit bounds the write entries of a block:
+	// changed accounts plus written slots, reads not counted. A block of
+	// 10,000 value transfers between distinct accounts has about 20,000. The
+	// value is to be set from measurements; the largest list of Kairos up to
+	// block 143,188,913, reads included, had 21,138 entries (block 100,159,749).
+	DefaultAmberBlockAccessListEntryLimit = 32_768
+	// DefaultAmberAccessListHintEntryLimit bounds, as a consensus rule of
+	// consensus nodes only, the accounts plus the storage slots, read or
+	// written, of the block access list hint of a proposal, which leaves out
+	// what validators predict from the txs. Twice the write limit, as a
+	// placeholder until it is measured.
+	DefaultAmberAccessListHintEntryLimit = 2 * DefaultAmberBlockAccessListEntryLimit
 )
 
 const (

@@ -23,6 +23,7 @@
 package work
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -120,6 +121,15 @@ type Task struct {
 
 	// exec runs the block of the task, see Begin.
 	exec *blockchain.BlockExecution
+	// From the Amber hardfork: the opcode computation cost of the kept txs,
+	// and the size of the txs being applied, not yet counted in size.
+	computationCost uint64
+	pendingSize     uint64
+
+	// onCommit, if set, is called with the txs each time some are kept, in
+	// the order of the block. A KaiaBFT proposer sends them ahead of its
+	// proposal with it.
+	onCommit func(txs []*types.Transaction)
 
 	createdAt time.Time
 }
@@ -471,6 +481,7 @@ func (self *worker) commitNewWork() {
 	self.current.stateMu.Lock()
 	defer self.current.stateMu.Unlock()
 
+	startBlockAccessRecorder(self.config, self.current.state, header)
 	// Create the current work task
 	// measure miner balance before executing txs
 	minerBalanceGauge.Update(getBalanceForGauge(self.current.state, self.nodeAddr))
@@ -734,6 +745,9 @@ func (env *Task) ApplyTransactions(txs *types.TransactionsByPriceAndNonce, bc Bl
 	vmConfig := &vm.Config{
 		RunningEVM: chEVM,
 	}
+	if env.config.IsAmberForkEnabled(env.header.Number) {
+		vmConfig.BeforeTxFinalise = env.checkAmberLimits
+	}
 	exec := env.exec.WithVMConfig(vmConfig)
 
 	txLimit := params.BlockGenerationTxLimit
@@ -844,6 +858,15 @@ CommitTransactionLoop:
 			err, logs = env.commitTransaction(tx, exec)
 		}
 
+		if isBlockLimitError(err) {
+			// The tx is left out and the block is closed, as when the block is full.
+			logger.Debug("Block limit reached", "hash", tx.Hash().String(), "err", err)
+			if len(targetBundle.BundleTxs) != 0 {
+				isExecutingBundleTxs.Store(0)
+			}
+			break CommitTransactionLoop
+		}
+
 		switch err {
 		case blockchain.ErrNonceTooLow:
 			// New head notification data race between the transaction pool and miner, shift
@@ -934,9 +957,11 @@ CommitTransactionLoop:
 func (env *Task) commitTransaction(tx *types.Transaction, exec *blockchain.BlockExecution) (error, []*types.Log) {
 	snap := env.state.Snapshot()
 
+	env.pendingSize = uint64(tx.Size())
 	receipt, _, err := exec.ApplyTx(env.tcount, tx)
+	env.pendingSize = 0
 	if err != nil {
-		if err != vm.ErrInsufficientBalance && err != vm.ErrTotalTimeLimitReached {
+		if err != vm.ErrInsufficientBalance && err != vm.ErrTotalTimeLimitReached && !isBlockLimitError(err) {
 			tx.MarkUnexecutable(true)
 		}
 		env.state.RevertToSnapshot(snap)
@@ -947,6 +972,9 @@ func (env *Task) commitTransaction(tx *types.Transaction, exec *blockchain.Block
 	env.txs = append(env.txs, tx)
 	env.receipts = append(env.receipts, receipt)
 	env.size += uint64(tx.Size())
+	if env.onCommit != nil {
+		env.onCommit([]*types.Transaction{tx})
+	}
 	if tx.Type() == types.TxTypeEthereumBlob {
 		env.blobs += len(tx.BlobHashes())
 		*env.header.BlobGasUsed += tx.BlobGas()
@@ -961,6 +989,7 @@ func (env *Task) commitBundleTransaction(bundle *builder.Bundle, exec *blockchai
 	blobGasUsedSnapshot := env.header.BlobGasUsed
 	blobsSnapshot := env.blobs
 	tcountSnapshot := env.tcount
+	computationCostSnapshot := env.computationCost
 	txs := []*types.Transaction{}
 	receipts := []*types.Receipt{}
 	logs := []*types.Log{}
@@ -981,6 +1010,7 @@ func (env *Task) commitBundleTransaction(bundle *builder.Bundle, exec *blockchai
 		// blob related env are restored to the snapshot
 		env.header.BlobGasUsed = blobGasUsedSnapshot
 		env.blobs = blobsSnapshot
+		env.computationCost = computationCostSnapshot
 	}
 
 	var totalTxSize uint64 = 0
@@ -993,11 +1023,13 @@ func (env *Task) commitBundleTransaction(bundle *builder.Bundle, exec *blockchai
 			return kerrors.ErrTxGeneration, nil, nil
 		}
 
+		env.pendingSize = totalTxSize + uint64(tx.Size())
 		receipt, _, err := exec.ApplyTx(env.tcount, tx)
+		env.pendingSize = 0
 		// Bundled tx will be rejected with any receipt.Status other than success.
 		// There may be cases where a revert occurs within the EVM, which could result in an attack on a tx sender in an already executed bundle.
 		if err != nil || receipt.Status != types.ReceiptStatusSuccessful {
-			if err != vm.ErrInsufficientBalance && err != vm.ErrTotalTimeLimitReached {
+			if err != vm.ErrInsufficientBalance && err != vm.ErrTotalTimeLimitReached && !isBlockLimitError(err) {
 				markAllTxUnexecutable()
 			}
 			receiptStatus := ""
@@ -1029,8 +1061,43 @@ func (env *Task) commitBundleTransaction(bundle *builder.Bundle, exec *blockchai
 	env.size += totalTxSize
 	env.txs = append(env.txs, txs...)
 	env.receipts = append(env.receipts, receipts...)
+	if env.onCommit != nil && len(txs) > 0 {
+		env.onCommit(txs)
+	}
 
 	return nil, nil, logs
+}
+
+// amberFinalizeEntryReserve is the room a block producer leaves under the
+// entry limit of the block access list for FinalizeState, which runs after the
+// txs and adds the accounts of the block rewards.
+const amberFinalizeEntryReserve = 64
+
+// checkAmberLimits is the BeforeTxFinalise hook of a block producer from the
+// Amber hardfork. It leaves out the tx that would make the block cross the
+// computation cost limit, the entry limit of its block access list, or the
+// size limit of the txs and the hint of the proposal together. For the size it
+// counts the header and the whole list, reads included, which bound the hint
+// from above. The tx is counted only if it is kept.
+func (env *Task) checkAmberLimits(computationCost uint64) error {
+	if err := blockchain.CheckBlockComputationCost(env.config, env.header.Number, env.computationCost+computationCost); err != nil {
+		return err
+	}
+	entries, size := env.state.BALStats()
+	if err := blockchain.CheckBlockAccessListEntries(env.config, env.header.Number, entries+amberFinalizeEntryReserve); err != nil {
+		return err
+	}
+	if env.size+env.pendingSize+size >= params.MaxProposalSize-maxBlockSizeBufferZone {
+		return blockchain.ErrProposalSizeLimit
+	}
+	env.computationCost += computationCost
+	return nil
+}
+
+func isBlockLimitError(err error) bool {
+	return errors.Is(err, blockchain.ErrBlockComputationCostLimit) ||
+		errors.Is(err, blockchain.ErrBlockAccessListEntryLimit) ||
+		errors.Is(err, blockchain.ErrProposalSizeLimit)
 }
 
 func (env *Task) shouldDiscardBundle(bundle *builder.Bundle) (bool, error) {

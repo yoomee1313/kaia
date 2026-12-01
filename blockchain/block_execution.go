@@ -136,6 +136,7 @@ func (e *BlockExecution) Finish(txs []*types.Transaction, receipts types.Receipt
 // state opened ForApply.
 func (bc *BlockChain) processBlock(block *types.Block, receipts types.Receipts, statedb *state.StateDB) (types.Receipts, []*types.Log, uint64, []*vm.InternalTxTrace, ProcessStats, error) {
 	if block.BAL() == nil {
+		bc.recordAmberBAL(block, statedb)
 		return bc.processor.Process(context.Background(), block, statedb, bc.vmConfig)
 	}
 	stats := ProcessStats{BeforeApplyTxs: time.Now()}
@@ -174,6 +175,9 @@ func (bc *BlockChain) applyBALBlock(block *types.Block, given types.Receipts, st
 		usedGas += r.GasUsed
 	}
 	list, err := types.DecodeBAL(block.BAL())
+	if err == nil && bc.chainConfig.IsAmberForkEnabled(block.Number()) {
+		err = checkBlockAccessList(bc.chainConfig, block.Header(), list)
+	}
 	if err == nil {
 		err = bc.states.ApplyBAL(statedb, list, func() error { return validateReceipts(block, receipts, usedGas) })
 	}
@@ -181,4 +185,13 @@ func (bc *BlockChain) applyBALBlock(block *types.Block, given types.Receipts, st
 		return nil, nil, 0, fmt.Errorf("block access list of block %d: %w", block.NumberU64(), err)
 	}
 	return receipts, logs, usedGas, nil
+}
+
+// recordAmberBAL starts recording the block access list of a block from the
+// Amber hardfork, whose header commits its hash, on statedb, its parent state,
+// unless it is recorded already.
+func (bc *BlockChain) recordAmberBAL(block *types.Block, statedb *state.StateDB) {
+	if bc.chainConfig.IsAmberForkEnabled(block.Number()) && !statedb.RecordingBAL() {
+		statedb.StartBAL(0)
+	}
 }

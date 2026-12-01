@@ -97,6 +97,7 @@ var (
 // TODO-Kaia: Below should be handled by ini or other configurations.
 const (
 	maxFutureBlocks     = 256
+	maxAccessLists      = 8
 	maxTimeFutureBlocks = 30
 )
 
@@ -184,7 +185,12 @@ type BlockChain struct {
 	validator  Validator  // block and state validator interface
 	vmConfig   vm.Config
 	specCache  *SpeculativeResultCache // single-entry cache for speculative execution results
-	txLookup   atomic.Pointer[chainTxLookup]
+
+	// accessLists holds the block access lists given with blocks not inserted
+	// yet, by block hash, for InsertChain to execute them in parallel.
+	accessLists *lru.Cache
+
+	txLookup atomic.Pointer[chainTxLookup]
 
 	parallelDBWrite bool // TODO-Kaia-Storage parallelDBWrite will be replaced by number of goroutines when worker pool pattern is introduced.
 
@@ -219,6 +225,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 	state.EnabledExpensive = db.GetDBConfig().EnableDBPerfMetrics
 
 	futureBlocks, _ := lru.New(maxFutureBlocks)
+	accessLists, _ := lru.New(maxAccessLists)
 
 	if sealer == nil {
 		return nil, errors.New("consensus sealer is nil")
@@ -233,6 +240,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		sealer:          sealer,
 		vmConfig:        vmConfig,
 		specCache:       NewSpeculativeResultCache(),
+		accessLists:     accessLists,
 		parallelDBWrite: db.IsParallelDBWrite(),
 	}
 
@@ -611,6 +619,23 @@ func (bc *BlockChain) Validator() Validator {
 // VMConfig returns the VM configuration used for block processing.
 func (bc *BlockChain) VMConfig() vm.Config {
 	return bc.vmConfig
+}
+
+// ProvideAccessList gives the block access list of a block from the Amber
+// hardfork that is not inserted yet, such as the BAL of a proposal, so that
+// InsertChain executes the block in parallel with it. The list is used only to
+// execute the block and is not stored.
+func (bc *BlockChain) ProvideAccessList(hash common.Hash, list *types.BlockAccessList) {
+	if list != nil {
+		bc.accessLists.Add(hash, list)
+	}
+}
+
+func (bc *BlockChain) accessList(hash common.Hash) *types.BlockAccessList {
+	if v, ok := bc.accessLists.Get(hash); ok {
+		return v.(*types.BlockAccessList)
+	}
+	return nil
 }
 
 // SpeculativeCache returns the speculative execution result cache.
@@ -1845,7 +1870,34 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 			}
 		}
 
-		if !cacheHit {
+		// A block from Amber that came with its block access list runs in
+		// parallel with it. If that fails, it runs in order below, which
+		// decides whether it is valid.
+		var parallel bool
+		if list := bc.accessList(block.Hash()); !cacheHit && given == nil && list != nil && bc.chainConfig.IsAmberForkEnabled(block.Number()) {
+			if err := bc.states.Settle(); err != nil {
+				return i, events, coalescedLogs, err
+			}
+			res, perr := bc.ExecuteWithAccessList(context.Background(), block, parent.Header(), list)
+			if perr == nil {
+				validateStart = time.Now()
+				perr = bc.validator.ValidateStateWithCache(block, res)
+			}
+			if perr == nil {
+				stateDB = res.State
+				receipts = res.Receipts
+				logs = res.Logs
+				usedGas = res.UsedGas
+				procStats = res.ProcessStats
+				parallel = true
+				parallelBlockCounter.Inc(1)
+			} else {
+				parallelFailedCounter.Inc(1)
+				logger.Debug("Executing the block in order, its block access list failed", "number", block.NumberU64(), "hash", block.Hash(), "err", perr)
+			}
+		}
+
+		if !cacheHit && !parallel {
 			use := state.ForExec
 			if block.BAL() != nil {
 				use = state.ForApply
@@ -1946,7 +1998,7 @@ func (bc *BlockChain) insertBlocks(ctx context.Context, chain types.Blocks, give
 				"txs", len(block.Transactions()), "gas", block.GasUsed(), "elapsed", totalTime,
 				"processTxs", processTxsTime, "finalize", processFinalizeTime, "validateState", validateTime,
 				"totalWrite", writeResult.TotalWriteTime, "trieWrite", writeResult.TrieWriteTime,
-				"cacheHit", cacheHit)
+				"cacheHit", cacheHit, "parallel", parallel)
 
 			if block.Header().BaseFee != nil {
 				blockBaseFee.Update(block.Header().BaseFee.Int64() / int64(params.Gkei))
@@ -2419,6 +2471,7 @@ func (bc *BlockChain) ValidateProposalExecution(block *types.Block) error {
 	if err != nil {
 		return err
 	}
+	bc.recordAmberBAL(block, stateDB)
 	receipts, _, usedGas, _, _, err := bc.processor.Process(context.Background(), block, stateDB, bc.vmConfig)
 	if err == nil {
 		err = bc.validator.ValidateState(block, parent, stateDB, receipts, usedGas)
@@ -2427,6 +2480,43 @@ func (bc *BlockChain) ValidateProposalExecution(block *types.Block) error {
 		return bc.reportExecutionFailure(block, receipts, stateDB, err)
 	}
 	return nil
+}
+
+// ErrProposalExecutionLocal wraps a failure of this node to execute a proposal:
+// the parent or its state is missing, or the state could not be read. It says
+// nothing about the proposal.
+var ErrProposalExecutionLocal = errors.New("proposal execution failed on this node")
+
+// ExecuteProposal executes a consensus proposal on its parent state and
+// validates the resulting state without importing it. Unlike
+// ValidateProposalExecution it records no bad block: a proposal is not
+// committed yet, so the consensus engine only refuses it for its height. A
+// failure of this node is returned wrapped in ErrProposalExecutionLocal.
+func (bc *BlockChain) ExecuteProposal(block *types.Block) error {
+	bc.wg.Add(1)
+	defer bc.wg.Done()
+
+	parent := bc.GetBlock(block.ParentHash(), block.NumberU64()-1)
+	if parent == nil {
+		return fmt.Errorf("%w: %w", ErrProposalExecutionLocal, consensus.ErrUnknownAncestor)
+	}
+	stateDB, err := bc.states.Open(parent.Header(), state.ForBuild)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrProposalExecutionLocal, err)
+	}
+	bc.recordAmberBAL(block, stateDB)
+	receipts, _, usedGas, _, _, err := bc.processor.Process(context.Background(), block, stateDB, bc.vmConfig)
+	if err == nil {
+		err = bc.validator.ValidateState(block, parent, stateDB, receipts, usedGas)
+	}
+	if err == nil {
+		return nil
+	}
+	if dbErr := stateDB.Error(); dbErr != nil || errors.Is(err, ErrInitializeState) {
+		return fmt.Errorf("%w: %w (state access: %v)", ErrProposalExecutionLocal, err, dbErr)
+	}
+	logger.Warn("Proposal is invalid by execution", "number", block.Number(), "hash", block.Hash(), "err", err)
+	return err
 }
 
 // reportExecutionFailure reports a block whose execution or resulting state
@@ -2684,6 +2774,11 @@ func (bc *BlockChain) ApplyTransaction(chainConfig *params.ChainConfig, author *
 		internalTrace, err = GetInternalTxTrace(vmConfig.Tracer)
 		if err != nil {
 			logger.Error("failed to get tracing result from a transaction", "txHash", tx.Hash().String(), "err", err)
+		}
+	}
+	if vmConfig.BeforeTxFinalise != nil {
+		if err := vmConfig.BeforeTxFinalise(vmenv.GetOpCodeComputationCost()); err != nil {
+			return nil, nil, err
 		}
 	}
 	// Update the state with pending changes

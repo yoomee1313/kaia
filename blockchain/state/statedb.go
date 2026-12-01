@@ -118,6 +118,14 @@ type StateDB struct {
 	balRecorder *Recorder
 	balOffset   int
 
+	// Optional values of the earlier phases of a block access list, given to
+	// the accounts this state loads, see SetAccessOverlay.
+	overlay AccessOverlay
+	// prestate, if set, holds decoded accounts and slots read before the tries.
+	prestate *Prestate
+	// skipTrieWrites makes Finalise keep the changes in the state objects
+	// without writing them to the tries, for a state whose root is not used.
+	skipTrieWrites bool
 	// errMu guards dbErr while objects update their storage tries in
 	// parallel, see FinaliseParallel.
 	errMu sync.Mutex
@@ -792,13 +800,30 @@ func (s *StateDB) getDeletedStateObject(addr common.Address) *stateObject {
 		return obj
 	}
 	obj := s.loadStateObject(addr)
-	s.balRecorder.Loaded(addr, stateAccount(obj))
+	if s.overlay != nil {
+		obj = s.overlayAccount(addr, obj)
+	}
+	if obj != nil && obj.deleted {
+		s.balRecorder.Loaded(addr, nil)
+	} else {
+		s.balRecorder.Loaded(addr, stateAccount(obj))
+	}
 	return obj
 }
 
 // loadStateObject loads the object for the given address from the reader or
 // the database and inserts it into the live set. It returns nil if not found.
 func (s *StateDB) loadStateObject(addr common.Address) *stateObject {
+	if s.prestate != nil {
+		if acc, ok := s.prestate.account(addr); ok {
+			if acc == nil {
+				return nil
+			}
+			obj := newObject(s, addr, acc)
+			s.setStateObject(obj)
+			return obj
+		}
+	}
 	var (
 		acc account.Account
 		err = errNotServed
@@ -1139,6 +1164,9 @@ func copyStateDB(dst, src *StateDB) {
 	// The recorder is copied too, so that a state restored from a copy keeps
 	// the changes recorded until the copy.
 	dst.balRecorder = src.balRecorder.Copy()
+	dst.overlay = src.overlay
+	dst.prestate = src.prestate
+	dst.skipTrieWrites = src.skipTrieWrites
 
 	// Copy the dirty states, logs, and preimages
 	for addr := range src.journal.dirties {
@@ -1256,7 +1284,7 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 			// transactions within the same block might self destruct and then
 			// resurrect an account; but the snapshotter needs both events.
 			stateDB.snap.deleteAccount(so.addrHash)
-		} else {
+		} else if !stateDB.skipTrieWrites {
 			so.updateStorageTrie(stateDB.db)
 			so.setStorageRoot(setStorageRoot, stateDB.stateObjectsDirtyStorage)
 			if batch != nil {
@@ -1264,6 +1292,8 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 			} else {
 				stateDB.updateStateObject(so)
 			}
+		} else {
+			so.commitStorageInMemory()
 		}
 		so.created = false
 		stateDB.stateObjectsDirty[addr] = struct{}{}

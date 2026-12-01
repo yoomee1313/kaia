@@ -51,6 +51,10 @@ type DefaultExecutor struct {
 	nodeAddr common.Address
 	vmConfig vm.Config
 
+	// commitHook, if set, is called by Execute with the txs it keeps, see
+	// SetCommitHook.
+	commitHook func(txs []*types.Transaction)
+
 	// Current execution state
 	state    *state.StateDB
 	header   *types.Header
@@ -140,6 +144,7 @@ func (e *DefaultExecutor) Execute(txs *types.TransactionsByPriceAndNonce, mux *e
 		return nil, err
 	}
 	e.exec = task.exec
+	task.onCommit = e.commitHook
 
 	// Execute transactions using CommitTransactions (includes posting pending events)
 	task.CommitTransactions(mux, txs, e.chain, e.nodeAddr, e.txBundlingModules)
@@ -152,6 +157,16 @@ func (e *DefaultExecutor) Execute(txs *types.TransactionsByPriceAndNonce, mux *e
 	// Execute (proposer path) does not collect internal tx traces;
 	// they are only needed for the speculative validation path.
 	return e.buildResult(nil), nil
+}
+
+// SetCommitHook makes Execute call hook with the txs it keeps, in the order of
+// the block, right after they are applied to the state. A KaiaBFT proposer
+// uses it to send fragments of its proposal while it executes it. A nil hook
+// removes it.
+func (e *DefaultExecutor) SetCommitHook(hook func(txs []*types.Transaction)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.commitHook = hook
 }
 
 // ProcessBlock executes the given transactions in the provided order
@@ -176,6 +191,13 @@ func (e *DefaultExecutor) ProcessBlock(ctx context.Context, txs []*types.Transac
 	// the proposed block's hash for correct SetTxContext behavior inside Process.
 	block := types.NewBlockWithHeader(e.header).WithBody(txs)
 
+	// Record the block access list as InsertChain does, so that a block whose
+	// speculative result is reused by InsertChain still gets its list.
+	if r, ok := e.chain.(interface{ PreExecuteBlock(*state.StateDB) }); ok && !e.state.RecordingBAL() {
+		r.PreExecuteBlock(e.state)
+	}
+	startBlockAccessRecorder(e.config, e.state, e.header)
+
 	// Delegate to Process() — the same function InsertChain uses.
 	receipts, logs, usedGas, internalTxTraces, procStats, err := e.chain.Processor().Process(ctx, block, e.state, e.vmConfig)
 	if err != nil {
@@ -191,6 +213,7 @@ func (e *DefaultExecutor) ProcessBlock(ctx context.Context, txs []*types.Transac
 	result.BeforeApplyTxs = procStats.BeforeApplyTxs
 	result.AfterApplyTxs = procStats.AfterApplyTxs
 	result.AfterFinalize = procStats.AfterFinalize
+	result.ComputationCost = procStats.ComputationCost
 	return result, nil
 }
 
@@ -220,5 +243,14 @@ func (e *DefaultExecutor) buildResult(internalTxTraces []*vm.InternalTxTrace) *c
 		UsedGas:          e.usedGas,
 		Txs:              e.txs,
 		InternalTxTraces: internalTxTraces,
+	}
+}
+
+// startBlockAccessRecorder starts recording the block access list of a block the
+// node builds or executes, from the Amber hardfork, whose header commits its
+// hash. It must run before InitializeState.
+func startBlockAccessRecorder(config *params.ChainConfig, statedb *state.StateDB, header *types.Header) {
+	if config.IsAmberForkEnabled(header.Number) && !statedb.RecordingBAL() {
+		statedb.StartBAL(0)
 	}
 }
