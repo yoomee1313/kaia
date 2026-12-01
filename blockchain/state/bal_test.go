@@ -17,12 +17,11 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
 	"testing"
-
-	"errors"
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
@@ -500,4 +499,27 @@ func TestHashChainBlock(t *testing.T) {
 	require.True(t, err != nil && !errors.Is(err, hashchain.ErrMismatch))
 	_, err = hashchain.Proof(last+1, last, hash)
 	require.Error(t, err)
+}
+
+// TestSkipTrieWritesCommitsSlots checks that a slot written before Finalise
+// is the committed value of the next tx on a state that skips trie writes.
+func TestSkipTrieWritesCommitsSlots(t *testing.T) {
+	db := NewDatabase(database.NewMemoryDBManager())
+	s, err := New(common.Hash{}, db, nil, nil)
+	require.NoError(t, err)
+	addr, slot := common.HexToAddress("0x01"), common.HexToHash("0x02")
+	s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+	s.SetNonce(addr, 1)
+	s.SetState(addr, slot, common.HexToHash("0x03"))
+	root, err := s.Commit(false)
+	require.NoError(t, err)
+
+	s, err = New(root, db, nil, nil)
+	require.NoError(t, err)
+	s.SkipTrieWrites()
+	s.SetState(addr, slot, common.HexToHash("0x04"))
+	require.Equal(t, common.HexToHash("0x03"), s.GetCommittedState(addr, slot))
+	s.Finalise(true, false)
+	require.Equal(t, common.HexToHash("0x04"), s.GetCommittedState(addr, slot))
+	require.Equal(t, common.HexToHash("0x04"), s.GetState(addr, slot))
 }
