@@ -104,6 +104,7 @@ func TestMessageCodes(t *testing.T) {
 		{"commit", bft.MsgCommit, 2},
 		{"roundchange", bft.MsgRoundChange, 3},
 		{"all", bft.MsgAll, 4},
+		{"fragment", bft.MsgFragment, 5},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -464,37 +465,47 @@ func TestPreprepareParts(t *testing.T) {
 	var pp bft.Preprepare
 	require.NoError(t, rlp.DecodeBytes(enc, &pp))
 	require.Empty(t, pp.Parts)
-	require.Empty(t, pp.AccessList())
+	_, ok := pp.AccessListHash()
+	require.False(t, ok)
 	require.Equal(t, block.Hash(), pp.Proposal.Hash())
 
-	hint := []byte{0xc1, 0xc0}
+	hash := common.Hash{7}
 	unknown := bft.Part{Kind: 99, Data: []byte{1, 2, 3}}
-	enc, err = bft.Encode(&bft.Preprepare{View: view, Proposal: block, Parts: append(bft.WithAccessList(nil, hint), unknown)})
+	enc, err = bft.Encode(&bft.Preprepare{View: view, Proposal: block, Parts: append(bft.WithAccessListHash(nil, hash), unknown)})
 	require.NoError(t, err)
 	require.NotEqual(t, legacy, enc)
 	pp = bft.Preprepare{}
 	require.NoError(t, rlp.DecodeBytes(enc, &pp))
-	require.Equal(t, hint, pp.AccessList())
+	got, ok := pp.AccessListHash()
+	require.True(t, ok)
+	require.Equal(t, hash, got)
 	require.Equal(t, unknown.Data, pp.Part(99))
-	require.Nil(t, pp.Part(bft.PartFragment))
 	require.Equal(t, block.Hash(), pp.Proposal.Hash())
 	require.Equal(t, 0, pp.View.Cmp(view))
 
-	// A fragment and a final round-trip.
-	frag := bft.Fragment{Start: 3, Txs: types.Transactions{}, Hint: hint}
-	data, err := rlp.EncodeToBytes(&frag)
-	require.NoError(t, err)
-	var got bft.Fragment
-	require.NoError(t, rlp.DecodeBytes(data, &got))
-	require.Equal(t, frag.Start, got.Start)
-	require.Equal(t, hint, got.Hint)
-	final := bft.Final{TxCount: 7, Fragments: []common.Hash{{1}, {2}}}
-	data, err = rlp.EncodeToBytes(&final)
-	require.NoError(t, err)
-	var gotFinal bft.Final
-	require.NoError(t, rlp.DecodeBytes(data, &gotFinal))
-	require.Equal(t, final, gotFinal)
+	require.Nil(t, bft.WithAccessListHash(nil, common.Hash{}))
+	require.Equal(t, []bft.Part{unknown}, bft.WithAccessListHash([]bft.Part{unknown, {Kind: bft.PartAccessListHash, Data: hash.Bytes()}}, common.Hash{}))
+}
 
-	require.Nil(t, bft.WithAccessList(nil, nil))
-	require.Equal(t, []bft.Part{unknown}, bft.WithAccessList([]bft.Part{unknown, {Kind: bft.PartHint, Data: hint}}, nil))
+// A fragment round-trips, its context only in the first one, and its view
+// is what GetView reads.
+func TestProposalFragment(t *testing.T) {
+	view := &bft.View{Round: big.NewInt(1), Sequence: big.NewInt(10)}
+	first := &bft.ProposalFragment{View: view, Context: &bft.BlockContext{Time: big.NewInt(5), RandomReveal: []byte{9}}, Txs: types.Transactions{}, BAL: []byte{0xc1, 0xc0}}
+	last := &bft.ProposalFragment{View: view, Index: 1, Last: true, Txs: types.Transactions{}}
+	for _, frag := range []*bft.ProposalFragment{first, last} {
+		data, err := bft.Encode(frag)
+		require.NoError(t, err)
+		var got bft.ProposalFragment
+		require.NoError(t, rlp.DecodeBytes(data, &got))
+		require.Equal(t, frag.Index, got.Index)
+		require.Equal(t, frag.Last, got.Last)
+		require.Equal(t, frag.Context, got.Context)
+		require.Equal(t, string(frag.BAL), string(got.BAL))
+
+		msg := &bft.Message{Code: bft.MsgFragment, Msg: data}
+		v, err := msg.GetView()
+		require.NoError(t, err)
+		require.Equal(t, 0, v.Cmp(view))
+	}
 }

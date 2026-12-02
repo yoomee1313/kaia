@@ -332,7 +332,7 @@ func (b *backend) SubmitTransactions(txs *types.TransactionsByPriceAndNonce, sta
 
 		sealStart := time.Now()
 		if frag != nil {
-			request.Fragments, request.FinalHint = frag.fragments(block)
+			request.Fragments = frag.fragments(block)
 		}
 		sealedBlock, err := b.seal(block, request)
 		result.SealTime = time.Since(sealStart)
@@ -522,7 +522,7 @@ func (b *backend) seal(block *types.Block, request bft.Request) (*types.Block, e
 	}
 	defer b.cleanupSealState(commitCh)
 
-	go b.eventMux.Post(requestEvent{Proposal: block, AccessList: request.AccessList, AccessListHash: request.AccessListHash, Fragments: request.Fragments, FinalHint: request.FinalHint})
+	go b.eventMux.Post(requestEvent{Proposal: block, AccessList: request.AccessList, AccessListHash: request.AccessListHash, Fragments: request.Fragments})
 
 	for result := range commitCh {
 		if result == nil {
@@ -915,9 +915,9 @@ func (b *backend) provideAccessList(hash common.Hash, list *types.BlockAccessLis
 // re-execution. Cancels any prior in-flight execution. Caller (the machine)
 // owns the decision of when to trigger; this method owns the execution.
 //
-// From Amber, with the checked BAL of the PRE-PREPARE, the block first runs
+// From Amber, with the checked BAL of the proposal, the block first runs
 // in parallel with it. That result is taken only if it is valid with the BAL
-// of the PRE-PREPARE as the BAL of the execution; anything else, including a
+// of the proposal as the BAL of the execution; anything else, including a
 // failure of the parallel execution or an invalid block, runs the block in
 // order, which alone decides that a proposal is invalid. So a wrong BAL or a
 // failure of this node never rejects a proposal by itself. A proposal invalid
@@ -1123,10 +1123,9 @@ func (b *backend) cancelSpeculativeExecutionExcept(keep common.Hash) {
 
 type requestEvent struct {
 	Proposal       bft.Proposal
-	AccessList     []byte      // RLP of the BAL hint of the proposal, from Amber
-	AccessListHash common.Hash // hash of the RLP of its whole BAL, from Amber
-	Fragments      []bft.Part  // fragments of the proposal already sent, from Amber
-	FinalHint      []byte      // RLP of the hint of the phases after the fragments
+	AccessList     []byte                  // RLP of the BAL hint of the proposal, from Amber
+	AccessListHash common.Hash             // hash of the RLP of its whole BAL, from Amber
+	Fragments      []*bft.ProposalFragment // fragments of the proposal, from Amber
 }
 
 type messageEvent struct {

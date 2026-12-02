@@ -35,6 +35,8 @@ const (
 	MsgCommit
 	MsgRoundChange
 	MsgAll
+	// MsgFragment carries a ProposalFragment, from the Amber hardfork.
+	MsgFragment
 )
 
 // ErrInvalidSigner is returned when the signer address of a Message does not
@@ -212,6 +214,12 @@ func (m *Message) GetView() (*View, error) {
 			return nil, decodeErr
 		}
 		msgView = roundChange.View
+	case MsgFragment:
+		var fragment *ProposalFragment
+		if decodeErr := m.Decode(&fragment); decodeErr != nil {
+			return nil, decodeErr
+		}
+		msgView = fragment.View
 	default:
 		return nil, ErrInvalidMessage
 	}

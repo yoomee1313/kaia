@@ -126,10 +126,10 @@ type machine struct {
 
 	// Amber: the fragments of proposals received for the current and the
 	// next sequence, and the fragments this node sent for its proposal of
-	// sentFragmentsView. See fragment.go.
+	// sentFragmentsView, by index. See amber.go.
 	fragments         map[fragmentKey]*fragmentSet
 	sentFragmentsView *bft.View
-	sentFragments     []common.Hash
+	sentFragments     map[uint32]common.Hash
 	commitPending     bool
 	reproposal        bft.Proposal
 
@@ -222,7 +222,7 @@ func (m *machine) runLoop() {
 			}
 			switch e := ev.Data.(type) {
 			case requestEvent:
-				request := &bft.Request{Proposal: e.Proposal, AccessList: e.AccessList, AccessListHash: e.AccessListHash, Fragments: e.Fragments, FinalHint: e.FinalHint}
+				request := &bft.Request{Proposal: e.Proposal, AccessList: e.AccessList, AccessListHash: e.AccessListHash, Fragments: e.Fragments}
 				if err := m.handleRequest(request); err == errFutureMessage {
 					m.storePendingRequest(request)
 				}
@@ -311,6 +311,10 @@ func (m *machine) handleCheckedMsg(msg *wireMessage, src common.Address) error {
 		return testBacklog(m.handleCommit(msg, src))
 	case bft.MsgRoundChange:
 		return testBacklog(m.handleRoundChange(msg, src))
+	case bft.MsgFragment:
+		// A fragment changes no state; it may come for the next sequence
+		// before this node gets there.
+		return m.handleFragment(msg, src)
 	default:
 		return bft.ErrInvalidMessage
 	}
@@ -350,15 +354,6 @@ func (m *machine) handlePreprepare(msg *wireMessage, src common.Address) error {
 		return bft.ErrInvalidMessage
 	}
 
-	// A fragment of an Amber proposal changes no state; it may come for the
-	// next sequence before this node gets there.
-	if data := pp.Part(bft.PartFragment); data != nil {
-		if !m.b.isAmberAt(pp.View.Sequence.Uint64()) {
-			return bft.ErrInvalidMessage
-		}
-		return m.handleFragment(pp, data, src)
-	}
-
 	if err := m.checkMessage(bft.MsgPreprepare, pp.View); err != nil {
 		if err == errOldMessage {
 			// This PRE-PREPARE targets an already-finalized height. Reply with a
@@ -389,11 +384,23 @@ func (m *machine) handlePreprepare(msg *wireMessage, src common.Address) error {
 		return errNotFromProposer
 	}
 
-	// A final message of a proposal sent in fragments: the block is
-	// assembled from them, waiting for the missing ones.
-	hintBytes := len(pp.AccessList())
-	if data := pp.Part(bft.PartFinal); data != nil && m.b.isAmberAt(pp.View.Sequence.Uint64()) {
-		block, hint, wireHintBytes, err := m.assembleProposal(pp, data, msg, src)
+	// Amber: this node found the block invalid by executing it in this
+	// sequence. The check needs neither the txs nor a signature, so it runs
+	// before the fragments are assembled and the round-change justification is
+	// verified.
+	if m.isInvalidProposal(pp.Proposal.Hash()) {
+		m.sendNextRoundChange("handlePreprepare: rejected proposal")
+		return errRejectedProposal
+	}
+
+	// From Amber the block is assembled from the fragments of the view,
+	// waiting for the missing ones.
+	var (
+		hint      []byte
+		hintBytes int
+	)
+	if m.b.isAmberAt(pp.View.Sequence.Uint64()) {
+		block, merged, n, err := m.assembleProposal(pp, msg, src)
 		if err == errFragmentsMissing {
 			return err
 		}
@@ -403,20 +410,8 @@ func (m *machine) handlePreprepare(msg *wireMessage, src common.Address) error {
 		}
 		assembled := *pp
 		assembled.Proposal = block
-		assembled.Parts = bft.WithAccessList(nil, hint)
-		if hash, ok := pp.AccessListHash(); ok {
-			assembled.Parts = bft.WithAccessListHash(assembled.Parts, hash)
-		}
 		pp = &assembled
-		hintBytes = wireHintBytes
-	}
-
-	// Amber: this node found the block invalid by executing it in this
-	// sequence. The check needs no signature, so it runs before the
-	// round-change justification is verified.
-	if m.isInvalidProposal(pp.Proposal.Hash()) {
-		m.sendNextRoundChange("handlePreprepare: rejected proposal")
-		return errRejectedProposal
+		hint, hintBytes = merged, n
 	}
 
 	permissionless := m.b.isPermissionlessAt(pp.View.Sequence.Uint64())
@@ -451,7 +446,7 @@ func (m *machine) handlePreprepare(msg *wireMessage, src common.Address) error {
 		}
 	}
 
-	accessList, err := checkProposalAccessList(m.b.chain.Config(), pp, hintBytes)
+	accessList, err := checkProposalAccessList(m.b.chain.Config(), pp, hint, hintBytes)
 	if err != nil {
 		m.sendNextRoundChange("handlePreprepare: invalid block access list")
 		return err
@@ -1020,7 +1015,7 @@ func (m *machine) sendPreprepare(request *bft.Request) {
 		m.verified[request.Proposal.Hash()] = verifiedProposal{hint: request.AccessList, listHash: request.AccessListHash}
 	}
 	curView := m.currentView()
-	pp := &bft.Preprepare{View: curView, Proposal: request.Proposal, Parts: bft.WithAccessListHash(bft.WithAccessList(nil, request.AccessList), request.AccessListHash)}
+	pp := &bft.Preprepare{View: curView, Proposal: request.Proposal, Parts: bft.WithAccessListHash(nil, request.AccessListHash)}
 	var prepared *bft.PreparedCertificate
 	if m.b.isPermissionlessAt(curView.Sequence.Uint64()) && curView.Round.Sign() > 0 {
 		certificate, highest, err := m.roundChangeJustification(m.roundChangeCertificate, curView)
@@ -1041,14 +1036,14 @@ func (m *machine) sendPreprepare(request *bft.Request) {
 		}
 		prepared = highest
 	}
-	// A proposal sent in fragments in this view goes as its header and the
-	// names of its fragments; this node keeps the whole block.
+	// From Amber the txs go in fragments before the PRE-PREPARE, which
+	// carries the header alone; this node keeps the whole block.
 	wire := pp
-	if parts := m.finalParts(request); parts != nil {
-		final := *pp
-		final.Proposal = types.NewBlockWithHeader(request.Proposal.Header())
-		final.Parts = parts
-		wire = &final
+	if m.b.isAmberAt(curView.Sequence.Uint64()) {
+		m.sendFragments(request)
+		header := *pp
+		header.Proposal = types.NewBlockWithHeader(request.Proposal.Header())
+		wire = &header
 	}
 	encoded, err := bft.Encode(wire)
 	if err != nil {
@@ -1573,7 +1568,7 @@ const (
 // is held to the P2P limit.
 func checkMessageSize(msg *wireMessage) error {
 	retained := retainedMessageBytes(msg)
-	if msg.Code != bft.MsgPreprepare && retained-uint64(len(msg.Evidence)) > maxSubjectMessageBytes {
+	if msg.Code != bft.MsgPreprepare && msg.Code != bft.MsgFragment && retained-uint64(len(msg.Evidence)) > maxSubjectMessageBytes {
 		return errMessageTooLarge
 	}
 	// Only encode near the boundary, where RLP headers and the ConsensusMsg
@@ -1780,7 +1775,7 @@ func (m *machine) processPendingRequests() {
 	cmp := m.sequence.Cmp(m.pendingRequest.Proposal.Number())
 	if cmp == 0 {
 		r := m.pendingRequest
-		go m.b.eventMux.Post(requestEvent{Proposal: r.Proposal, AccessList: r.AccessList, AccessListHash: r.AccessListHash, Fragments: r.Fragments, FinalHint: r.FinalHint})
+		go m.b.eventMux.Post(requestEvent{Proposal: r.Proposal, AccessList: r.AccessList, AccessListHash: r.AccessListHash, Fragments: r.Fragments})
 	} else if cmp > 0 {
 		m.pendingRequest = nil
 	}

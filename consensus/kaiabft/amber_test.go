@@ -76,6 +76,7 @@ func newAmberMachine(t *testing.T, cfg *params.ChainConfig, block *types.Block, 
 	mValset := valset_mock.NewMockValsetModule(ctrl)
 	other := common.HexToAddress("0xbeef")
 	mValset.EXPECT().GetProposer(gomock.Any(), gomock.Any()).Return(other, nil).AnyTimes()
+	mValset.EXPECT().GetCommittee(gomock.Any(), gomock.Any()).Return([]common.Address{self, other}, nil).AnyTimes()
 	b.valsetModule = mValset
 	m := newTestMachine(b, 10, 0, block, []common.Address{self})
 	m.preprepare.Parts = amberParts(accessList)
@@ -95,67 +96,60 @@ func TestCheckProposalAccessList(t *testing.T) {
 	pp := func(b *types.Block, list []byte) *bft.Preprepare {
 		return &bft.Preprepare{View: view, Proposal: b, Parts: amberParts(list)}
 	}
-	check := func(cfg *params.ChainConfig, pp *bft.Preprepare) error {
-		_, err := checkProposalAccessList(cfg, pp, len(pp.AccessList()))
+	check := func(cfg *params.ChainConfig, pp *bft.Preprepare, hint []byte) error {
+		_, err := checkProposalAccessList(cfg, pp, hint, len(hint))
 		return err
 	}
 
-	list, err := checkProposalAccessList(amberConfig(), pp(block, enc), len(enc))
+	list, err := checkProposalAccessList(amberConfig(), pp(block, enc), enc, len(enc))
 	require.NoError(t, err)
 	got, err := list.Encode()
 	require.NoError(t, err)
 	require.Equal(t, enc, got)
-	list, err = checkProposalAccessList(permissionlessConfig(), pp(newEmptyBlock(10, common.Hash{1}), nil), 0)
+	list, err = checkProposalAccessList(permissionlessConfig(), pp(newEmptyBlock(10, common.Hash{1}), nil), nil, 0)
 	require.NoError(t, err)
 	require.Nil(t, list)
 
-	require.NoError(t, check(amberConfig(), pp(block, enc)))
-	require.ErrorIs(t, check(amberConfig(), pp(block, nil)), errMissingAccessList)
-	require.ErrorIs(t, check(permissionlessConfig(), pp(block, enc)), errUnexpectedAccessList)
-	require.NoError(t, check(permissionlessConfig(), pp(newEmptyBlock(10, common.Hash{1}), nil)))
-	require.Error(t, check(amberConfig(), pp(block, []byte{0x01})), "not a list")
+	require.ErrorIs(t, check(permissionlessConfig(), pp(block, enc), nil), errUnexpectedAccessList)
+	require.ErrorIs(t, check(permissionlessConfig(), pp(newEmptyBlock(10, common.Hash{1}), nil), enc), errUnexpectedAccessList)
+	require.Error(t, check(amberConfig(), pp(block, enc), []byte{0x01}), "not a list")
 
-	// The hash of the whole BAL is required from Amber and refused before.
-	noHash := &bft.Preprepare{View: view, Proposal: block, Parts: bft.WithAccessList(nil, enc)}
-	require.ErrorIs(t, check(amberConfig(), noHash), errMissingAccessListHash)
-	hashOnly := &bft.Preprepare{View: view, Proposal: newEmptyBlock(10, common.Hash{1}), Parts: bft.WithAccessListHash(nil, common.Hash{1})}
-	require.ErrorIs(t, check(permissionlessConfig(), hashOnly), errUnexpectedAccessList)
+	// The hash of the whole BAL is required from Amber.
+	require.ErrorIs(t, check(amberConfig(), &bft.Preprepare{View: view, Proposal: block}, enc), errMissingAccessListHash)
 
 	// A hint is not checked against the header: it leaves out what the
 	// validators predict, and they check their own list.
 	other, otherEnc := amberBlock(t, 10)
 	header := other.Header()
 	header.BlockAccessListHash = &common.Hash{9}
-	require.NoError(t, check(amberConfig(), pp(types.NewBlockWithHeader(header), otherEnc)))
+	require.NoError(t, check(amberConfig(), pp(types.NewBlockWithHeader(header), otherEnc), otherEnc))
 
 	// The consensus limit of a hint counts reads and writes: 3 accounts and
 	// one read slot.
 	defer func(limit uint64) { accessListHintEntryLimit = limit }(accessListHintEntryLimit)
 	accessListHintEntryLimit = 4
-	require.NoError(t, check(amberConfig(), pp(block, enc)))
+	require.NoError(t, check(amberConfig(), pp(block, enc), enc))
 	accessListHintEntryLimit = 3
-	require.ErrorIs(t, check(amberConfig(), pp(block, enc)), errAccessListHintEntryLimit)
+	require.ErrorIs(t, check(amberConfig(), pp(block, enc), enc), errAccessListHintEntryLimit)
 	accessListHintEntryLimit = uint64(params.DefaultAmberAccessListHintEntryLimit)
 
-	// The size limit of the txs and the hint together; the header is not
+	// The size limit of the txs and the hints together; the header is not
 	// counted.
 	limit := uint64(params.MaxProposalSize - len(enc))
-	require.NoError(t, check(amberConfig(), pp(withTxsSize(t, block.Header(), limit), enc)))
-	require.ErrorIs(t, check(amberConfig(), pp(withTxsSize(t, block.Header(), limit+1), enc)), blockchain.ErrProposalSizeLimit)
+	require.NoError(t, check(amberConfig(), pp(withTxsSize(t, block.Header(), limit), enc), enc))
+	require.ErrorIs(t, check(amberConfig(), pp(withTxsSize(t, block.Header(), limit+1), enc), enc), blockchain.ErrProposalSizeLimit)
 	bigHeader := types.CopyHeader(block.Header())
 	bigHeader.Extra = make([]byte, params.MaxProposalSize)
-	require.NoError(t, check(amberConfig(), pp(types.NewBlockWithHeader(bigHeader), enc)))
+	require.NoError(t, check(amberConfig(), pp(types.NewBlockWithHeader(bigHeader), enc), enc))
 }
 
-// withSize returns a block with header whose RLP is size bytes, padded with
-// extra data.
-// amberParts returns the parts of an Amber PRE-PREPARE with list as the hint
-// and its hash as the hash of the whole BAL, nil if list is empty.
+// amberParts returns the parts of an Amber PRE-PREPARE with the hash of list
+// as the hash of the whole BAL, nil if list is empty.
 func amberParts(list []byte) []bft.Part {
 	if len(list) == 0 {
 		return nil
 	}
-	return bft.WithAccessListHash(bft.WithAccessList(nil, list), crypto.Keccak256Hash(list))
+	return bft.WithAccessListHash(nil, crypto.Keccak256Hash(list))
 }
 
 // withTxsSize returns a block with header and one tx of size bytes.
@@ -259,7 +253,7 @@ func TestAmberInvalidExecutionReleasesLock(t *testing.T) {
 	m.state, m.waitingForRoundChange = stateAcceptRequest, false
 	m.proposer = m.b.address
 	pp := &bft.Preprepare{View: m.currentView(), Proposal: block, Parts: amberParts(enc)}
-	require.ErrorIs(t, m.handlePreprepare(&wireMessage{Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}, m.b.address), errRejectedProposal)
+	require.ErrorIs(t, m.handlePreprepare(&wireMessage{Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}, m.b.address), errRejectedProposal, "refused before its fragments come")
 }
 
 // A failure of this node, such as a state read error, is neither a vote nor a
@@ -297,18 +291,29 @@ func TestAmberReproposeLockedWithOwnAccessList(t *testing.T) {
 	require.NotNil(t, m.reproposal)
 
 	m.handleExecResult(execResultEvent{Number: 10, Hash: block.Hash(), AccessList: enc, ListHash: crypto.Keccak256Hash(enc)})
-	msg := recvMessage(t, msgs)
-	requireCode(t, msg, bft.MsgPreprepare)
-	var pp *bft.Preprepare
-	require.NoError(t, msg.Decode(&pp))
-	require.Equal(t, enc, pp.AccessList(), "its own BAL, not the one it received")
+	// The fragment carries its own BAL, not the one it received, and the
+	// PRE-PREPARE the header alone and the hash of that BAL.
+	requireReproposal := func(round uint64) {
+		t.Helper()
+		msg := recvMessage(t, msgs)
+		requireCode(t, msg, bft.MsgPreprepare)
+		var pp *bft.Preprepare
+		require.NoError(t, msg.Decode(&pp))
+		require.Empty(t, pp.Proposal.(*types.Block).Transactions())
+		hash, ok := pp.AccessListHash()
+		require.True(t, ok)
+		require.Equal(t, crypto.Keccak256Hash(enc), hash)
+		set := m.fragments[fragmentKey{10, round}]
+		require.NotNil(t, set)
+		require.Equal(t, 0, set.last)
+		require.Equal(t, enc, set.byIndex[0].BAL)
+	}
+	requireReproposal(0)
 	require.Nil(t, m.reproposal)
 
 	// Verified already: proposed at once.
 	m.reproposeLocked()
-	msg = recvMessage(t, msgs)
-	require.NoError(t, msg.Decode(&pp))
-	require.Equal(t, enc, pp.AccessList())
+	requireReproposal(0)
 }
 
 // A round change keeps the execution of the locked block only.
@@ -564,7 +569,12 @@ func TestPreprepareProvidesAccessList(t *testing.T) {
 	defer m.stopTimer()
 	m.state = stateAcceptRequest
 	m.proposer = proposer
-	pp := &bft.Preprepare{View: &bft.View{Sequence: big.NewInt(10), Round: big.NewInt(0)}, Proposal: block, Parts: amberParts(enc)}
+	view := &bft.View{Sequence: big.NewInt(10), Round: big.NewInt(0)}
+	for _, frag := range makeFragments(block, enc) {
+		frag.View = view
+		require.NoError(t, m.keepFragment(frag))
+	}
+	pp := &bft.Preprepare{View: view, Proposal: block, Parts: amberParts(enc)}
 	require.NoError(t, m.handlePreprepare(&wireMessage{Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}, proposer))
 	got, err := parallel.provided[block.Hash()].Encode()
 	require.NoError(t, err)
@@ -579,6 +589,7 @@ type fragmentEnv struct {
 	proposer common.Address
 	block    *types.Block
 	hint     []byte
+	parallel *fakeParallel
 }
 
 func newFragmentEnv(t *testing.T) *fragmentEnv {
@@ -599,7 +610,8 @@ func newFragmentEnv(t *testing.T) *fragmentEnv {
 
 	chain := &fakeChain{cfg: amberConfig(), current: parent, headers: map[common.Hash]*types.Header{parent.Hash(): parent.Header()}}
 	b, key := newTestBackend(t, chain)
-	b.parallel = &fakeParallel{}
+	parallel := &fakeParallel{}
+	b.parallel = parallel
 	self := crypto.PubkeyToAddress(key.PublicKey)
 	proposerKey, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -613,36 +625,32 @@ func newFragmentEnv(t *testing.T) *fragmentEnv {
 	t.Cleanup(m.stopTimer)
 	m.state = stateAcceptRequest
 	m.proposer = proposer
-	return &fragmentEnv{m: m, self: self, proposer: proposer, block: block, hint: hint}
+	return &fragmentEnv{m: m, self: self, proposer: proposer, block: block, hint: hint, parallel: parallel}
 }
 
-// fragment returns the part of a fragment of the txs [start, end) of the block.
-func (e *fragmentEnv) fragment(t *testing.T, start, end int) bft.Part {
-	empty, err := (&types.BlockAccessList{}).Encode()
-	require.NoError(t, err)
-	data, err := rlp.EncodeToBytes(&bft.Fragment{Start: uint64(start), Txs: e.block.Transactions()[start:end], Hint: empty})
-	require.NoError(t, err)
-	return bft.Part{Kind: bft.PartFragment, Data: data}
+func fragmentView(seq int64) *bft.View {
+	return &bft.View{Sequence: big.NewInt(seq), Round: big.NewInt(0)}
 }
 
-func (e *fragmentEnv) fragmentMsg(t *testing.T, seq int64, part bft.Part) *wireMessage {
-	pp := &bft.Preprepare{View: &bft.View{Sequence: big.NewInt(seq), Round: big.NewInt(0)}, Proposal: fragmentStub(uint64(seq), e.block.ParentHash()), Parts: []bft.Part{part}}
-	return &wireMessage{Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}
-}
-
-func (e *fragmentEnv) finalMsg(t *testing.T, txCount int, parts ...bft.Part) *wireMessage {
-	hashes := make([]common.Hash, len(parts))
-	for i, p := range parts {
-		hashes[i] = crypto.Keccak256Hash(p.Data)
+// frag returns the fragment index of the view at seq with the txs [start, end)
+// of the block, and the context and the hint of the block if it is the first.
+func (e *fragmentEnv) frag(seq int64, index uint32, start, end int, last bool) *bft.ProposalFragment {
+	f := &bft.ProposalFragment{View: fragmentView(seq), Index: index, Last: last, Txs: e.block.Transactions()[start:end]}
+	if index == 0 {
+		f.Context, f.BAL = blockContext(e.block.Header()), e.hint
 	}
-	final, err := rlp.EncodeToBytes(&bft.Final{TxCount: uint64(txCount), Fragments: hashes})
-	require.NoError(t, err)
-	pp := &bft.Preprepare{
-		View:     &bft.View{Sequence: big.NewInt(10), Round: big.NewInt(0)},
-		Proposal: types.NewBlockWithHeader(e.block.Header()),
-		Parts:    bft.WithAccessListHash(bft.WithAccessList([]bft.Part{{Kind: bft.PartFinal, Data: final}}, e.hint), crypto.Keccak256Hash(e.hint)),
-	}
-	return &wireMessage{Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}
+	return f
+}
+
+func (e *fragmentEnv) fragMsg(t *testing.T, f *bft.ProposalFragment) *wireMessage {
+	return &wireMessage{Hash: e.block.ParentHash(), Code: bft.MsgFragment, Msg: mustEncode(t, f)}
+}
+
+// preprepareMsg returns the PRE-PREPARE of the block at (10, 0): its header
+// without the txs, and the hash of its BAL.
+func (e *fragmentEnv) preprepareMsg(t *testing.T) *wireMessage {
+	pp := &bft.Preprepare{View: fragmentView(10), Proposal: types.NewBlockWithHeader(e.block.Header()), Parts: amberParts(e.hint)}
+	return &wireMessage{Hash: e.block.ParentHash(), Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}
 }
 
 // A fragment is kept and changes no state; one of another sender, or of a
@@ -652,19 +660,19 @@ func TestFragmentChangesNoState(t *testing.T) {
 	msgs, stop := captureMessages(e.m.b)
 	defer stop()
 
-	part := e.fragment(t, 0, 2)
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, part), e.proposer))
+	f := e.frag(10, 0, 0, 2, false)
+	require.NoError(t, e.m.handleCheckedMsg(e.fragMsg(t, f), e.proposer))
 	require.Equal(t, stateAcceptRequest, e.m.state)
 	require.Nil(t, e.m.preprepare)
-	require.Len(t, e.m.fragments[fragmentKey{10, 0}].byHash, 1)
+	require.Len(t, e.m.fragments[fragmentKey{10, 0}].byIndex, 1)
 	expectNoMessage(t, msgs)
 
 	// The next sequence, before this node gets there.
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 11, part), e.proposer))
-	require.Len(t, e.m.fragments[fragmentKey{11, 0}].byHash, 1)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(11, 0, 0, 2, false)), e.proposer))
+	require.Len(t, e.m.fragments[fragmentKey{11, 0}].byIndex, 1)
 
-	require.ErrorIs(t, e.m.handlePreprepare(e.fragmentMsg(t, 12, part), e.proposer), errFragmentView)
-	require.ErrorIs(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, part), e.self), errFragmentNotFromProposer)
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, e.frag(12, 0, 0, 2, false)), e.proposer), errFragmentView)
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, f), e.self), errFragmentNotFromProposer)
 
 	// Fragments of the past sequences go with a new sequence.
 	e.m.sequence = big.NewInt(11)
@@ -673,97 +681,186 @@ func TestFragmentChangesNoState(t *testing.T) {
 	require.Contains(t, e.m.fragments, fragmentKey{11, 0})
 }
 
-// The final message is accepted as the PRE-PREPARE of the block assembled from
-// its fragments.
-func TestFinalAssemblesProposal(t *testing.T) {
+// The PRE-PREPARE is accepted with the block assembled from the fragments of
+// its view, whatever order they came in, and its hint goes to the chain.
+func TestPreprepareAssemblesProposal(t *testing.T) {
 	e := newFragmentEnv(t)
-	first, second := e.fragment(t, 0, 2), e.fragment(t, 2, 5)
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, second), e.proposer))
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, first), e.proposer))
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 1, 2, 5, true)), e.proposer))
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 0, 0, 2, false)), e.proposer))
 
-	require.NoError(t, e.m.handlePreprepare(e.finalMsg(t, 5, first, second), e.proposer))
+	require.NoError(t, e.m.handlePreprepare(e.preprepareMsg(t), e.proposer))
 	require.Equal(t, statePreprepared, e.m.state)
 	require.Equal(t, e.block.Hash(), e.m.preprepare.Proposal.Hash())
 	require.Len(t, e.m.preprepare.Proposal.(*types.Block).Transactions(), 5)
-	require.Equal(t, e.hint, e.m.preprepare.AccessList())
+	got, err := e.parallel.provided[e.block.Hash()].Encode()
+	require.NoError(t, err)
+	require.Equal(t, e.hint, got)
 }
 
-// A final message waits for a missing fragment, and is handled again when it
+// A PRE-PREPARE waits for a missing fragment, and is handled again when it
 // comes.
-func TestFinalWaitsForMissingFragment(t *testing.T) {
+func TestPreprepareWaitsForMissingFragment(t *testing.T) {
 	e := newFragmentEnv(t)
-	first, second := e.fragment(t, 0, 2), e.fragment(t, 2, 5)
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, first), e.proposer))
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 0, 0, 2, false)), e.proposer))
 
-	final := e.finalMsg(t, 5, first, second)
-	require.ErrorIs(t, e.m.handlePreprepare(final, e.proposer), errFragmentsMissing)
+	pp := e.preprepareMsg(t)
+	require.ErrorIs(t, e.m.handlePreprepare(pp, e.proposer), errFragmentsMissing, "the last fragment has not come")
 	require.Equal(t, stateAcceptRequest, e.m.state)
 	require.NotNil(t, e.m.fragments[fragmentKey{10, 0}].pending)
 
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, second), e.proposer))
-	require.Nil(t, e.m.fragments[fragmentKey{10, 0}].pending, "the final message is posted again")
-	require.NoError(t, e.m.handlePreprepare(final, e.proposer))
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 1, 2, 5, true)), e.proposer))
+	require.Nil(t, e.m.fragments[fragmentKey{10, 0}].pending, "the PRE-PREPARE is posted again")
+	require.NoError(t, e.m.handlePreprepare(pp, e.proposer))
 	require.Equal(t, statePreprepared, e.m.state)
+
+	// A fragment between the first and the last one is missing.
+	e = newFragmentEnv(t)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 0, 0, 1, false)), e.proposer))
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 2, 3, 5, true)), e.proposer))
+	require.ErrorIs(t, e.m.handlePreprepare(e.preprepareMsg(t), e.proposer), errFragmentsMissing)
 }
 
-// Fragments that do not make the txs of the final message are refused.
-func TestFinalWithWrongFragments(t *testing.T) {
+// Fragments that do not make the block of the PRE-PREPARE are refused.
+func TestPreprepareWithWrongFragments(t *testing.T) {
+	// The txs do not make the transactions root of the header.
 	e := newFragmentEnv(t)
-	first, overlap := e.fragment(t, 0, 2), e.fragment(t, 1, 5)
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, first), e.proposer))
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, overlap), e.proposer))
-	require.ErrorIs(t, e.m.handlePreprepare(e.finalMsg(t, 5, first, overlap), e.proposer), errFragmentsInvalid)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 0, 0, 4, true)), e.proposer))
+	require.ErrorIs(t, e.m.handlePreprepare(e.preprepareMsg(t), e.proposer), errFragmentsInvalid)
+	require.Equal(t, stateAcceptRequest, e.m.state)
 
-	e2 := newFragmentEnv(t)
-	all := e2.fragment(t, 0, 5)
-	require.NoError(t, e2.m.handlePreprepare(e2.fragmentMsg(t, 10, all), e2.proposer))
-	require.ErrorIs(t, e2.m.handlePreprepare(e2.finalMsg(t, 4, all), e2.proposer), errFragmentsInvalid)
-	require.Equal(t, stateAcceptRequest, e2.m.state)
+	// The context differs from the header.
+	e = newFragmentEnv(t)
+	f := e.frag(10, 0, 0, 5, true)
+	f.Context.Time = big.NewInt(1)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, f), e.proposer))
+	require.ErrorIs(t, e.m.handlePreprepare(e.preprepareMsg(t), e.proposer), errFragmentsInvalid)
+
+	// From Amber the PRE-PREPARE carries no txs.
+	e = newFragmentEnv(t)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 0, 0, 5, true)), e.proposer))
+	pp := &bft.Preprepare{View: fragmentView(10), Proposal: e.block, Parts: amberParts(e.hint)}
+	require.ErrorIs(t, e.m.handlePreprepare(&wireMessage{Hash: e.block.ParentHash(), Code: bft.MsgPreprepare, Msg: mustEncode(t, pp)}, e.proposer), errFragmentsInvalid)
 }
 
-// The hint entry limit counts the hint of the whole block once, merged from
-// the hints of the fragments and of the final message.
-func TestFragmentHintsNotCountedTwice(t *testing.T) {
+// A view keeps one fragment per index up to its last one, the context in the
+// first one only, within the proposal size limit.
+func TestFragmentConflicts(t *testing.T) {
+	e := newFragmentEnv(t)
+	first := e.frag(10, 0, 0, 2, false)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, first), e.proposer))
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, first), e.proposer), "the same fragment again")
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 0, 0, 3, false)), e.proposer), errFragmentConflict)
+	require.NoError(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 1, 2, 5, true)), e.proposer))
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 2, 5, 5, true)), e.proposer), errFragmentConflict, "a second last fragment")
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, e.frag(10, 2, 5, 5, false)), e.proposer), errFragmentConflict, "after the last one")
+
+	noContext := e.frag(11, 0, 0, 2, false)
+	noContext.Context = nil
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, noContext), e.proposer), bft.ErrInvalidMessage)
+	extraContext := e.frag(11, 1, 2, 5, true)
+	extraContext.Context = blockContext(e.block.Header())
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, extraContext), e.proposer), bft.ErrInvalidMessage)
+
+	full := newFragmentSet()
+	full.size = params.MaxProposalSize
+	e.m.fragments[fragmentKey{11, 0}] = full
+	require.ErrorIs(t, e.m.handleFragment(e.fragMsg(t, e.frag(11, 0, 0, 2, false)), e.proposer), errFragmentLimit)
+}
+
+// The hint entry limit counts the hint of the whole block, merged from the
+// hints of its fragments.
+func TestFragmentHintEntryLimit(t *testing.T) {
 	defer func(limit uint64) { accessListHintEntryLimit = limit }(accessListHintEntryLimit)
-	e := newFragmentEnv(t)
-	hint, err := types.DecodeBAL(e.hint)
+	hint, err := types.DecodeBAL(newFragmentEnv(t).hint)
 	require.NoError(t, err)
-	part := e.fragment(t, 0, 5)
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, part), e.proposer))
+	split := func(e *fragmentEnv) {
+		first, second := e.frag(10, 0, 0, 2, false), e.frag(10, 1, 2, 5, true)
+		head, tail := &types.BlockAccessList{Accounts: hint.Accounts[:1]}, &types.BlockAccessList{Accounts: hint.Accounts[1:]}
+		first.BAL, err = head.Encode()
+		require.NoError(t, err)
+		second.BAL, err = tail.Encode()
+		require.NoError(t, err)
+		require.NoError(t, e.m.handleFragment(e.fragMsg(t, first), e.proposer))
+		require.NoError(t, e.m.handleFragment(e.fragMsg(t, second), e.proposer))
+	}
 
+	e := newFragmentEnv(t)
+	split(e)
 	accessListHintEntryLimit = hint.EntryCount()
-	require.NotErrorIs(t, e.m.handlePreprepare(e.finalMsg(t, 5, part), e.proposer), errAccessListHintEntryLimit)
+	require.NoError(t, e.m.handlePreprepare(e.preprepareMsg(t), e.proposer))
 
 	e = newFragmentEnv(t)
-	part = e.fragment(t, 0, 5)
-	require.NoError(t, e.m.handlePreprepare(e.fragmentMsg(t, 10, part), e.proposer))
+	split(e)
 	accessListHintEntryLimit = hint.EntryCount() - 1
-	require.ErrorIs(t, e.m.handlePreprepare(e.finalMsg(t, 5, part), e.proposer), errAccessListHintEntryLimit)
+	require.ErrorIs(t, e.m.handlePreprepare(e.preprepareMsg(t), e.proposer), errAccessListHintEntryLimit)
 	require.Equal(t, stateAcceptRequest, e.m.state)
 }
 
-// A proposer sends its proposal as a final message only if it sent all its
-// fragments in the current view.
-func TestFinalPartsNeedSentFragments(t *testing.T) {
+// A proposer sends the fragments of its proposal not sent yet in the view,
+// then the PRE-PREPARE with the header alone, and keeps the whole block.
+func TestProposerSendsFragmentsFirst(t *testing.T) {
 	e := newFragmentEnv(t)
 	e.m.proposer = e.self
-	first, second := e.fragment(t, 0, 2), e.fragment(t, 2, 5)
-	request := &bft.Request{Proposal: e.block, AccessList: e.hint, AccessListHash: crypto.Keccak256Hash(e.hint), Fragments: []bft.Part{first, second}, FinalHint: e.hint}
-	require.Nil(t, e.m.finalParts(request))
+	txs := e.block.Transactions()
+	frags := []*bft.ProposalFragment{
+		{Index: 0, Context: blockContext(e.block.Header()), Txs: txs[:2], BAL: e.hint},
+		{Index: 1, Last: true, Txs: txs[2:]},
+	}
 
-	e.m.sendFragment(fragmentEvent{Number: 10, Parent: e.block.ParentHash(), Part: first})
-	require.Nil(t, e.m.finalParts(request), "the second fragment is not sent")
-	e.m.sendFragment(fragmentEvent{Number: 10, Parent: e.block.ParentHash(), Part: second})
-	parts := e.m.finalParts(request)
-	require.NotNil(t, parts)
-	pp := &bft.Preprepare{Parts: parts}
-	require.Equal(t, e.hint, pp.AccessList())
-	var final bft.Final
-	require.NoError(t, rlp.DecodeBytes(pp.Part(bft.PartFinal), &final))
-	require.Equal(t, uint64(5), final.TxCount)
-	require.Equal(t, []common.Hash{crypto.Keccak256Hash(first.Data), crypto.Keccak256Hash(second.Data)}, final.Fragments)
+	// The first one goes while the block is executed; one of another
+	// sequence does not.
+	e.m.sendFragment(fragmentEvent{Number: 10, Parent: e.block.ParentHash(), Fragment: frags[0]})
+	require.Len(t, e.m.sentFragments, 1)
+	e.m.sendFragment(fragmentEvent{Number: 11, Parent: e.block.ParentHash(), Fragment: frags[1]})
+	require.Len(t, e.m.sentFragments, 1)
 
-	// A fragment of another sequence is not sent.
-	e.m.sendFragment(fragmentEvent{Number: 11, Parent: e.block.ParentHash(), Part: first})
+	request := &bft.Request{Proposal: e.block, AccessList: e.hint, AccessListHash: crypto.Keccak256Hash(e.hint), Fragments: frags}
+	e.m.sendPreprepare(request)
+	require.Equal(t, map[uint32]common.Hash{0: fragmentHash(frags[0]), 1: fragmentHash(frags[1])}, e.m.sentFragments)
+	require.Len(t, e.m.fragments[fragmentKey{10, 0}].byIndex, 2, "kept as if received")
+	require.Equal(t, statePreprepared, e.m.state)
+	require.Len(t, e.m.preprepare.Proposal.(*types.Block).Transactions(), 5)
+
+	// In a new view every fragment is sent again.
+	e.m.round = big.NewInt(1)
+	e.m.sendFragments(request)
+	require.Equal(t, 0, e.m.sentFragmentsView.Cmp(e.m.currentView()))
 	require.Len(t, e.m.sentFragments, 2)
+	require.Len(t, e.m.fragments[fragmentKey{10, 1}].byIndex, 2)
+
+	// The PRE-PREPARE on the wire assembles to the block from the fragments.
+	v := newFragmentEnv(t)
+	for _, frag := range frags {
+		f := *frag
+		f.View = fragmentView(10)
+		require.NoError(t, v.m.keepFragment(&f))
+	}
+	block, _, _, err := v.m.assembleProposal(&bft.Preprepare{View: fragmentView(10), Proposal: types.NewBlockWithHeader(e.block.Header())}, &wireMessage{}, e.proposer)
+	require.NoError(t, err)
+	require.Equal(t, e.block.Hash(), block.Hash())
+}
+
+// makeFragments cuts a block into fragments of fragmentTxs txs, with the
+// context and the hint in the first one; an empty block is one fragment.
+func TestMakeFragments(t *testing.T) {
+	block, hint := amberBlock(t, 10)
+	frags := makeFragments(block, hint)
+	require.Len(t, frags, 1)
+	require.True(t, frags[0].Last)
+	require.NotNil(t, frags[0].Context)
+	require.Equal(t, hint, frags[0].BAL)
+
+	txs := make(types.Transactions, fragmentTxs+1)
+	for i := range txs {
+		txs[i] = types.NewTransaction(uint64(i), common.Address{1}, common.Big0, 21000, common.Big1, nil)
+	}
+	frags = makeFragments(types.NewBlockWithHeader(block.Header()).WithBody(txs), hint)
+	require.Len(t, frags, 2)
+	require.Len(t, frags[0].Txs, fragmentTxs)
+	require.Len(t, frags[1].Txs, 1)
+	require.Equal(t, uint32(1), frags[1].Index)
+	require.True(t, frags[1].Last)
+	require.False(t, frags[0].Last)
+	require.Nil(t, frags[1].Context)
+	require.Nil(t, frags[1].BAL)
 }
