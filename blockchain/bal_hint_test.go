@@ -217,12 +217,12 @@ func TestFragmentHinter(t *testing.T) {
 			}
 		}
 
-		// The final message carries the phases after the fragments, and all
+		// The last fragment carries the phases after the others, and all
 		// the hints merged rebuild the list of the block.
 		tail, err := hinter.Final(c.chain.Config(), block, c.lists[i])
 		require.NoError(t, err, "block %d", block.NumberU64())
 		for k := range changes(tail) {
-			require.False(t, got[k], "block %d: %s given again in the final hint", block.NumberU64(), k)
+			require.False(t, got[k], "block %d: %s given again in the last hint", block.NumberU64(), k)
 		}
 		rebuilt, err := c.chain.RebuildAccessList(block, parent, types.MergeBAL(append(frags, tail)...))
 		require.NoError(t, err)
@@ -235,7 +235,7 @@ func TestFragmentHinter(t *testing.T) {
 }
 
 // BenchmarkAccessListHint measures the block access list hint of an Amber
-// proposal on synthetic blocks: the bytes it saves in the PRE-PREPARE, the time
+// proposal on synthetic blocks: the bytes it saves in the fragments, the time
 // the proposer takes to make it (strip and the check that it rebuilds the
 // list), the time a validator takes to rebuild the list before it executes the
 // block, with the senders of the txs cached or recovered again, the time the

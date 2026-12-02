@@ -17,6 +17,7 @@
 package kaiabft
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,17 +35,17 @@ import (
 	"github.com/rcrowley/go-metrics"
 )
 
-// From the Amber hardfork a PRE-PREPARE carries a hint of the block access
-// list (BAL) of the proposal and the hash of the whole BAL, reads included,
-// and a validator sends its COMMIT only after it executed the proposal and
-// found it valid: the state, the receipts and the BAL hash of the writes match
-// the header, and the block is within the Amber limits. The BAL of its own
+// From the Amber hardfork the proposer sends the txs of a proposal ahead in
+// fragments, each with a hint of the block access list (BAL) of its steps, and
+// the PRE-PREPARE carries the hash of the whole BAL, reads included. A
+// validator sends its COMMIT only after it executed the proposal and found it
+// valid: the state, the receipts and the BAL hash of the writes match the
+// header, and the block is within the Amber limits. The BAL of its own
 // execution, reads included, must also have the hash of the PRE-PREPARE, which
 // the proposer signs. PREPARE is sent as before and execution starts on the
 // PRE-PREPARE, so execution overlaps the PREPARE round.
 
 var (
-	errMissingAccessList      = errors.New("proposal without a block access list")
 	errMissingAccessListHash  = errors.New("proposal without a block access list hash")
 	errUnexpectedAccessList   = errors.New("block access list before the Amber hardfork")
 	errAccessListHashMismatch = errors.New("block access list hash mismatch")
@@ -88,35 +89,32 @@ func (b *backend) isAmberAt(num uint64) bool {
 	return b.chain.Config().IsAmberForkEnabled(new(big.Int).SetUint64(num))
 }
 
-// checkProposalAccessList checks the block access list hint and the hash of
-// the whole BAL of a PRE-PREPARE without executing the proposal: present from
-// Amber and absent before, well formed, the hint within the consensus entry
-// limit of a hint, and within the size limit together with the txs of the
-// block. Neither is checked against the header here: the hint leaves out what
-// validators predict from the txs (see blockchain.AccessListHint), and each
-// validator checks the BAL of its own execution against the header and the
-// hash after executing the block. A failure is not a property of the block, so
-// the proposal is not voted for in its round only. It returns the hint, nil
+// checkProposalAccessList checks the block access list hint of a proposal,
+// merged from its fragments, and the hash of its whole BAL in the PRE-PREPARE,
+// without executing the proposal: the hash present from Amber and no parts
+// before, the hint well formed, within the consensus entry limit of a hint,
+// and within the size limit together with the txs of the block. Neither is
+// checked against the header here: the hint leaves out what validators
+// predict from the txs (see blockchain.AccessListHint), and each validator
+// checks the BAL of its own execution against the header and the hash after
+// executing the block. A failure is not a property of the block, so the
+// proposal is not voted for in its round only. It returns the hint, nil
 // before Amber.
 //
-// hintBytes are the bytes of the hints the proposal carried, which the size
-// limit counts: for a proposal sent in fragments, those of its fragments and
-// of its final message, which pp carries merged.
-func checkProposalAccessList(config *params.ChainConfig, pp *bft.Preprepare, hintBytes int) (*types.BlockAccessList, error) {
+// hintBytes are the bytes of the hints of the fragments, which the size limit
+// counts.
+func checkProposalAccessList(config *params.ChainConfig, pp *bft.Preprepare, hintEnc []byte, hintBytes int) (*types.BlockAccessList, error) {
 	number := pp.Proposal.Number()
 	if !config.IsAmberForkEnabled(number) {
-		if len(pp.AccessList()) != 0 || len(pp.Part(bft.PartAccessListHash)) != 0 {
+		if len(pp.Parts) != 0 || hintEnc != nil {
 			return nil, errUnexpectedAccessList
 		}
 		return nil, nil
 	}
-	if len(pp.AccessList()) == 0 {
-		return nil, errMissingAccessList
-	}
 	if _, ok := pp.AccessListHash(); !ok {
 		return nil, errMissingAccessListHash
 	}
-	hint, err := types.DecodeBAL(pp.AccessList())
+	hint, err := types.DecodeBAL(hintEnc)
 	if err != nil {
 		return nil, fmt.Errorf("block access list: %w", err)
 	}
@@ -324,22 +322,23 @@ func (m *machine) needsExecution(hash common.Hash) bool {
 
 // Fragments of an Amber proposal.
 //
-// While the proposer executes its block it sends the txs it keeps in
-// fragments, PRE-PREPAREs with a PartFragment, each with the block access list
-// hint of its phases. It then sends the final PRE-PREPARE: the header of the
-// block, a PartFinal that names the fragments by hash, the hint of the phases
-// after the fragments (the last txs and FinalizeState), and the hash of the
-// whole block access list. A fragment changes no state of the consensus: a
-// validator keeps it, prefetches the keys of its txs and of its hint, and
-// relays it. The final message is a PRE-PREPARE as before once the block is
-// assembled from the fragments, with their hints merged; if one is missing it
-// waits for it, until the round times out.
+// The proposer sends the txs of its block in ProposalFragment messages while
+// it executes them, each with the block access list hint of its steps, and
+// then the PRE-PREPARE: the header of the block, without the txs, and the
+// hash of the whole block access list. The first fragment carries the header
+// fields that execution reads and that only the proposer chooses, and the last
+// one has Last set. A fragment changes no state of the consensus: a validator
+// keeps it, prefetches the keys of its txs and of its hint, and relays it. The
+// PRE-PREPARE is handled as before once the block is assembled from the
+// fragments, with their hints merged; if one is missing it waits for it, until
+// the round times out.
 
 const (
-	// fragmentTxs is the number of txs a proposer puts in a fragment.
-	fragmentTxs = 512
-	// maxFragmentBytes bounds the fragments a node keeps for one view.
-	maxFragmentBytes = 2 * params.MaxProposalSize
+	// A proposer puts fragmentTxs txs in a fragment, or fewer if their size
+	// reaches fragmentBytes, so a fragment stays far below the size limit of
+	// a p2p message.
+	fragmentTxs   = 512
+	fragmentBytes = 1 << 20
 	// fragmentPrefetchTimeout bounds the prefetch of the keys of a fragment.
 	fragmentPrefetchTimeout = 2 * time.Second
 )
@@ -347,32 +346,56 @@ const (
 var (
 	errFragmentNotFromProposer = errors.New("fragment not from the proposer of its view")
 	errFragmentView            = errors.New("fragment of a view this node does not keep")
+	errFragmentConflict        = errors.New("fragment conflicts with one of the same view")
+	errFragmentLimit           = errors.New("fragments of a view exceed the proposal size limit")
 	errFragmentsMissing        = errors.New("fragments of the proposal are missing")
-	errFragmentsInvalid        = errors.New("fragments do not make the txs of the proposal")
+	errFragmentsInvalid        = errors.New("fragments do not make the proposal")
 )
 
 // fragmentEvent carries a fragment a proposer made, for the machine to sign
 // and send.
 type fragmentEvent struct {
-	Number uint64
-	Parent common.Hash
-	Part   bft.Part
+	Number   uint64
+	Parent   common.Hash
+	Fragment *bft.ProposalFragment
 }
 
 type fragmentKey struct{ seq, round uint64 }
 
-// fragmentSet holds the fragments received for one view, by the hash of their
-// part data, and a final message waiting for some of them.
+// fragmentSet holds the fragments of one view by index, the index of the last
+// one once known, and a PRE-PREPARE waiting for some of them.
 type fragmentSet struct {
-	byHash  map[common.Hash]*bft.Fragment
-	bytes   int
+	byIndex map[uint32]*bft.ProposalFragment
+	hashes  map[uint32]common.Hash
+	last    int // -1 until the fragment with Last comes
+	size    uint64
 	pending *backlogEvent
 }
 
-// fragmentStub is the Proposal of a fragment message: only the number and the
-// parent of the block, which proposalNumberMatchesView and the relay use.
-func fragmentStub(number uint64, parent common.Hash) *types.Block {
-	return types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(number), ParentHash: parent})
+func newFragmentSet() *fragmentSet {
+	return &fragmentSet{byIndex: make(map[uint32]*bft.ProposalFragment), hashes: make(map[uint32]common.Hash), last: -1}
+}
+
+// fragmentHash identifies the content of a fragment, whatever its view.
+func fragmentHash(f *bft.ProposalFragment) common.Hash {
+	c := *f
+	c.View = nil
+	enc, err := rlp.EncodeToBytes(&c)
+	if err != nil {
+		return common.Hash{}
+	}
+	return crypto.Keccak256Hash(enc)
+}
+
+// fragmentSize is what a fragment counts in the proposal size limit: its txs
+// and its hint.
+func fragmentSize(f *bft.ProposalFragment) uint64 {
+	return blockchain.TxsSize(f.Txs) + uint64(len(f.BAL))
+}
+
+// blockContext returns the context of the first fragment of a block.
+func blockContext(header *types.Header) *bft.BlockContext {
+	return &bft.BlockContext{Time: new(big.Int).Set(header.Time), RandomReveal: common.CopyBytes(header.RandomReveal)}
 }
 
 // ---------------------------------------------------------------------------
@@ -398,12 +421,14 @@ type fragmenter struct {
 	statedb *state.StateDB
 	hinter  *blockchain.FragmentHinter
 	applied []*types.Transaction
-	start   int // index of the first tx of the next fragment
-	parts   []bft.Part
+	start   int    // index of the first tx of the next fragment
+	size    uint64 // size of the txs from start
+	frags   []*bft.ProposalFragment
 }
 
 // newFragmenter returns a fragmenter for an Amber block the node proposes, or
-// nil if the chain or the executor cannot make fragments.
+// nil if the chain cannot make the hints of fragments. The proposal is then
+// cut into fragments once it is built, see makeFragments.
 func (b *backend) newFragmenter(header *types.Header, statedb *state.StateDB) *fragmenter {
 	if !b.isAmberAt(header.Number.Uint64()) {
 		return nil
@@ -414,18 +439,21 @@ func (b *backend) newFragmenter(header *types.Header, statedb *state.StateDB) *f
 	}
 	hinter, err := fh.NewFragmentHinter(header)
 	if err != nil {
-		logger.Debug("Proposing without fragments", "number", header.Number, "err", err)
+		logger.Debug("Proposing without fragments made in execution", "number", header.Number, "err", err)
 		return nil
 	}
 	return &fragmenter{b: b, header: header, statedb: statedb, hinter: hinter}
 }
 
-// commit takes the txs the executor kept and sends a fragment every
-// fragmentTxs txs.
+// commit takes the txs the executor kept and sends a fragment once
+// fragmentTxs txs or fragmentBytes bytes of txs are kept.
 func (f *fragmenter) commit(txs []*types.Transaction) {
-	f.applied = append(f.applied, txs...)
-	if len(f.applied)-f.start >= fragmentTxs {
-		f.flush()
+	for _, tx := range txs {
+		f.applied = append(f.applied, tx)
+		f.size += uint64(tx.Size())
+		if len(f.applied)-f.start >= fragmentTxs || f.size >= fragmentBytes {
+			f.flush()
+		}
 	}
 }
 
@@ -447,99 +475,131 @@ func (f *fragmenter) flush() {
 	if err != nil {
 		return
 	}
-	data, err := rlp.EncodeToBytes(&bft.Fragment{Start: uint64(f.start), Txs: f.applied[f.start:], Hint: hintEnc})
-	if err != nil {
-		return
-	}
-	part := bft.Part{Kind: bft.PartFragment, Data: data}
-	f.parts = append(f.parts, part)
-	f.start = len(f.applied)
+	frag := f.fragment(f.applied[f.start:], hintEnc)
+	f.start, f.size = len(f.applied), 0
 	// Posted before the proposal, so the machine sends the fragments first.
-	f.b.eventMux.Post(fragmentEvent{Number: f.header.Number.Uint64(), Parent: f.header.ParentHash, Part: part})
+	f.b.eventMux.Post(fragmentEvent{Number: f.header.Number.Uint64(), Parent: f.header.ParentHash, Fragment: frag})
 }
 
-// fragments returns the parts of the fragments sent, after sending the last
-// txs, and the hint of the phases after them for the final message, if they
-// hold the txs of block in order and their hints rebuild its list; nil
-// otherwise, and the proposal is then sent whole.
-func (f *fragmenter) fragments(block *types.Block) ([]bft.Part, []byte) {
-	f.flush()
+func (f *fragmenter) fragment(txs []*types.Transaction, hint []byte) *bft.ProposalFragment {
+	frag := &bft.ProposalFragment{Index: uint32(len(f.frags)), Txs: txs, BAL: hint}
+	if frag.Index == 0 {
+		frag.Context = blockContext(f.header)
+	}
+	f.frags = append(f.frags, frag)
+	return frag
+}
+
+// fragments returns every fragment of block: the ones sent while it was
+// executed and the last one, with the txs not sent yet and the hint of the
+// phases after the others. It returns nil if the fragments sent do not hold
+// the first txs of block, and the machine then cuts the block into fragments.
+func (f *fragmenter) fragments(block *types.Block) []*bft.ProposalFragment {
 	txs := block.Transactions()
-	if len(f.parts) == 0 || len(f.applied) != len(txs) {
-		return nil, nil
+	if len(f.applied) != len(txs) {
+		return nil
 	}
 	for i, tx := range txs {
 		if f.applied[i].Hash() != tx.Hash() {
-			return nil, nil
+			return nil
 		}
 	}
 	list := f.statedb.BAL()
 	if list == nil {
-		return nil, nil
+		return nil
 	}
 	tail, err := f.hinter.Final(f.b.chain.Config(), block, list)
+	if tail == nil {
+		logger.Debug("Failed to make the hint of the last fragment", "number", block.Number(), "err", err)
+		return nil
+	}
 	if err != nil {
-		logger.Debug("Proposing the block whole", "number", block.Number(), "err", err)
-		return nil, nil
+		// Validators execute the block in order.
+		logger.Debug("Fragment hints do not rebuild the block access list", "number", block.Number(), "err", err)
 	}
 	tailEnc, err := tail.Encode()
 	if err != nil {
-		return nil, nil
+		return nil
 	}
-	return f.parts, tailEnc
+	last := f.fragment(txs[f.start:], tailEnc)
+	last.Last = true
+	return f.frags
+}
+
+// makeFragments cuts block into fragments as a fragmenter does, with hint,
+// the hint of the whole block, in the first one. A proposer uses it for a
+// block it did not cut while executing it, such as a locked block it proposes
+// again.
+func makeFragments(block *types.Block, hint []byte) []*bft.ProposalFragment {
+	txs := block.Transactions()
+	frags := []*bft.ProposalFragment{{Context: blockContext(block.Header()), BAL: hint}}
+	var size uint64
+	for i, tx := range txs {
+		frag := frags[len(frags)-1]
+		frag.Txs = append(frag.Txs, tx)
+		size += uint64(tx.Size())
+		if (len(frag.Txs) >= fragmentTxs || size >= fragmentBytes) && i < len(txs)-1 {
+			frags = append(frags, &bft.ProposalFragment{Index: uint32(len(frags))})
+			size = 0
+		}
+	}
+	frags[len(frags)-1].Last = true
+	return frags
 }
 
 // sendFragment signs and sends a fragment of the proposal of this node for the
-// current view. It changes no state.
+// current view, if it was not sent in this view yet. It changes no state of
+// the consensus. The node keeps it as if it had received it, for its own
+// PRE-PREPARE.
 func (m *machine) sendFragment(ev fragmentEvent) {
 	if m.sequence == nil || m.sequence.Uint64() != ev.Number || !m.isProposer() || m.waitingForRoundChange {
 		return
 	}
 	view := m.currentView()
-	pp := &bft.Preprepare{View: view, Proposal: fragmentStub(ev.Number, ev.Parent), Parts: []bft.Part{ev.Part}}
-	encoded, err := bft.Encode(pp)
+	if m.sentFragmentsView == nil || m.sentFragmentsView.Cmp(view) != 0 {
+		m.sentFragmentsView, m.sentFragments = view, make(map[uint32]common.Hash)
+	}
+	hash := fragmentHash(ev.Fragment)
+	if sent, ok := m.sentFragments[ev.Fragment.Index]; ok && sent == hash {
+		return
+	}
+	frag := *ev.Fragment
+	frag.View = view
+	encoded, err := bft.Encode(&frag)
 	if err != nil {
 		return
 	}
-	msg := &wireMessage{Hash: ev.Parent, Code: bft.MsgPreprepare, Msg: encoded}
+	msg := &wireMessage{Hash: ev.Parent, Code: bft.MsgFragment, Msg: encoded}
 	payload := m.signPayload(msg)
 	if payload == nil {
 		return
 	}
-	if m.sentFragmentsView == nil || m.sentFragmentsView.Cmp(view) != 0 {
-		m.sentFragmentsView, m.sentFragments = view, nil
+	if consensusP2PMessageSize(payload) > maxConsensusP2PMessageBytes {
+		logger.Error("Consensus message exceeds P2P size limit", "code", msg.Code, "bytes", consensusP2PMessageSize(payload))
+		return
 	}
-	m.sentFragments = append(m.sentFragments, crypto.Keccak256Hash(ev.Part.Data))
+	m.sentFragments[frag.Index] = hash
+	if err := m.keepFragment(&frag); err != nil {
+		logger.Debug("Failed to keep an own fragment", "view", view, "index", frag.Index, "err", err)
+	}
 	m.b.gossipSubPeer(msg.Hash, payload)
 }
 
-// finalParts returns the parts of the final PRE-PREPARE of a proposal sent in
-// fragments in the current view: the Final, the hint of the phases after the
-// fragments and the hash of the whole list. It returns nil if the fragments
-// were not all sent in this view, and the proposal is then sent whole.
-func (m *machine) finalParts(request *bft.Request) []bft.Part {
-	if len(request.Fragments) == 0 || request.FinalHint == nil || m.sentFragmentsView == nil || m.sentFragmentsView.Cmp(m.currentView()) != 0 {
-		return nil
+// sendFragments sends the fragments of a proposal of this node in the current
+// view before its PRE-PREPARE: those not sent in this view yet. Without
+// fragments made in execution, it cuts the block into fragments.
+func (m *machine) sendFragments(request *bft.Request) {
+	block, ok := request.Proposal.(*types.Block)
+	if !ok {
+		return
 	}
-	hashes := make([]common.Hash, len(request.Fragments))
-	for i, part := range request.Fragments {
-		hashes[i] = crypto.Keccak256Hash(part.Data)
+	frags := request.Fragments
+	if len(frags) == 0 {
+		frags = makeFragments(block, request.AccessList)
 	}
-	sent := make(map[common.Hash]struct{}, len(m.sentFragments))
-	for _, h := range m.sentFragments {
-		sent[h] = struct{}{}
+	for _, frag := range frags {
+		m.sendFragment(fragmentEvent{Number: block.NumberU64(), Parent: block.ParentHash(), Fragment: frag})
 	}
-	for _, h := range hashes {
-		if _, ok := sent[h]; !ok {
-			return nil
-		}
-	}
-	final, err := rlp.EncodeToBytes(&bft.Final{TxCount: uint64(len(request.Proposal.(*types.Block).Transactions())), Fragments: hashes})
-	if err != nil {
-		return nil
-	}
-	parts := bft.WithAccessList([]bft.Part{{Kind: bft.PartFinal, Data: final}}, request.FinalHint)
-	return bft.WithAccessListHash(parts, request.AccessListHash)
 }
 
 // ---------------------------------------------------------------------------
@@ -548,41 +608,71 @@ func (m *machine) finalParts(request *bft.Request) []bft.Part {
 
 // handleFragment keeps a fragment from the proposer of its view, for the
 // current or the next sequence, and prefetches its keys. It changes no state
-// of the consensus. A final message waiting for it is handled again.
-func (m *machine) handleFragment(pp *bft.Preprepare, data []byte, src common.Address) error {
-	seq, round := pp.View.Sequence.Uint64(), pp.View.Round.Uint64()
+// of the consensus. A PRE-PREPARE waiting for it is handled again.
+func (m *machine) handleFragment(msg *wireMessage, src common.Address) error {
+	var frag *bft.ProposalFragment
+	if err := msg.Decode(&frag); err != nil || frag == nil || frag.View == nil || frag.View.Sequence == nil || frag.View.Round == nil {
+		return bft.ErrInvalidMessage
+	}
+	seq := frag.View.Sequence.Uint64()
+	if !m.b.isAmberAt(seq) {
+		return bft.ErrInvalidMessage
+	}
 	if m.sequence == nil || (seq != m.sequence.Uint64() && seq != m.sequence.Uint64()+1) {
 		return errFragmentView
 	}
-	proposer, err := m.b.valsetModule.GetProposer(seq, round)
+	proposer, err := m.b.valsetModule.GetProposer(seq, frag.View.Round.Uint64())
 	if err != nil {
 		return err
 	}
 	if proposer != src {
 		return errFragmentNotFromProposer
 	}
-	var frag bft.Fragment
-	if err := rlp.DecodeBytes(data, &frag); err != nil {
+	if err := m.keepFragment(frag); err != nil {
+		return err
+	}
+	if seq > 0 {
+		m.b.prefetchFragment(msg.Hash, seq, frag)
+	}
+	return nil
+}
+
+// keepFragment adds a fragment to the set of its view. A fragment of an index
+// the set has with other content, a second last fragment, or fragments over the
+// proposal size limit are refused: they are the proposer's fault, and the
+// PRE-PREPARE fails if it needs them.
+func (m *machine) keepFragment(frag *bft.ProposalFragment) error {
+	if (frag.Index == 0) != (frag.Context != nil) {
 		return bft.ErrInvalidMessage
 	}
-	key := fragmentKey{seq, round}
+	key := fragmentKey{frag.View.Sequence.Uint64(), frag.View.Round.Uint64()}
 	set := m.fragments[key]
 	if set == nil {
-		set = &fragmentSet{byHash: make(map[common.Hash]*bft.Fragment)}
+		set = newFragmentSet()
 		m.fragments[key] = set
 	}
-	hash := crypto.Keccak256Hash(data)
-	if _, ok := set.byHash[hash]; ok {
-		return nil
+	hash := fragmentHash(frag)
+	if have, ok := set.hashes[frag.Index]; ok {
+		if have == hash {
+			return nil
+		}
+		return errFragmentConflict
 	}
-	if set.bytes+len(data) > maxFragmentBytes {
-		return errFragmentView
+	if frag.Last && set.last >= 0 && uint32(set.last) != frag.Index {
+		return errFragmentConflict
 	}
-	set.byHash[hash] = &frag
-	set.bytes += len(data)
-
-	m.b.prefetchFragment(pp.Proposal.ParentHash(), seq, &frag)
-
+	if set.last >= 0 && frag.Index > uint32(set.last) {
+		return errFragmentConflict
+	}
+	size := fragmentSize(frag)
+	if set.size+size > params.MaxProposalSize {
+		return errFragmentLimit
+	}
+	set.byIndex[frag.Index], set.hashes[frag.Index] = frag, hash
+	set.size += size
+	if frag.Last {
+		set.last = int(frag.Index)
+	}
 	if pending := set.pending; pending != nil {
 		set.pending = nil
 		go m.b.eventMux.Post(*pending)
@@ -590,68 +680,64 @@ func (m *machine) handleFragment(pp *bft.Preprepare, data []byte, src common.Add
 	return nil
 }
 
-// assembleProposal returns the proposal of a final PRE-PREPARE with its txs
-// from the fragments of its view, the hint of the whole block, which merges the
-// hints of the fragments and of the final message, and the bytes of those
-// hints, which the size limit counts. It returns errFragmentsMissing, keeping
-// the message to be handled again, if some fragment has not come yet.
-func (m *machine) assembleProposal(pp *bft.Preprepare, data []byte, msg *wireMessage, src common.Address) (*types.Block, []byte, int, error) {
-	var final bft.Final
-	if err := rlp.DecodeBytes(data, &final); err != nil {
-		return nil, nil, 0, bft.ErrInvalidMessage
+// assembleProposal returns the block of a PRE-PREPARE with the txs of the
+// fragments of its view, the hint of the whole block, which merges their
+// hints, and the bytes of those hints, which the size limit counts. It returns
+// errFragmentsMissing, keeping the message to be handled again, if some
+// fragment has not come yet. The txs must make the transactions root of the
+// header, and the first fragment must hold the header's context.
+func (m *machine) assembleProposal(pp *bft.Preprepare, msg *wireMessage, src common.Address) (*types.Block, []byte, int, error) {
+	block, ok := pp.Proposal.(*types.Block)
+	if !ok {
+		return nil, nil, 0, errors.New("kaiabft: invalid proposal type")
+	}
+	if len(block.Transactions()) != 0 {
+		return nil, nil, 0, fmt.Errorf("%w: PRE-PREPARE carries txs", errFragmentsInvalid)
 	}
 	key := fragmentKey{pp.View.Sequence.Uint64(), pp.View.Round.Uint64()}
 	set := m.fragments[key]
-	var (
-		txs          types.Transactions
-		hints        []*types.BlockAccessList
-		hintBytes    = len(pp.AccessList())
-		missing      bool
-		header, isOK = pp.Proposal.(*types.Block)
-	)
-	if !isOK {
-		return nil, nil, 0, errors.New("kaiabft: invalid proposal type")
+	if set == nil {
+		set = newFragmentSet()
+		m.fragments[key] = set
 	}
-	for _, hash := range final.Fragments {
-		var frag *bft.Fragment
-		if set != nil {
-			frag = set.byHash[hash]
-		}
-		if frag == nil {
-			missing = true
-			continue
-		}
-		if frag.Start != uint64(len(txs)) {
-			return nil, nil, 0, fmt.Errorf("%w: fragment starts at %d, not %d", errFragmentsInvalid, frag.Start, len(txs))
-		}
-		hint, err := types.DecodeBAL(frag.Hint)
-		if err != nil {
-			return nil, nil, 0, fmt.Errorf("%w: hint: %v", errFragmentsInvalid, err)
-		}
-		txs = append(txs, frag.Txs...)
-		hints = append(hints, hint)
-		hintBytes += len(frag.Hint)
+	complete := set.last >= 0
+	for i := 0; complete && i <= set.last; i++ {
+		_, complete = set.byIndex[uint32(i)]
 	}
-	if missing {
-		if set == nil {
-			set = &fragmentSet{byHash: make(map[common.Hash]*bft.Fragment)}
-			m.fragments[key] = set
-		}
+	if !complete {
 		set.pending = &backlogEvent{src: src, msg: msg, Hash: msg.Hash}
 		return nil, nil, 0, errFragmentsMissing
 	}
-	if uint64(len(txs)) != final.TxCount {
-		return nil, nil, 0, fmt.Errorf("%w: %d txs, the final message says %d", errFragmentsInvalid, len(txs), final.TxCount)
+	var (
+		txs       types.Transactions
+		hints     []*types.BlockAccessList
+		hintBytes int
+	)
+	for i := 0; i <= set.last; i++ {
+		frag := set.byIndex[uint32(i)]
+		txs = append(txs, frag.Txs...)
+		if len(frag.BAL) == 0 {
+			continue
+		}
+		hint, err := types.DecodeBAL(frag.BAL)
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("%w: hint of fragment %d: %v", errFragmentsInvalid, i, err)
+		}
+		hints = append(hints, hint)
+		hintBytes += len(frag.BAL)
 	}
-	tail, err := types.DecodeBAL(pp.AccessList())
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("%w: final hint: %v", errFragmentsInvalid, err)
+	header := block.Header()
+	if ctx := set.byIndex[0].Context; ctx.Time == nil || ctx.Time.Cmp(header.Time) != 0 || !bytes.Equal(ctx.RandomReveal, header.RandomReveal) {
+		return nil, nil, 0, fmt.Errorf("%w: context differs from the header", errFragmentsInvalid)
 	}
-	merged, err := types.MergeBAL(append(hints, tail)...).Encode()
+	if root := types.DeriveTransactionsRoot(txs, header.Number); root != header.TxHash {
+		return nil, nil, 0, fmt.Errorf("%w: transactions root %x, header %x", errFragmentsInvalid, root, header.TxHash)
+	}
+	merged, err := types.MergeBAL(hints...).Encode()
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	return types.NewBlockWithHeader(header.Header()).WithBody(txs), merged, hintBytes, nil
+	return types.NewBlockWithHeader(header).WithBody(txs), merged, hintBytes, nil
 }
 
 // clearFragments drops the fragments of the sequences before the current one.
@@ -666,15 +752,12 @@ func (m *machine) clearFragments() {
 
 // prefetchFragment reads the keys of the txs and of the hint of a fragment
 // from the state of the parent of its block, if this node has it.
-func (b *backend) prefetchFragment(parentHash common.Hash, number uint64, frag *bft.Fragment) {
-	if number == 0 {
-		return
-	}
+func (b *backend) prefetchFragment(parentHash common.Hash, number uint64, frag *bft.ProposalFragment) {
 	parent := b.chain.GetHeader(parentHash, number-1)
 	if parent == nil {
 		return
 	}
-	hint, _ := types.DecodeBAL(frag.Hint)
+	hint, _ := types.DecodeBAL(frag.BAL)
 	signer := types.MakeSigner(b.chain.Config(), new(big.Int).SetUint64(number))
 	b.specWg.Add(1)
 	go func() {

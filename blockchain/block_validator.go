@@ -682,12 +682,9 @@ func CheckBlockAccessListEntries(config *params.ChainConfig, number *big.Int, en
 }
 
 // CheckProposalSize checks the RLP sizes of the txs of an Amber proposal and of
-// its block access list hint against params.MaxProposalSize. The hint is
-// counted once: a proposal sent in fragments carries the hint of the whole
-// block in its final message, and the hints of its fragments, which hold the
-// same entries, are bounded by the bytes a node keeps for a view. Blocks before
-// Amber have no hint. Only consensus nodes can check it, as the hint is not
-// part of the block.
+// its block access list hint, the hints of its fragments, against
+// params.MaxProposalSize. Blocks before Amber have no hint. Only consensus
+// nodes can check it, as the hint is not part of the block.
 func CheckProposalSize(config *params.ChainConfig, number *big.Int, txsSize, hintSize uint64) error {
 	if !config.IsAmberForkEnabled(number) {
 		return nil

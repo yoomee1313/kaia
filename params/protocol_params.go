@@ -222,10 +222,9 @@ const (
 	MaxBlockSize = 10_485_760 // maximum size of an RLP-encoded block, not counting committed seals
 
 	// From the Amber hardfork the txs of a KaiaBFT proposal and its block
-	// access list hint must fit in MaxProposalSize together, whether the
-	// proposal is sent whole or in fragments. Sent whole it is one p2p
-	// message, with a margin of 1 MiB under ProtocolMaxMsgSize (12 MiB) for
-	// the header and the rest of the message.
+	// access list hint, sent in fragments, must fit in MaxProposalSize
+	// together: 1 MiB under ProtocolMaxMsgSize (12 MiB), as a block of that
+	// size would fit in one p2p message with its header.
 	MaxProposalSize = 11_534_336
 )
 

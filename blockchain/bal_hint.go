@@ -39,10 +39,10 @@ import (
 
 // The block access list hint of an Amber proposal.
 //
-// A PRE-PREPARE carries a hint of the block access list, not the list: a
-// validator records its own list while executing the block and checks its
-// writes against the header, so the hint only says what to prefetch and where
-// each phase starts. The hint leaves out what a validator knows from the txs:
+// The fragments of a proposal carry a hint of the block access list, not the
+// list: a validator records its own list while executing the block and checks
+// its writes against the header, so the hint only says what to prefetch and
+// where each phase starts. The hint leaves out what a validator knows from the txs:
 // the changes and reads of a tx that runs no EVM code, such as a value
 // transfer, are predicted from the tx, the header and the state at the start
 // of its phase.
@@ -555,12 +555,12 @@ func (bc *BlockChain) RebuildAccessList(block *types.Block, parent *types.Header
 }
 
 // FragmentHinter makes the block access list hints of the fragments of an
-// Amber proposal while the producer executes it, see bft.Fragment. The hint of
-// a fragment holds the changes of its phases and the keys first read in them,
-// without what the prediction gets right, as AccessListHint leaves them out.
-// Validators prefetch the keys of each fragment as it comes. The final message
-// of the proposal carries the hint of the phases after the fragments (see
-// Final), and validators execute the block with the hints merged.
+// Amber proposal while the producer executes it, see bft.ProposalFragment. The
+// hint of a fragment holds the changes of its phases and the keys first read
+// in them, without what the prediction gets right, as AccessListHint leaves
+// them out. Validators prefetch the keys of each fragment as it comes, and
+// execute the block with the hints merged. The last fragment carries the hint
+// of the phases after the others, see Final.
 type FragmentHinter struct {
 	p     *hintPredictor
 	s     *state.StateDB // the parent state, read only
@@ -570,7 +570,7 @@ type FragmentHinter struct {
 }
 
 // errFragmentHints is returned by FragmentHinter.Final when the hints of the
-// fragments and of the final message do not rebuild the list of the block.
+// fragments do not rebuild the list of the block.
 var errFragmentHints = errors.New("fragment hints do not rebuild the block access list")
 
 // NewFragmentHinter returns a FragmentHinter for a block with header, built on
@@ -599,11 +599,11 @@ func (f *FragmentHinter) Next(list *types.BlockAccessList, txs []*types.Transact
 	return f.next(list, txs, uint32(len(txs)))
 }
 
-// Final returns the hint of the phases of block after the fragments: the txs
-// not sent yet and FinalizeState, given list, the block access list of the
-// whole block. The hints of the fragments and this one, merged, must rebuild
-// list (see RebuildAccessList); if they do not, it returns errFragmentHints
-// and the block is sent whole.
+// Final returns the hint of the phases of block after the fragments made so
+// far: the txs not sent yet and FinalizeState, given list, the block access
+// list of the whole block. The hints of the fragments and this one, merged,
+// should rebuild list (see RebuildAccessList); if they do not, it returns the
+// hint with errFragmentHints, and validators execute the block in order.
 func (f *FragmentHinter) Final(config *params.ChainConfig, block *types.Block, list *types.BlockAccessList) (*types.BlockAccessList, error) {
 	txs := block.Transactions()
 	tail, err := f.next(list, txs, uint32(len(txs))+1)
@@ -623,7 +623,7 @@ func (f *FragmentHinter) Final(config *params.ChainConfig, block *types.Block, l
 		return nil, err
 	}
 	if !bytes.Equal(got, want) {
-		return nil, errFragmentHints
+		return tail, errFragmentHints
 	}
 	return tail, nil
 }

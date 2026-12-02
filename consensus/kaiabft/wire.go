@@ -65,6 +65,12 @@ func (m *wireMessage) GetView() (*bft.View, error) {
 			return nil, decodeErr
 		}
 		msgView = subject.View
+	case bft.MsgFragment:
+		var fragment *bft.ProposalFragment
+		if decodeErr := m.Decode(&fragment); decodeErr != nil {
+			return nil, decodeErr
+		}
+		msgView = fragment.View
 	default:
 		return nil, bft.ErrInvalidMessage
 	}
@@ -79,7 +85,7 @@ var errNonCanonicalMessage = errors.New("kaiabft: message is not in canonical fo
 
 func (m *wireMessage) normalized() (*bft.Message, error) {
 	n := &bft.Message{PrevHash: m.Hash, Code: m.Code, Msg: m.Msg, Address: m.Address, Signature: m.Signature, Evidence: m.Evidence}
-	if m.Code == bft.MsgPreprepare {
+	if m.Code == bft.MsgPreprepare || m.Code == bft.MsgFragment {
 		return n, nil
 	}
 	var s bft.Subject
@@ -114,7 +120,7 @@ func (m *wireMessage) fromNormalized(n *bft.Message) error {
 	var s bft.Subject
 	s.PrevHash = n.PrevHash
 	switch n.Code {
-	case bft.MsgPreprepare:
+	case bft.MsgPreprepare, bft.MsgFragment:
 		// The payload, justification included, is kept as signed; the
 		// handler decodes it.
 		return nil
@@ -153,7 +159,7 @@ func (m *wireMessage) FromPayloadForFork(data []byte, fork func(uint64) bool, va
 	if err := m.fromNormalized(&n); err != nil {
 		return err
 	}
-	if n.Code == bft.MsgPreprepare {
+	if n.Code == bft.MsgPreprepare || n.Code == bft.MsgFragment {
 		return nil
 	}
 	// rlp accepts a few alternative encodings of one value, such as an empty

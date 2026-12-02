@@ -53,14 +53,12 @@ type Proposal interface {
 // Request wraps a proposal to be processed by a BFT engine. From the Amber
 // hardfork a block producer adds the block access list hint of the proposal,
 // the hash of its whole block access list, reads included, and the fragments
-// of its txs it already sent, if any, with the hint of the phases after them,
-// which the final message carries instead of the hint of the whole block.
+// it sends the proposal in, if it made them while executing it.
 type Request struct {
 	Proposal       Proposal
 	AccessList     []byte
 	AccessListHash common.Hash
-	Fragments      []Part
-	FinalHint      []byte
+	Fragments      []*ProposalFragment
 }
 
 // View includes a round number and a sequence number.
@@ -129,16 +127,12 @@ type ConsensusMsg struct {
 // sent once, as the Proposal itself, instead of once per ROUND CHANGE.
 //
 // From the Amber hardfork it carries Parts, typed payloads that new kinds of
-// content can be added to without a new message: the block access list hint
-// of the proposal (PartHint), a fragment of its txs sent ahead while the
-// proposer executes them (PartFragment), the final message that names the
-// fragments of the block (PartFinal), and the hash of the whole block access
-// list of the proposal, reads included (PartAccessListHash), which validators
-// check against their own execution. The parts are covered by the signature
-// of the message, so the proposer answers for them; they are not part of the
-// block, whose header commits the hash of the writes of its block access list.
-// A node ignores the parts of a kind it does not know: kinds that a node needs
-// to get the block are enabled by a hardfork. Before Amber there are none and
+// content can be added to without a new message. Its Proposal has no txs: the
+// proposer sends them ahead in ProposalFragment messages, and validators
+// assemble the block from those. The parts are covered by the signature of the
+// message, so the proposer answers for them; they are not part of the block. A
+// node ignores the parts of a kind it does not know: kinds that a node needs to
+// get the block are enabled by a hardfork. Before Amber there are none and
 // they are not encoded, so the message is the same as before.
 type Preprepare struct {
 	View                   *View
@@ -150,19 +144,9 @@ type Preprepare struct {
 
 // Kinds of the parts of a PRE-PREPARE.
 const (
-	// PartHint is the RLP of the block access list hint of the proposal.
-	PartHint uint64 = 1
-	// PartFragment is the RLP of a Fragment. A PRE-PREPARE that has one is a
-	// fragment message: its Proposal holds only the number and the parent of
-	// the block, and it changes no state of the consensus.
-	PartFragment uint64 = 2
-	// PartFinal is the RLP of a Final. A PRE-PREPARE that has one has the
-	// header of the block as its Proposal, without the txs. Its PartHint is
-	// the hint of the phases after the fragments.
-	PartFinal uint64 = 3
 	// PartAccessListHash is the keccak256 of the RLP of the block access list
 	// of the proposal, reads included. The header commits the writes only.
-	PartAccessListHash uint64 = 4
+	PartAccessListHash uint64 = 1
 )
 
 // Part is a typed payload of a PRE-PREPARE.
@@ -171,20 +155,27 @@ type Part struct {
 	Data []byte
 }
 
-// Fragment holds the txs of a proposal from index Start on, which the proposer
-// sends while it executes them, with the block access list hint of their
-// phases.
-type Fragment struct {
-	Start uint64
-	Txs   types.Transactions
-	Hint  []byte
+// ProposalFragment is a part of the txs of a proposal, which the proposer
+// sends from the Amber hardfork while it executes them, before PRE-PREPARE.
+// The fragments of a proposal have the indexes 0 to the one of the fragment
+// with Last, and their txs, in index order, are the txs of the block. The
+// first fragment carries Context. BAL is the block access list hint of the
+// steps of the fragment: a validator prefetches its keys and merges the hints
+// of the fragments to execute the block in parallel.
+type ProposalFragment struct {
+	View    *View
+	Index   uint32
+	Last    bool
+	Context *BlockContext `rlp:"nil"`
+	Txs     types.Transactions
+	BAL     []byte
 }
 
-// Final names the fragments of a proposal by the hashes of their part data,
-// in the order of their txs, and the number of its txs.
-type Final struct {
-	TxCount   uint64
-	Fragments []common.Hash
+// BlockContext holds the header fields that execution reads and that only
+// the proposer chooses. The header of the proposal must hold them.
+type BlockContext struct {
+	Time         *big.Int
+	RandomReveal []byte
 }
 
 // Part returns the data of the first part of the given kind, nil if none.
@@ -195,11 +186,6 @@ func (b *Preprepare) Part(kind uint64) []byte {
 		}
 	}
 	return nil
-}
-
-// AccessList returns the block access list hint of the PRE-PREPARE.
-func (b *Preprepare) AccessList() []byte {
-	return b.Part(PartHint)
 }
 
 // AccessListHash returns the hash of the whole block access list of the
@@ -228,12 +214,6 @@ func WithPart(parts []Part, kind uint64, data []byte) []Part {
 		return nil
 	}
 	return out
-}
-
-// WithAccessList returns the parts with the hint set to hint, nil if hint is
-// empty.
-func WithAccessList(parts []Part, hint []byte) []Part {
-	return WithPart(parts, PartHint, hint)
 }
 
 // WithAccessListHash returns the parts with the hash of the whole block access
