@@ -336,107 +336,107 @@ type numHash struct {
 var (
 	headers = Table[numHash, *types.Header]{
 		name: "header", db: headerDB,
-		key:   func(k numHash) []byte { return headerKey(k.number, k.hash) },
-		codec: rlpPtrCodec[types.Header](),
+		key:    func(k numHash) []byte { return headerKey(k.number, k.hash) },
+		encode: encodeRLP[*types.Header], decode: decodeRLPPtr[types.Header],
 	}
 	canonicalHashes = Table[uint64, common.Hash]{
-		name: "canonical hash", db: headerDB, key: headerHashKey, codec: hashCodec,
+		name: "canonical hash", db: headerDB, key: headerHashKey, encode: encodeHash, decode: decodeHash,
 	}
 	bodies = Table[numHash, *types.Body]{
 		name: "body", db: BodyDB,
-		key:   func(k numHash) []byte { return blockBodyKey(k.number, k.hash) },
-		codec: rlpPtrCodec[types.Body](),
+		key:    func(k numHash) []byte { return blockBodyKey(k.number, k.hash) },
+		encode: encodeRLP[*types.Body], decode: decodeRLPPtr[types.Body],
 	}
 	receipts = Table[numHash, types.Receipts]{
 		name: "receipts", db: ReceiptsDB,
-		key:   func(k numHash) []byte { return blockReceiptsKey(k.number, k.hash) },
-		codec: receiptsCodec,
+		key:    func(k numHash) []byte { return blockReceiptsKey(k.number, k.hash) },
+		encode: encodeReceipts, decode: decodeReceipts,
 	}
 	totalBlockScores = Table[numHash, *big.Int]{
 		name: "total blockscore", db: MiscDB,
-		key:   func(k numHash) []byte { return headerTDKey(k.number, k.hash) },
-		codec: rlpPtrCodec[big.Int](),
+		key:    func(k numHash) []byte { return headerTDKey(k.number, k.hash) },
+		encode: encodeRLP[*big.Int], decode: decodeRLPPtr[big.Int],
 	}
 )
 
 // State: trie nodes, contract code, preimages, the snapshot and pruning marks.
 var (
 	trieNodes = Table[common.ExtHash, []byte]{
-		name: "trie node", db: StateTrieDB, key: TrieNodeKey, codec: bytesCodec,
+		name: "trie node", db: StateTrieDB, key: TrieNodeKey, encode: rawBytes, decode: rawBytes,
 	}
 	codes = Table[common.Hash, []byte]{
-		name: "contract code", db: StateTrieDB, key: CodeKey, codec: bytesCodec,
+		name: "contract code", db: StateTrieDB, key: CodeKey, encode: rawBytes, decode: rawBytes,
 	}
 	legacyCodes = Table[common.Hash, []byte]{
 		name: "contract code (legacy key)", db: StateTrieDB,
-		key:   func(h common.Hash) []byte { return h.Bytes() },
-		codec: bytesCodec,
+		key:    func(h common.Hash) []byte { return h.Bytes() },
+		encode: rawBytes, decode: rawBytes,
 	}
 	preimages = Table[common.Hash, []byte]{
-		name: "preimage", db: StateTrieDB, key: preimageKey, codec: bytesCodec,
+		name: "preimage", db: StateTrieDB, key: preimageKey, encode: rawBytes, decode: rawBytes,
 	}
 	accountSnapshots = Table[common.Hash, []byte]{
-		name: "account snapshot", db: SnapshotDB, key: AccountSnapshotKey, codec: bytesCodec,
+		name: "account snapshot", db: SnapshotDB, key: AccountSnapshotKey, encode: rawBytes, decode: rawBytes,
 	}
 	storageSnapshots = Table[[2]common.Hash, []byte]{
 		name: "storage snapshot", db: SnapshotDB,
-		key:   func(k [2]common.Hash) []byte { return StorageSnapshotKey(k[0], k[1]) },
-		codec: bytesCodec,
+		key:    func(k [2]common.Hash) []byte { return StorageSnapshotKey(k[0], k[1]) },
+		encode: rawBytes, decode: rawBytes,
 	}
 	snapshotRoot = Table[struct{}, common.Hash]{
-		name: "snapshot root", db: SnapshotDB, key: fixedKey(snapshotRootKey), codec: exactHashCodec,
+		name: "snapshot root", db: SnapshotDB, key: fixedKey(snapshotRootKey), encode: encodeHash, decode: decodeExactHash,
 	}
 	snapshotJournal = Table[struct{}, []byte]{
-		name: "snapshot journal", db: SnapshotDB, key: fixedKey(snapshotJournalKey), codec: bytesCodec,
+		name: "snapshot journal", db: SnapshotDB, key: fixedKey(snapshotJournalKey), encode: rawBytes, decode: rawBytes,
 	}
 	snapshotGenerator = Table[struct{}, []byte]{
-		name: "snapshot generator", db: SnapshotDB, key: fixedKey(SnapshotGeneratorKey), codec: bytesCodec,
+		name: "snapshot generator", db: SnapshotDB, key: fixedKey(SnapshotGeneratorKey), encode: rawBytes, decode: rawBytes,
 	}
 	snapshotDisabled = Table[struct{}, struct{}]{
-		name: "snapshot disabled", db: SnapshotDB, key: fixedKey(snapshotDisabledKey), codec: flagCodec([]byte("42")),
+		name: "snapshot disabled", db: SnapshotDB, key: fixedKey(snapshotDisabledKey), encode: encodeFlag([]byte("42")), decode: decodeFlag,
 	}
 	snapshotRecovery = Table[struct{}, uint64]{
-		name: "snapshot recovery", db: SnapshotDB, key: fixedKey(snapshotRecoveryKey), codec: Uint64BECodec,
+		name: "snapshot recovery", db: SnapshotDB, key: fixedKey(snapshotRecoveryKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
 	}
 	snapshotSyncStatus = Table[struct{}, []byte]{
-		name: "snapshot sync status", db: SnapshotDB, key: fixedKey(snapshotSyncStatusKey), codec: bytesCodec,
+		name: "snapshot sync status", db: SnapshotDB, key: fixedKey(snapshotSyncStatusKey), encode: rawBytes, decode: rawBytes,
 	}
 	pruningEnabled = Table[struct{}, struct{}]{
-		name: "live pruning", db: MiscDB, key: fixedKey(pruningEnabledKey), codec: flagCodec([]byte("42")),
+		name: "live pruning", db: MiscDB, key: fixedKey(pruningEnabledKey), encode: encodeFlag([]byte("42")), decode: decodeFlag,
 	}
 	pruningMarks = Table[PruningMark, struct{}]{
-		name: "pruning mark", db: MiscDB, key: pruningMarkKey, codec: flagCodec(pruningMarkValue),
+		name: "pruning mark", db: MiscDB, key: pruningMarkKey, encode: encodeFlag(pruningMarkValue), decode: decodeFlag,
 	}
 	// lastPrunedBlock holds the number in little endian.
 	lastPrunedBlock = Table[struct{}, []byte]{
-		name: "last pruned block", db: MiscDB, key: fixedKey(lastPrunedBlockNumberKey), codec: bytesCodec,
+		name: "last pruned block", db: MiscDB, key: fixedKey(lastPrunedBlockNumberKey), encode: rawBytes, decode: rawBytes,
 	}
 	// The snapshot generation writes merkle proof nodes under their hashes.
 	merkleProofNodes = Table[[]byte, []byte]{
-		name: "merkle proof node", db: MiscDB, key: func(k []byte) []byte { return k }, codec: bytesCodec,
+		name: "merkle proof node", db: MiscDB, key: func(k []byte) []byte { return k }, encode: rawBytes, decode: rawBytes,
 	}
 )
 
 // Index: block hash to number, tx lookup entries, sender tx hashes and bloom bits.
 var (
 	headerNumbers = Table[common.Hash, uint64]{
-		name: "hash to number", db: headerDB, key: headerNumberKey, codec: Uint64BECodec,
+		name: "hash to number", db: headerDB, key: headerNumberKey, encode: EncodeUint64BE, decode: DecodeUint64BE,
 	}
 	txLookups = Table[common.Hash, *TxLookupEntry]{
-		name: "tx lookup", db: TxLookUpEntryDB, key: TxLookupKey, codec: rlpPtrCodec[TxLookupEntry](),
+		name: "tx lookup", db: TxLookUpEntryDB, key: TxLookupKey, encode: encodeRLP[*TxLookupEntry], decode: decodeRLPPtr[TxLookupEntry],
 	}
 	senderTxHashes = Table[common.Hash, common.Hash]{
-		name: "sender tx hash", db: MiscDB, key: SenderTxHashToTxHashKey, codec: hashCodec,
+		name: "sender tx hash", db: MiscDB, key: SenderTxHashToTxHashKey, encode: encodeHash, decode: decodeHash,
 	}
 	// The callers make the keys of bloomBits with BloomBitsKey.
 	bloomBits = Table[[]byte, []byte]{
-		name: "bloom bits", db: MiscDB, key: func(k []byte) []byte { return k }, codec: bytesCodec,
+		name: "bloom bits", db: MiscDB, key: func(k []byte) []byte { return k }, encode: rawBytes, decode: rawBytes,
 	}
 	validSections = Table[struct{}, []byte]{
-		name: "bloom valid sections", db: MiscDB, key: fixedKey(validSectionKey), codec: bytesCodec,
+		name: "bloom valid sections", db: MiscDB, key: fixedKey(validSectionKey), encode: rawBytes, decode: rawBytes,
 	}
 	sectionHeads = Table[[]byte, common.Hash]{
-		name: "bloom section head", db: MiscDB, key: sectionHeadKey, codec: hashCodec,
+		name: "bloom section head", db: MiscDB, key: sectionHeadKey, encode: encodeHash, decode: decodeHash,
 	}
 )
 
@@ -445,76 +445,76 @@ var (
 // chain data.
 var (
 	headHeaderHash = Table[struct{}, common.Hash]{
-		name: "head header", db: headerDB, key: fixedKey(headHeaderKey), codec: hashCodec,
+		name: "head header", db: headerDB, key: fixedKey(headHeaderKey), encode: encodeHash, decode: decodeHash,
 	}
 	headBlockHash = Table[struct{}, common.Hash]{
-		name: "head block", db: headerDB, key: fixedKey(headBlockKey), codec: hashCodec,
+		name: "head block", db: headerDB, key: fixedKey(headBlockKey), encode: encodeHash, decode: decodeHash,
 	}
 	headBlockBackupHash = Table[struct{}, common.Hash]{
-		name: "head block backup", db: headerDB, key: fixedKey(headBlockBackupKey), codec: hashCodec,
+		name: "head block backup", db: headerDB, key: fixedKey(headBlockBackupKey), encode: encodeHash, decode: decodeHash,
 	}
 	headFastBlockHash = Table[struct{}, common.Hash]{
-		name: "head fast block", db: headerDB, key: fixedKey(headFastBlockKey), codec: hashCodec,
+		name: "head fast block", db: headerDB, key: fixedKey(headFastBlockKey), encode: encodeHash, decode: decodeHash,
 	}
 	headFastBlockBackupHash = Table[struct{}, common.Hash]{
-		name: "head fast block backup", db: headerDB, key: fixedKey(headFastBlockBackupKey), codec: hashCodec,
+		name: "head fast block backup", db: headerDB, key: fixedKey(headFastBlockBackupKey), encode: encodeHash, decode: decodeHash,
 	}
 	fastTrieProgress = Table[struct{}, uint64]{
-		name: "fast sync trie progress", db: MiscDB, key: fixedKey(fastTrieProgressKey), codec: bigUint64Codec,
+		name: "fast sync trie progress", db: MiscDB, key: fixedKey(fastTrieProgressKey), encode: encodeBigUint64, decode: decodeBigUint64,
 	}
 	databaseVersion = Table[struct{}, uint64]{
-		name: "database version", db: MiscDB, key: fixedKey(databaseVerisionKey), codec: rlpCodec[uint64](),
+		name: "database version", db: MiscDB, key: fixedKey(databaseVerisionKey), encode: encodeRLP[uint64], decode: decodeRLP[uint64],
 	}
 	databaseDirs = Table[DBEntryType, string]{
 		name: "database directory", db: MiscDB,
-		key:   func(e DBEntryType) []byte { return databaseDirKey(uint64(e)) },
-		codec: stringCodec,
+		key:    func(e DBEntryType) []byte { return databaseDirKey(uint64(e)) },
+		encode: encodeString, decode: decodeString,
 	}
 	migrationStatus = Table[struct{}, uint64]{
-		name: "state trie migration", db: MiscDB, key: fixedKey(migrationStatusKey), codec: Uint64BECodec,
+		name: "state trie migration", db: MiscDB, key: fixedKey(migrationStatusKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
 	}
 	migrationOldDBPath = Table[struct{}, string]{
-		name: "old state trie path", db: MiscDB, key: fixedKey(migrationOldDBPathKey), codec: stringCodec,
+		name: "old state trie path", db: MiscDB, key: fixedKey(migrationOldDBPathKey), encode: encodeString, decode: decodeString,
 	}
 	chainConfigs = Table[common.Hash, *params.ChainConfig]{
-		name: "chain config", db: MiscDB, key: configKey, codec: jsonCodec[params.ChainConfig](),
+		name: "chain config", db: MiscDB, key: configKey, encode: encodeJSON[*params.ChainConfig], decode: decodeJSONPtr[params.ChainConfig],
 	}
 	badBlocks = Table[struct{}, []byte]{
-		name: "bad blocks", db: MiscDB, key: fixedKey(badBlockKey), codec: bytesCodec,
+		name: "bad blocks", db: MiscDB, key: fixedKey(badBlockKey), encode: rawBytes, decode: rawBytes,
 	}
 	istanbulSnapshots = Table[common.Hash, []byte]{
-		name: "istanbul snapshot (legacy)", db: MiscDB, key: snapshotKey, codec: bytesCodec,
+		name: "istanbul snapshot (legacy)", db: MiscDB, key: snapshotKey, encode: rawBytes, decode: rawBytes,
 	}
 	governances = Table[uint64, []byte]{
 		name: "governance (legacy)", db: MiscDB,
-		key:   func(n uint64) []byte { return makeKey(governancePrefix, n) },
-		codec: bytesCodec,
+		key:    func(n uint64) []byte { return makeKey(governancePrefix, n) },
+		encode: rawBytes, decode: rawBytes,
 	}
 	governanceIdxHistory = Table[struct{}, []byte]{
-		name: "governance index (legacy)", db: MiscDB, key: fixedKey(governanceHistoryKey), codec: bytesCodec,
+		name: "governance index (legacy)", db: MiscDB, key: fixedKey(governanceHistoryKey), encode: rawBytes, decode: rawBytes,
 	}
 	governanceState = Table[struct{}, []byte]{
-		name: "governance state (legacy)", db: MiscDB, key: fixedKey(governanceStateKey), codec: bytesCodec,
+		name: "governance state (legacy)", db: MiscDB, key: fixedKey(governanceStateKey), encode: rawBytes, decode: rawBytes,
 	}
 	childChainTxHashes = Table[common.Hash, common.Hash]{
-		name: "anchoring tx", db: bridgeServiceDB, key: childChainTxHashKey, codec: hashCodec,
+		name: "anchoring tx", db: bridgeServiceDB, key: childChainTxHashKey, encode: encodeHash, decode: decodeHash,
 	}
 	lastIndexedBlock = Table[struct{}, uint64]{
-		name: "last indexed block", db: bridgeServiceDB, key: fixedKey(lastIndexedBlockKey), codec: Uint64BECodec,
+		name: "last indexed block", db: bridgeServiceDB, key: fixedKey(lastIndexedBlockKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
 	}
 	anchoredBlock = Table[struct{}, uint64]{
-		name: "last anchored block", db: bridgeServiceDB, key: fixedKey(lastServiceChainTxReceiptKey), codec: Uint64BECodec,
+		name: "last anchored block", db: bridgeServiceDB, key: fixedKey(lastServiceChainTxReceiptKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
 	}
 	receiptsFromParentChain = Table[common.Hash, *types.Receipt]{
-		name: "receipt from parent chain", db: bridgeServiceDB, key: receiptFromParentChainKey, codec: receiptCodec,
+		name: "receipt from parent chain", db: bridgeServiceDB, key: receiptFromParentChainKey, encode: encodeReceipt, decode: decodeReceipt,
 	}
 	handleTxHashes = Table[common.Hash, common.Hash]{
-		name: "handle value transfer tx", db: bridgeServiceDB, key: valueTransferTxHashKey, codec: hashCodec,
+		name: "handle value transfer tx", db: bridgeServiceDB, key: valueTransferTxHashKey, encode: encodeHash, decode: decodeHash,
 	}
 	parentOperatorFeePayer = Table[struct{}, common.Address]{
-		name: "parent operator fee payer", db: bridgeServiceDB, key: fixedKey(parentOperatorFeePayerPrefix), codec: addressCodec,
+		name: "parent operator fee payer", db: bridgeServiceDB, key: fixedKey(parentOperatorFeePayerPrefix), encode: encodeAddress, decode: decodeAddress,
 	}
 	childOperatorFeePayer = Table[struct{}, common.Address]{
-		name: "child operator fee payer", db: bridgeServiceDB, key: fixedKey(childOperatorFeePayerPrefix), codec: addressCodec,
+		name: "child operator fee payer", db: bridgeServiceDB, key: fixedKey(childOperatorFeePayerPrefix), encode: encodeAddress, decode: decodeAddress,
 	}
 )

@@ -37,11 +37,11 @@ func TestBoundTable(t *testing.T) {
 	defer func() { allocations = saved }()
 	allocations = []allocation{{bridgeServiceDB, "test", "owner"}}
 
-	assert.Panics(t, func() { NewTable[struct{}]("other", "t", "test", nil, Uint64BECodec) })
-	assert.Panics(t, func() { NewTable[struct{}]("owner", "t", "tes", nil, Uint64BECodec) })
+	assert.Panics(t, func() { NewTable[struct{}]("other", "t", "test", nil, EncodeUint64BE, DecodeUint64BE) })
+	assert.Panics(t, func() { NewTable[struct{}]("owner", "t", "tes", nil, EncodeUint64BE, DecodeUint64BE) })
 
 	dbm := NewMemoryDBManager()
-	tbl := Bind(dbm, NewTable("owner", "t", "test", common.Int64ToByteBigEndian, Uint64BECodec))
+	tbl := Bind(dbm, NewTable("owner", "t", "test", common.Int64ToByteBigEndian, EncodeUint64BE, DecodeUint64BE))
 
 	_, ok, err := tbl.Get(1)
 	require.NoError(t, err)

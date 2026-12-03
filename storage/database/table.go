@@ -36,14 +36,9 @@ import (
 // through them with read, has, write and del. Owners outside storage declare
 // theirs with NewTable and use them through Bind.
 type Table[K, V any] struct {
-	name  string
-	db    DBEntryType
-	key   func(K) []byte
-	codec Codec[V]
-}
-
-// Codec encodes a value into its stored bytes and back.
-type Codec[V any] struct {
+	name   string
+	db     DBEntryType
+	key    func(K) []byte
 	encode func(V) ([]byte, error)
 	decode func([]byte) (V, error)
 }
@@ -72,7 +67,7 @@ func read[K, V any](r tableReader, t Table[K, V], k K) (v V, ok bool, err error)
 	if err != nil {
 		return v, false, err
 	}
-	if v, err = t.codec.decode(raw); err != nil {
+	if v, err = t.decode(raw); err != nil {
 		return v, false, &decodeError{t.name, err}
 	}
 	return v, true, nil
@@ -101,7 +96,7 @@ func has[K, V any](r tableReader, t Table[K, V], k K) (bool, error) {
 
 // write stores v in table t under k.
 func write[K, V any](w tableWriter, t Table[K, V], k K, v V) error {
-	raw, err := t.codec.encode(v)
+	raw, err := t.encode(v)
 	if err != nil {
 		return fmt.Errorf("%s: %w", t.name, err)
 	}
@@ -254,7 +249,8 @@ func checkAllocations(rows []allocation) error {
 // suffix(k); a nil suffix makes a table of one value under the prefix alone.
 // It panics unless prefix is allocated to owner in allocations; the table is in
 // the database of the allocation.
-func NewTable[K, V any](owner, name, prefix string, suffix func(K) []byte, codec Codec[V]) Table[K, V] {
+func NewTable[K, V any](owner, name, prefix string, suffix func(K) []byte,
+	encode func(V) ([]byte, error), decode func([]byte) (V, error)) Table[K, V] {
 	for _, a := range allocations {
 		if a.prefix != prefix {
 			continue
@@ -268,14 +264,9 @@ func NewTable[K, V any](owner, name, prefix string, suffix func(K) []byte, codec
 			}
 			return append([]byte(prefix), suffix(k)...)
 		}
-		return Table[K, V]{name: name, db: a.db, key: key, codec: codec}
+		return Table[K, V]{name: name, db: a.db, key: key, encode: encode, decode: decode}
 	}
 	panic(fmt.Sprintf("storage: key prefix %q of %s is not allocated", prefix, owner))
-}
-
-// NewCodec makes a codec from an encoding function and its inverse.
-func NewCodec[V any](encode func(V) ([]byte, error), decode func([]byte) (V, error)) Codec[V] {
-	return Codec[V]{encode: encode, decode: decode}
 }
 
 // A BoundTable reads and writes a table in its database.
@@ -313,125 +304,108 @@ func (b BoundTable[K, V]) With(w KeyValueWriter) BoundTable[K, V] {
 
 var errValueLength = errors.New("unexpected value length")
 
-var (
-	bytesCodec = Codec[[]byte]{
-		encode: func(b []byte) ([]byte, error) { return b, nil },
-		decode: func(b []byte) ([]byte, error) { return b, nil },
-	}
-	hashCodec = Codec[common.Hash]{
-		encode: func(h common.Hash) ([]byte, error) { return h.Bytes(), nil },
-		decode: func(b []byte) (common.Hash, error) { return common.BytesToHash(b), nil },
-	}
-	addressCodec = Codec[common.Address]{
-		encode: func(a common.Address) ([]byte, error) { return a.Bytes(), nil },
-		decode: func(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil },
-	}
-	stringCodec = Codec[string]{
-		encode: func(s string) ([]byte, error) { return []byte(s), nil },
-		decode: func(b []byte) (string, error) { return string(b), nil },
-	}
-	// bigUint64Codec stores a uint64 as big.Int bytes, without leading zeros.
-	bigUint64Codec = Codec[uint64]{
-		encode: func(n uint64) ([]byte, error) { return new(big.Int).SetUint64(n).Bytes(), nil },
-		decode: func(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil },
-	}
-	receiptCodec = Codec[*types.Receipt]{
-		encode: func(r *types.Receipt) ([]byte, error) { return rlp.EncodeToBytes((*types.ReceiptForStorage)(r)) },
-		decode: func(b []byte) (*types.Receipt, error) {
-			r := new(types.ReceiptForStorage)
-			if err := rlp.Decode(bytes.NewReader(b), r); err != nil {
-				return nil, err
-			}
-			return (*types.Receipt)(r), nil
-		},
-	}
-	// receiptsCodec stores the receipts of a block as the RLP list of their
-	// storage form.
-	receiptsCodec = Codec[types.Receipts]{
-		encode: func(receipts types.Receipts) ([]byte, error) {
-			stored := make([]*types.ReceiptForStorage, len(receipts))
-			for i, r := range receipts {
-				stored[i] = (*types.ReceiptForStorage)(r)
-			}
-			return rlp.EncodeToBytes(stored)
-		},
-		decode: func(b []byte) (types.Receipts, error) {
-			var stored []*types.ReceiptForStorage
-			if err := rlp.DecodeBytes(b, &stored); err != nil {
-				return nil, err
-			}
-			receipts := make(types.Receipts, len(stored))
-			for i, r := range stored {
-				receipts[i] = (*types.Receipt)(r)
-			}
-			return receipts, nil
-		},
-	}
-	// exactHashCodec reads only values of exactly the hash length.
-	exactHashCodec = Codec[common.Hash]{
-		encode: func(h common.Hash) ([]byte, error) { return h.Bytes(), nil },
-		decode: func(b []byte) (common.Hash, error) {
-			if len(b) != common.HashLength {
-				return common.Hash{}, errValueLength
-			}
-			return common.BytesToHash(b), nil
-		},
-	}
-	Uint64BECodec = Codec[uint64]{
-		encode: func(n uint64) ([]byte, error) { return common.Int64ToByteBigEndian(n), nil },
-		decode: func(b []byte) (uint64, error) {
-			if len(b) != 8 {
-				return 0, errValueLength
-			}
-			return binary.BigEndian.Uint64(b), nil
-		},
-	}
-)
+// The functions below encode the values of the tables into their stored bytes
+// and decode them back.
 
-// flagCodec stores a flag, whose presence is the value, as the given bytes.
-func flagCodec(stored []byte) Codec[struct{}] {
-	return Codec[struct{}]{
-		encode: func(struct{}) ([]byte, error) { return stored, nil },
-		decode: func([]byte) (struct{}, error) { return struct{}{}, nil },
+// rawBytes stores bytes as they are.
+func rawBytes(b []byte) ([]byte, error) { return b, nil }
+
+func encodeHash(h common.Hash) ([]byte, error)       { return h.Bytes(), nil }
+func decodeHash(b []byte) (common.Hash, error)       { return common.BytesToHash(b), nil }
+func encodeAddress(a common.Address) ([]byte, error) { return a.Bytes(), nil }
+func decodeAddress(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil }
+func encodeString(s string) ([]byte, error)          { return []byte(s), nil }
+func decodeString(b []byte) (string, error)          { return string(b), nil }
+
+// decodeExactHash reads only values of exactly the hash length.
+func decodeExactHash(b []byte) (common.Hash, error) {
+	if len(b) != common.HashLength {
+		return common.Hash{}, errValueLength
 	}
+	return common.BytesToHash(b), nil
 }
 
-// rlpCodec stores a V as its RLP encoding.
-func rlpCodec[V any]() Codec[V] {
-	return Codec[V]{
-		encode: func(v V) ([]byte, error) { return rlp.EncodeToBytes(v) },
-		decode: func(b []byte) (V, error) {
-			var v V
-			err := rlp.DecodeBytes(b, &v)
-			return v, err
-		},
+// encodeBigUint64 stores a uint64 as big.Int bytes, without leading zeros.
+func encodeBigUint64(n uint64) ([]byte, error) { return new(big.Int).SetUint64(n).Bytes(), nil }
+func decodeBigUint64(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil }
+
+// EncodeUint64BE stores a uint64 as 8 bytes, big endian.
+func EncodeUint64BE(n uint64) ([]byte, error) { return common.Int64ToByteBigEndian(n), nil }
+
+// DecodeUint64BE reads a uint64 stored by EncodeUint64BE; a value of another
+// length does not decode.
+func DecodeUint64BE(b []byte) (uint64, error) {
+	if len(b) != 8 {
+		return 0, errValueLength
 	}
+	return binary.BigEndian.Uint64(b), nil
 }
 
-// jsonCodec stores a *V as its JSON encoding.
-func jsonCodec[V any]() Codec[*V] {
-	return Codec[*V]{
-		encode: func(v *V) ([]byte, error) { return json.Marshal(v) },
-		decode: func(b []byte) (*V, error) {
-			v := new(V)
-			if err := json.Unmarshal(b, v); err != nil {
-				return nil, err
-			}
-			return v, nil
-		},
-	}
+func encodeReceipt(r *types.Receipt) ([]byte, error) {
+	return rlp.EncodeToBytes((*types.ReceiptForStorage)(r))
 }
 
-// rlpPtrCodec stores a *V as its RLP encoding.
-func rlpPtrCodec[V any]() Codec[*V] {
-	return Codec[*V]{
-		encode: func(v *V) ([]byte, error) { return rlp.EncodeToBytes(v) },
-		decode: func(b []byte) (*V, error) {
-			v := new(V)
-			if err := rlp.Decode(bytes.NewReader(b), v); err != nil {
-				return nil, err
-			}
-			return v, nil
-		},
+func decodeReceipt(b []byte) (*types.Receipt, error) {
+	r := new(types.ReceiptForStorage)
+	if err := rlp.Decode(bytes.NewReader(b), r); err != nil {
+		return nil, err
 	}
+	return (*types.Receipt)(r), nil
+}
+
+// encodeReceipts stores the receipts of a block as the RLP list of their
+// storage form.
+func encodeReceipts(receipts types.Receipts) ([]byte, error) {
+	stored := make([]*types.ReceiptForStorage, len(receipts))
+	for i, r := range receipts {
+		stored[i] = (*types.ReceiptForStorage)(r)
+	}
+	return rlp.EncodeToBytes(stored)
+}
+
+func decodeReceipts(b []byte) (types.Receipts, error) {
+	var stored []*types.ReceiptForStorage
+	if err := rlp.DecodeBytes(b, &stored); err != nil {
+		return nil, err
+	}
+	receipts := make(types.Receipts, len(stored))
+	for i, r := range stored {
+		receipts[i] = (*types.Receipt)(r)
+	}
+	return receipts, nil
+}
+
+// encodeFlag stores a flag, whose presence is the value, as the given bytes.
+func encodeFlag(stored []byte) func(struct{}) ([]byte, error) {
+	return func(struct{}) ([]byte, error) { return stored, nil }
+}
+
+func decodeFlag([]byte) (struct{}, error) { return struct{}{}, nil }
+
+func encodeRLP[V any](v V) ([]byte, error) { return rlp.EncodeToBytes(v) }
+
+func decodeRLP[V any](b []byte) (V, error) {
+	var v V
+	err := rlp.DecodeBytes(b, &v)
+	return v, err
+}
+
+// decodeRLPPtr decodes into a new V.
+func decodeRLPPtr[V any](b []byte) (*V, error) {
+	v := new(V)
+	if err := rlp.Decode(bytes.NewReader(b), v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func encodeJSON[V any](v V) ([]byte, error) { return json.Marshal(v) }
+
+// decodeJSONPtr decodes into a new V.
+func decodeJSONPtr[V any](b []byte) (*V, error) {
+	v := new(V)
+	if err := json.Unmarshal(b, v); err != nil {
+		return nil, err
+	}
+	return v, nil
 }

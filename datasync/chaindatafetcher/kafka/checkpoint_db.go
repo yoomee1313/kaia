@@ -25,7 +25,7 @@ import (
 // checkpointTable holds the number of the block up to which the fetcher has
 // sent the chain data, as 8 bytes big endian.
 var checkpointTable = database.NewTable[struct{}]("datasync/chaindatafetcher", "chaindatafetcher checkpoint",
-	"chaindatafetcherCheckpoint", nil, database.Uint64BECodec)
+	"chaindatafetcherCheckpoint", nil, database.EncodeUint64BE, database.DecodeUint64BE)
 
 type CheckpointDB struct {
 	checkpoint database.BoundTable[struct{}, uint64]
