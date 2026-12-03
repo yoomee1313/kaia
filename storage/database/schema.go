@@ -317,3 +317,34 @@ func (c *SupplyCheckpoint) Copy() *SupplyCheckpoint {
 func supplyCheckpointKey(blockNumber uint64) []byte {
 	return append(supplyCheckpointPrefix, common.Int64ToByteBigEndian(blockNumber)...)
 }
+
+// The tables below are what the DBManager reads and writes through read, has,
+// write and del (table.go). Each uses the key function above.
+
+// fixedKey is the key function of a table with one value.
+func fixedKey(key []byte) func(struct{}) []byte {
+	return func(struct{}) []byte { return key }
+}
+
+// Index: block hash to number, tx lookup entries, sender tx hashes and bloom bits.
+var (
+	headerNumbers = table[common.Hash, uint64]{
+		name: "hash to number", db: headerDB, key: headerNumberKey, codec: uint64BECodec,
+	}
+	txLookups = table[common.Hash, *TxLookupEntry]{
+		name: "tx lookup", db: TxLookUpEntryDB, key: TxLookupKey, codec: rlpPtrCodec[TxLookupEntry](),
+	}
+	senderTxHashes = table[common.Hash, common.Hash]{
+		name: "sender tx hash", db: MiscDB, key: SenderTxHashToTxHashKey, codec: hashCodec,
+	}
+	// The callers make the keys of bloomBits with BloomBitsKey.
+	bloomBits = table[[]byte, []byte]{
+		name: "bloom bits", db: MiscDB, key: func(k []byte) []byte { return k }, codec: bytesCodec,
+	}
+	validSections = table[struct{}, []byte]{
+		name: "bloom valid sections", db: MiscDB, key: fixedKey(validSectionKey), codec: bytesCodec,
+	}
+	sectionHeads = table[[]byte, common.Hash]{
+		name: "bloom section head", db: MiscDB, key: sectionHeadKey, codec: hashCodec,
+	}
+)

@@ -1270,12 +1270,10 @@ func (dbm *databaseManager) WriteHeader(header *types.Header) {
 	db := dbm.getDatabase(headerDB)
 	// Write the hash -> number mapping
 	var (
-		hash    = header.Hash()
-		number  = header.Number.Uint64()
-		encoded = common.Int64ToByteBigEndian(number)
+		hash   = header.Hash()
+		number = header.Number.Uint64()
 	)
-	key := headerNumberKey(hash)
-	if err := db.Put(key, encoded); err != nil {
+	if err := write(dbm, headerNumbers, hash, number); err != nil {
 		logger.Crit("Failed to store hash to number mapping", "err", err)
 	}
 	// Write the encoded header
@@ -1283,7 +1281,7 @@ func (dbm *databaseManager) WriteHeader(header *types.Header) {
 	if err != nil {
 		logger.Crit("Failed to RLP encode header", "err", err)
 	}
-	key = headerKey(number, hash)
+	key := headerKey(number, hash)
 	if err := db.Put(key, data); err != nil {
 		logger.Crit("Failed to store header", "err", err)
 	}
@@ -1299,7 +1297,7 @@ func (dbm *databaseManager) DeleteHeader(hash common.Hash, number uint64) {
 	if err := db.Delete(headerKey(number, hash)); err != nil {
 		logger.Crit("Failed to delete header", "err", err)
 	}
-	if err := db.Delete(headerNumberKey(hash)); err != nil {
+	if err := del(dbm, headerNumbers, hash); err != nil {
 		logger.Crit("Failed to delete hash to number mapping", "err", err)
 	}
 
@@ -1315,12 +1313,10 @@ func (dbm *databaseManager) ReadHeaderNumber(hash common.Hash) *uint64 {
 		return cachedHeaderNumber
 	}
 
-	db := dbm.getDatabase(headerDB)
-	data, _ := db.Get(headerNumberKey(hash))
-	if len(data) != 8 {
+	number, ok, _ := read(dbm, headerNumbers, hash)
+	if !ok {
 		return nil
 	}
-	number := binary.BigEndian.Uint64(data)
 
 	// Write to cache before returning found value.
 	dbm.cm.writeBlockNumberCache(hash, number)
@@ -2187,14 +2183,12 @@ func (dbm *databaseManager) ReadLastPrunedBlockNumber() (uint64, error) {
 // ReadTxLookupEntry retrieves the positional metadata associated with a transaction
 // hash to allow retrieving the transaction or receipt by hash.
 func (dbm *databaseManager) ReadTxLookupEntry(hash common.Hash) (common.Hash, uint64, uint64) {
-	db := dbm.getDatabase(TxLookUpEntryDB)
-	data, _ := db.Get(TxLookupKey(hash))
-	if len(data) == 0 {
+	entry, ok, err := read(dbm, txLookups, hash)
+	if err != nil {
+		logger.Error("Invalid transaction lookup entry RLP", "hash", hash, "err", err)
 		return common.Hash{}, 0, 0
 	}
-	var entry TxLookupEntry
-	if err := rlp.DecodeBytes(data, &entry); err != nil {
-		logger.Error("Invalid transaction lookup entry RLP", "hash", hash, "err", err)
+	if !ok {
 		return common.Hash{}, 0, 0
 	}
 	return entry.BlockHash, entry.BlockIndex, entry.Index
@@ -2203,30 +2197,16 @@ func (dbm *databaseManager) ReadTxLookupEntry(hash common.Hash) (common.Hash, ui
 // WriteTxLookupEntries stores a positional metadata for every transaction from
 // a block, enabling hash based transaction and receipt lookups.
 func (dbm *databaseManager) WriteTxLookupEntries(block *types.Block) {
-	db := dbm.getDatabase(TxLookUpEntryDB)
-	putTxLookupEntriesToPutter(db, block)
+	putTxLookupEntries(dbm, block, nil)
 }
 
 func (dbm *databaseManager) WriteAndCacheTxLookupEntries(block *types.Block) error {
 	batch := dbm.NewBatch(TxLookUpEntryDB)
 	defer batch.Release()
-	for i, tx := range block.Transactions() {
-		entry := TxLookupEntry{
-			BlockHash:  block.Hash(),
-			BlockIndex: block.NumberU64(),
-			Index:      uint64(i),
-		}
-		data, err := rlp.EncodeToBytes(entry)
-		if err != nil {
-			logger.Crit("Failed to encode transaction lookup entry", "err", err)
-		}
-		if err := batch.Put(TxLookupKey(tx.Hash()), data); err != nil {
-			logger.Crit("Failed to store transaction lookup entry", "err", err)
-		}
-
+	putTxLookupEntries(batchWriter(TxLookUpEntryDB, batch), block, func(tx *types.Transaction, entry *TxLookupEntry) {
 		// Write to cache at the end of successful Put.
-		dbm.cm.writeTxAndLookupInfoCache(tx.Hash(), &TransactionLookup{tx, &entry})
-	}
+		dbm.cm.writeTxAndLookupInfoCache(tx.Hash(), &TransactionLookup{tx, entry})
+	})
 	if err := batch.Write(); err != nil {
 		logger.Crit("Failed to write TxLookupEntries in batch", "err", err, "blockNumber", block.Number())
 		return err
@@ -2235,30 +2215,30 @@ func (dbm *databaseManager) WriteAndCacheTxLookupEntries(block *types.Block) err
 }
 
 func (dbm *databaseManager) PutTxLookupEntriesToBatch(batch Batch, block *types.Block) {
-	putTxLookupEntriesToPutter(batch, block)
+	putTxLookupEntries(batchWriter(TxLookUpEntryDB, batch), block, nil)
 }
 
-func putTxLookupEntriesToPutter(putter KeyValueWriter, block *types.Block) {
+// putTxLookupEntries writes the tx lookup entries of block to w and calls
+// written, if not nil, after each.
+func putTxLookupEntries(w tableWriter, block *types.Block, written func(*types.Transaction, *TxLookupEntry)) {
 	for i, tx := range block.Transactions() {
-		entry := TxLookupEntry{
+		entry := &TxLookupEntry{
 			BlockHash:  block.Hash(),
 			BlockIndex: block.NumberU64(),
 			Index:      uint64(i),
 		}
-		data, err := rlp.EncodeToBytes(entry)
-		if err != nil {
-			logger.Crit("Failed to encode transaction lookup entry", "err", err)
-		}
-		if err := putter.Put(TxLookupKey(tx.Hash()), data); err != nil {
+		if err := write(w, txLookups, tx.Hash(), entry); err != nil {
 			logger.Crit("Failed to store transaction lookup entry", "err", err)
+		}
+		if written != nil {
+			written(tx, entry)
 		}
 	}
 }
 
 // DeleteTxLookupEntry removes all transaction data associated with a hash.
 func (dbm *databaseManager) DeleteTxLookupEntry(hash common.Hash) {
-	db := dbm.getDatabase(TxLookUpEntryDB)
-	if err := db.Delete(TxLookupKey(hash)); err != nil {
+	if err := del(dbm, txLookups, hash); err != nil {
 		logger.Crit("Failed to delete tx lookup key", "err", err)
 	}
 }
@@ -2286,7 +2266,7 @@ func (dbm *databaseManager) NewSenderTxHashToTxHashBatch() Batch {
 // PutSenderTxHashToTxHashToBatch 1) puts the given senderTxHash and txHash to the given batch and
 // 2) writes the information to the cache.
 func (dbm *databaseManager) PutSenderTxHashToTxHashToBatch(batch Batch, senderTxHash, txHash common.Hash) {
-	if err := batch.Put(SenderTxHashToTxHashKey(senderTxHash), txHash.Bytes()); err != nil {
+	if err := write(batchWriter(MiscDB, batch), senderTxHashes, senderTxHash, txHash); err != nil {
 		logger.Crit("Failed to write sender tx hash", "err", err)
 	}
 
@@ -2306,12 +2286,10 @@ func (dbm *databaseManager) ReadTxHashFromSenderTxHash(senderTxHash common.Hash)
 		return txHash
 	}
 
-	data, _ := dbm.getDatabase(MiscDB).Get(SenderTxHashToTxHashKey(senderTxHash))
-	if len(data) == 0 {
+	txHash, ok, _ := read(dbm, senderTxHashes, senderTxHash)
+	if !ok {
 		return common.Hash{}
 	}
-
-	txHash := common.BytesToHash(data)
 	dbm.cm.writeSenderTxHashToTxHashCache(senderTxHash, txHash)
 	return txHash
 }
@@ -2320,48 +2298,45 @@ func (dbm *databaseManager) ReadTxHashFromSenderTxHash(senderTxHash common.Hash)
 // ReadBloomBits retrieves the compressed bloom bit vector belonging to the given
 // section and bit index from the.
 func (dbm *databaseManager) ReadBloomBits(bloomBitsKey []byte) ([]byte, error) {
-	db := dbm.getDatabase(MiscDB)
-	return db.Get(bloomBitsKey)
+	return found(read(dbm, bloomBits, bloomBitsKey))
 }
 
 // WriteBloomBits stores the compressed bloom bits vector belonging to the given
 // section and bit index.
 func (dbm *databaseManager) WriteBloomBits(bloomBitsKey, bits []byte) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(bloomBitsKey, bits); err != nil {
+	if err := write(dbm, bloomBits, bloomBitsKey, bits); err != nil {
 		logger.Crit("Failed to write bloom bits", "err", err)
 	}
 }
 
 // ValidSections operation.
 func (dbm *databaseManager) ReadValidSections() ([]byte, error) {
-	db := dbm.getDatabase(MiscDB)
-	return db.Get(validSectionKey)
+	return found(read(dbm, validSections, struct{}{}))
 }
 
 func (dbm *databaseManager) WriteValidSections(encodedSections []byte) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(validSectionKey, encodedSections); err != nil {
+	if err := write(dbm, validSections, struct{}{}, encodedSections); err != nil {
 		logger.Crit("Failed to write section data", "err", err)
 	}
 }
 
 // SectionHead operation.
 func (dbm *databaseManager) ReadSectionHead(encodedSection []byte) ([]byte, error) {
-	db := dbm.getDatabase(MiscDB)
-	return db.Get(sectionHeadKey(encodedSection))
+	hash, err := found(read(dbm, sectionHeads, encodedSection))
+	if err != nil {
+		return nil, err
+	}
+	return hash.Bytes(), nil
 }
 
 func (dbm *databaseManager) WriteSectionHead(encodedSection []byte, hash common.Hash) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(sectionHeadKey(encodedSection), hash.Bytes()); err != nil {
+	if err := write(dbm, sectionHeads, encodedSection, hash); err != nil {
 		logger.Crit("Failed to write section head", "err", err)
 	}
 }
 
 func (dbm *databaseManager) DeleteSectionHead(encodedSection []byte) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Delete(sectionHeadKey(encodedSection)); err != nil {
+	if err := del(dbm, sectionHeads, encodedSection); err != nil {
 		logger.Crit("Failed to delete section head", "err", err)
 	}
 }
