@@ -1362,7 +1362,7 @@ func (dbm *databaseManager) ReadTd(hash common.Hash, number uint64) *big.Int {
 	}
 
 	td, ok, err := read(dbm, totalBlockScores, numHash{number, hash})
-	if decodeFailed(err) {
+	if IsDecodeError(err) {
 		logger.Error("Invalid block total blockscore RLP", "hash", hash, "err", err)
 		return nil
 	}
@@ -1412,7 +1412,7 @@ func (dbm *databaseManager) ReadReceipt(txHash common.Hash) (*types.Receipt, com
 // ReadReceipts retrieves all the transaction receipts belonging to a block.
 func (dbm *databaseManager) ReadReceipts(blockHash common.Hash, number uint64) types.Receipts {
 	rs, ok, err := read(dbm, receipts, numHash{number, blockHash})
-	if decodeFailed(err) {
+	if IsDecodeError(err) {
 		logger.Error("Invalid receipt array RLP", "blockHash", blockHash, "err", err)
 		return nil
 	}
@@ -1956,7 +1956,7 @@ func (dbm *databaseManager) ReadLastPrunedBlockNumber() (uint64, error) {
 // hash to allow retrieving the transaction or receipt by hash.
 func (dbm *databaseManager) readTxLookupEntry(hash common.Hash) (common.Hash, uint64, uint64) {
 	entry, ok, err := read(dbm, txLookups, hash)
-	if decodeFailed(err) {
+	if IsDecodeError(err) {
 		logger.Error("Invalid transaction lookup entry RLP", "hash", hash, "err", err)
 		return common.Hash{}, 0, 0
 	}
@@ -2108,7 +2108,7 @@ func (dbm *databaseManager) DeleteSectionHead(encodedSection []byte) {
 // ReadDatabaseVersion retrieves the version number of the database.
 func (dbm *databaseManager) ReadDatabaseVersion() *uint64 {
 	version, ok, err := read(dbm, databaseVersion, struct{}{})
-	if decodeFailed(err) {
+	if IsDecodeError(err) {
 		logger.Error("Failed to decode database version", "err", err)
 		return nil
 	}
@@ -2128,7 +2128,7 @@ func (dbm *databaseManager) WriteDatabaseVersion(version uint64) {
 // ReadChainConfig retrieves the consensus settings based on the given genesis hash.
 func (dbm *databaseManager) ReadChainConfig(hash common.Hash) (*params.ChainConfig, error) {
 	config, _, err := read(dbm, chainConfigs, hash)
-	if decodeFailed(err) {
+	if IsDecodeError(err) {
 		return nil, err
 	}
 	return config, nil
@@ -2370,7 +2370,7 @@ func (dbm *databaseManager) WriteReceiptFromParentChain(blockHash common.Hash, r
 // with corresponding block hash. It assumes that a child chain has only one parent chain.
 func (dbm *databaseManager) ReadReceiptFromParentChain(blockHash common.Hash) *types.Receipt {
 	receipt, ok, err := read(dbm, receiptsFromParentChain, blockHash)
-	if decodeFailed(err) {
+	if IsDecodeError(err) {
 		logger.Error("Invalid Receipt RLP received from parent chain", "err", err)
 		return nil
 	}

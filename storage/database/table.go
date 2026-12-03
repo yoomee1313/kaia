@@ -23,25 +23,27 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/rlp"
 )
 
-// A table is one type of stored value: V under keys made from K, in the
-// database of one entry type. The tables are declared in schema.go next to
-// their keys, and the accessors of the DBManager read and write through them
-// with read, has, write and del.
-type table[K, V any] struct {
+// A Table is one type of stored value: V under keys made from K, in the
+// database of one entry type. The tables of storage are declared in schema.go
+// next to their keys, and the accessors of the DBManager read and write
+// through them with read, has, write and del. Owners outside storage declare
+// theirs with NewTable and use them through Bind.
+type Table[K, V any] struct {
 	name  string
 	db    DBEntryType
 	key   func(K) []byte
-	codec codec[V]
+	codec Codec[V]
 }
 
-// codec encodes a value into its stored bytes and back.
-type codec[V any] struct {
+// Codec encodes a value into its stored bytes and back.
+type Codec[V any] struct {
 	encode func(V) ([]byte, error)
 	decode func([]byte) (V, error)
 }
@@ -62,7 +64,7 @@ type tableWriter interface {
 
 // read returns the value of table t under k. ok is false if there is none; an
 // empty value counts as none.
-func read[K, V any](r tableReader, t table[K, V], k K) (v V, ok bool, err error) {
+func read[K, V any](r tableReader, t Table[K, V], k K) (v V, ok bool, err error) {
 	raw, err := r.tableGet(t.db, t.key(k))
 	if errors.Is(err, dataNotFoundErr) || (err == nil && len(raw) == 0) {
 		return v, false, nil
@@ -85,20 +87,20 @@ type decodeError struct {
 func (e *decodeError) Error() string { return e.table + ": " + e.err.Error() }
 func (e *decodeError) Unwrap() error { return e.err }
 
-// decodeFailed reports whether err is from stored bytes that do not decode,
-// as opposed to a database error.
-func decodeFailed(err error) bool {
+// IsDecodeError reports whether err, from reading a table, is from stored bytes
+// that do not decode, as opposed to a database error.
+func IsDecodeError(err error) bool {
 	var d *decodeError
 	return errors.As(err, &d)
 }
 
 // has reports whether table t has a value under k.
-func has[K, V any](r tableReader, t table[K, V], k K) (bool, error) {
+func has[K, V any](r tableReader, t Table[K, V], k K) (bool, error) {
 	return r.tableHas(t.db, t.key(k))
 }
 
 // write stores v in table t under k.
-func write[K, V any](w tableWriter, t table[K, V], k K, v V) error {
+func write[K, V any](w tableWriter, t Table[K, V], k K, v V) error {
 	raw, err := t.codec.encode(v)
 	if err != nil {
 		return fmt.Errorf("%s: %w", t.name, err)
@@ -107,18 +109,18 @@ func write[K, V any](w tableWriter, t table[K, V], k K, v V) error {
 }
 
 // del removes the value of table t under k.
-func del[K, V any](w tableWriter, t table[K, V], k K) error {
+func del[K, V any](w tableWriter, t Table[K, V], k K) error {
 	return w.tableDelete(t.db, t.key(k))
 }
 
 // readRaw returns the stored bytes of table t under k without decoding them,
 // with the error of a database Get.
-func readRaw[K, V any](r tableReader, t table[K, V], k K) ([]byte, error) {
+func readRaw[K, V any](r tableReader, t Table[K, V], k K) ([]byte, error) {
 	return r.tableGet(t.db, t.key(k))
 }
 
 // writeRaw stores bytes already encoded in the format of table t under k.
-func writeRaw[K, V any](w tableWriter, t table[K, V], k K, raw []byte) error {
+func writeRaw[K, V any](w tableWriter, t Table[K, V], k K, raw []byte) error {
 	return w.tablePut(t.db, t.key(k), raw)
 }
 
@@ -209,31 +211,129 @@ func (o oneDBWriter) tableDelete(db DBEntryType, key []byte) error {
 	return o.w.Delete(key)
 }
 
+// An allocation gives the keys under a prefix, in the database of one entry
+// type, to the package that owns the data stored there. The owner declares its
+// tables with NewTable and reads and writes them through Bind; storage only
+// keeps the key space apart.
+type allocation struct {
+	db     DBEntryType
+	prefix string
+	owner  string
+}
+
+// allocations is the key space given to the owners outside storage. A prefix is
+// never reused: when an owner stops using one, its row stays.
+var allocations = []allocation{}
+
+func init() {
+	if err := checkAllocations(allocations); err != nil {
+		panic(err)
+	}
+}
+
+// checkAllocations returns an error if two prefixes are equal or one starts with
+// the other. Prefixes of different databases are compared too, since the
+// databases share one key space in a single DB.
+func checkAllocations(rows []allocation) error {
+	for i, a := range rows {
+		if a.prefix == "" || a.owner == "" {
+			return fmt.Errorf("storage: allocation %d has no prefix or owner", i)
+		}
+		for _, b := range rows[i+1:] {
+			if strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix) {
+				return fmt.Errorf("storage: key prefix %q of %s overlaps %q of %s", a.prefix, a.owner, b.prefix, b.owner)
+			}
+		}
+	}
+	return nil
+}
+
+// NewTable declares a table of owner whose keys are prefix followed by
+// suffix(k); a nil suffix makes a table of one value under the prefix alone.
+// It panics unless prefix is allocated to owner in allocations; the table is in
+// the database of the allocation.
+func NewTable[K, V any](owner, name, prefix string, suffix func(K) []byte, codec Codec[V]) Table[K, V] {
+	for _, a := range allocations {
+		if a.prefix != prefix {
+			continue
+		}
+		if a.owner != owner {
+			panic(fmt.Sprintf("storage: key prefix %q is allocated to %s, not %s", prefix, a.owner, owner))
+		}
+		key := func(k K) []byte {
+			if suffix == nil {
+				return []byte(prefix)
+			}
+			return append([]byte(prefix), suffix(k)...)
+		}
+		return Table[K, V]{name: name, db: a.db, key: key, codec: codec}
+	}
+	panic(fmt.Sprintf("storage: key prefix %q of %s is not allocated", prefix, owner))
+}
+
+// NewCodec makes a codec from an encoding function and its inverse.
+func NewCodec[V any](encode func(V) ([]byte, error), decode func([]byte) (V, error)) Codec[V] {
+	return Codec[V]{encode: encode, decode: decode}
+}
+
+// A BoundTable reads and writes a table in its database.
+type BoundTable[K, V any] struct {
+	t Table[K, V]
+	r tableReader
+	w tableWriter
+}
+
+// Bind returns table t in its database of dbm.
+func Bind[K, V any](dbm DBManager, t Table[K, V]) BoundTable[K, V] {
+	d := dbAs(t.db, dbm.getDatabase(t.db))
+	return BoundTable[K, V]{t: t, r: d, w: d}
+}
+
+// Get returns the value under k. ok is false if there is none; an empty value
+// counts as none. Stored bytes that do not decode give an error for which
+// IsDecodeError is true.
+func (b BoundTable[K, V]) Get(k K) (v V, ok bool, err error) { return read(b.r, b.t, k) }
+
+// Has reports whether there is a value under k.
+func (b BoundTable[K, V]) Has(k K) (bool, error) { return has(b.r, b.t, k) }
+
+// Put stores v under k.
+func (b BoundTable[K, V]) Put(k K, v V) error { return write(b.w, b.t, k, v) }
+
+// Delete removes the value under k.
+func (b BoundTable[K, V]) Delete(k K) error { return del(b.w, b.t, k) }
+
+// With returns the table writing to w, a batch of its database, instead.
+func (b BoundTable[K, V]) With(w KeyValueWriter) BoundTable[K, V] {
+	b.w = batchWriter(b.t.db, w)
+	return b
+}
+
 var errValueLength = errors.New("unexpected value length")
 
 var (
-	bytesCodec = codec[[]byte]{
+	bytesCodec = Codec[[]byte]{
 		encode: func(b []byte) ([]byte, error) { return b, nil },
 		decode: func(b []byte) ([]byte, error) { return b, nil },
 	}
-	hashCodec = codec[common.Hash]{
+	hashCodec = Codec[common.Hash]{
 		encode: func(h common.Hash) ([]byte, error) { return h.Bytes(), nil },
 		decode: func(b []byte) (common.Hash, error) { return common.BytesToHash(b), nil },
 	}
-	addressCodec = codec[common.Address]{
+	addressCodec = Codec[common.Address]{
 		encode: func(a common.Address) ([]byte, error) { return a.Bytes(), nil },
 		decode: func(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil },
 	}
-	stringCodec = codec[string]{
+	stringCodec = Codec[string]{
 		encode: func(s string) ([]byte, error) { return []byte(s), nil },
 		decode: func(b []byte) (string, error) { return string(b), nil },
 	}
 	// bigUint64Codec stores a uint64 as big.Int bytes, without leading zeros.
-	bigUint64Codec = codec[uint64]{
+	bigUint64Codec = Codec[uint64]{
 		encode: func(n uint64) ([]byte, error) { return new(big.Int).SetUint64(n).Bytes(), nil },
 		decode: func(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil },
 	}
-	receiptCodec = codec[*types.Receipt]{
+	receiptCodec = Codec[*types.Receipt]{
 		encode: func(r *types.Receipt) ([]byte, error) { return rlp.EncodeToBytes((*types.ReceiptForStorage)(r)) },
 		decode: func(b []byte) (*types.Receipt, error) {
 			r := new(types.ReceiptForStorage)
@@ -245,7 +345,7 @@ var (
 	}
 	// receiptsCodec stores the receipts of a block as the RLP list of their
 	// storage form.
-	receiptsCodec = codec[types.Receipts]{
+	receiptsCodec = Codec[types.Receipts]{
 		encode: func(receipts types.Receipts) ([]byte, error) {
 			stored := make([]*types.ReceiptForStorage, len(receipts))
 			for i, r := range receipts {
@@ -266,7 +366,7 @@ var (
 		},
 	}
 	// exactHashCodec reads only values of exactly the hash length.
-	exactHashCodec = codec[common.Hash]{
+	exactHashCodec = Codec[common.Hash]{
 		encode: func(h common.Hash) ([]byte, error) { return h.Bytes(), nil },
 		decode: func(b []byte) (common.Hash, error) {
 			if len(b) != common.HashLength {
@@ -275,7 +375,7 @@ var (
 			return common.BytesToHash(b), nil
 		},
 	}
-	uint64BECodec = codec[uint64]{
+	Uint64BECodec = Codec[uint64]{
 		encode: func(n uint64) ([]byte, error) { return common.Int64ToByteBigEndian(n), nil },
 		decode: func(b []byte) (uint64, error) {
 			if len(b) != 8 {
@@ -287,16 +387,16 @@ var (
 )
 
 // flagCodec stores a flag, whose presence is the value, as the given bytes.
-func flagCodec(stored []byte) codec[struct{}] {
-	return codec[struct{}]{
+func flagCodec(stored []byte) Codec[struct{}] {
+	return Codec[struct{}]{
 		encode: func(struct{}) ([]byte, error) { return stored, nil },
 		decode: func([]byte) (struct{}, error) { return struct{}{}, nil },
 	}
 }
 
 // rlpCodec stores a V as its RLP encoding.
-func rlpCodec[V any]() codec[V] {
-	return codec[V]{
+func rlpCodec[V any]() Codec[V] {
+	return Codec[V]{
 		encode: func(v V) ([]byte, error) { return rlp.EncodeToBytes(v) },
 		decode: func(b []byte) (V, error) {
 			var v V
@@ -307,8 +407,8 @@ func rlpCodec[V any]() codec[V] {
 }
 
 // jsonCodec stores a *V as its JSON encoding.
-func jsonCodec[V any]() codec[*V] {
-	return codec[*V]{
+func jsonCodec[V any]() Codec[*V] {
+	return Codec[*V]{
 		encode: func(v *V) ([]byte, error) { return json.Marshal(v) },
 		decode: func(b []byte) (*V, error) {
 			v := new(V)
@@ -321,8 +421,8 @@ func jsonCodec[V any]() codec[*V] {
 }
 
 // rlpPtrCodec stores a *V as its RLP encoding.
-func rlpPtrCodec[V any]() codec[*V] {
-	return codec[*V]{
+func rlpPtrCodec[V any]() Codec[*V] {
+	return Codec[*V]{
 		encode: func(v *V) ([]byte, error) { return rlp.EncodeToBytes(v) },
 		decode: func(b []byte) (*V, error) {
 			v := new(V)
