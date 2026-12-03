@@ -143,6 +143,35 @@ type oneDBWriter struct {
 	w  KeyValueWriter
 }
 
+// dbAs returns a tableReader and tableWriter over d, read and written as the
+// database of the entry type db; it reaches the state trie tables in the
+// migration database during a state migration.
+func dbAs(db DBEntryType, d Database) interface {
+	tableReader
+	tableWriter
+} {
+	return oneDB{oneDBWriter{db, d}, d}
+}
+
+type oneDB struct {
+	oneDBWriter
+	d Database
+}
+
+func (o oneDB) tableGet(db DBEntryType, key []byte) ([]byte, error) {
+	if err := o.check(db); err != nil {
+		return nil, err
+	}
+	return o.d.Get(key)
+}
+
+func (o oneDB) tableHas(db DBEntryType, key []byte) (bool, error) {
+	if err := o.check(db); err != nil {
+		return false, err
+	}
+	return o.d.Has(key)
+}
+
 func (o oneDBWriter) check(db DBEntryType) error {
 	if db != o.db {
 		return fmt.Errorf("a table of %s written to a batch of %s", dbBaseDirs[db], dbBaseDirs[o.db])
@@ -220,6 +249,16 @@ var (
 			return receipts, nil
 		},
 	}
+	// exactHashCodec reads only values of exactly the hash length.
+	exactHashCodec = codec[common.Hash]{
+		encode: func(h common.Hash) ([]byte, error) { return h.Bytes(), nil },
+		decode: func(b []byte) (common.Hash, error) {
+			if len(b) != common.HashLength {
+				return common.Hash{}, errValueLength
+			}
+			return common.BytesToHash(b), nil
+		},
+	}
 	uint64BECodec = codec[uint64]{
 		encode: func(n uint64) ([]byte, error) { return common.Int64ToByteBigEndian(n), nil },
 		decode: func(b []byte) (uint64, error) {
@@ -230,6 +269,14 @@ var (
 		},
 	}
 )
+
+// flagCodec stores a flag, whose presence is the value, as the given bytes.
+func flagCodec(stored []byte) codec[struct{}] {
+	return codec[struct{}]{
+		encode: func(struct{}) ([]byte, error) { return stored, nil },
+		decode: func([]byte) (struct{}, error) { return struct{}{}, nil },
+	}
+}
 
 // rlpCodec stores a V as its RLP encoding.
 func rlpCodec[V any]() codec[V] {

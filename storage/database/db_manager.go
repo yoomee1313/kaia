@@ -1746,8 +1746,7 @@ func (dbm *databaseManager) DeleteIstanbulSnapshot(hash common.Hash) {
 
 // Merkle Proof operation.
 func (dbm *databaseManager) WriteMerkleProof(key, value []byte) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(key, value); err != nil {
+	if err := write(dbm, merkleProofNodes, key, value); err != nil {
 		logger.Crit("Failed to write merkle proof", "err", err)
 	}
 }
@@ -1758,8 +1757,7 @@ func (dbm *databaseManager) ReadCode(hash common.Hash) []byte {
 	// scheme. Since most of the code will be found with legacy scheme.
 	//
 	// TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
-	db := dbm.getDatabase(StateTrieDB)
-	if data, _ := db.Get(hash[:]); len(data) > 0 {
+	if data, ok, _ := read(dbm, legacyCodes, hash); ok {
 		return data
 	}
 
@@ -1770,8 +1768,7 @@ func (dbm *databaseManager) ReadCode(hash common.Hash) []byte {
 // The main difference between this function and ReadCode is this function
 // will only check the existence with latest scheme(with prefix).
 func (dbm *databaseManager) ReadCodeWithPrefix(hash common.Hash) []byte {
-	db := dbm.getDatabase(StateTrieDB)
-	data, _ := db.Get(CodeKey(hash))
+	data, _ := readRaw(dbm, codes, hash)
 	return data
 }
 
@@ -1782,8 +1779,7 @@ func (dbm *databaseManager) HasCode(hash common.Hash) bool {
 	// scheme.
 	//
 	// TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
-	db := dbm.getDatabase(StateTrieDB)
-	if ok, _ := db.Has(hash.Bytes()); ok {
+	if ok, _ := has(dbm, legacyCodes, hash); ok {
 		return true
 	}
 	return dbm.HasCodeWithPrefix(hash)
@@ -1793,8 +1789,7 @@ func (dbm *databaseManager) HasCode(hash common.Hash) bool {
 // provided code hash is present in the db. This function will only check
 // presence using the prefix-scheme.
 func (dbm *databaseManager) HasCodeWithPrefix(hash common.Hash) bool {
-	db := dbm.getDatabase(StateTrieDB)
-	ok, _ := db.Has(CodeKey(hash))
+	ok, _ := has(dbm, codes, hash)
 	return ok
 }
 
@@ -1809,22 +1804,21 @@ func (dbm *databaseManager) WriteCode(hash common.Hash, code []byte) {
 	}
 	dbs = append(dbs, dbm.getDatabase(StateTrieDB))
 	for _, db := range dbs {
-		if err := db.Put(CodeKey(hash), code); err != nil {
+		if err := write(dbAs(StateTrieDB, db), codes, hash, code); err != nil {
 			logger.Crit("Failed to store contract code", "err", err)
 		}
 	}
 }
 
 func (dbm *databaseManager) PutCodeToBatch(batch Batch, hash common.Hash, code []byte) {
-	if err := batch.Put(CodeKey(hash), code); err != nil {
+	if err := write(batchWriter(StateTrieDB, batch), codes, hash, code); err != nil {
 		logger.Crit("Failed to store contract code", "err", err)
 	}
 }
 
 // DeleteCode deletes the specified contract code from the database.
 func (dbm *databaseManager) DeleteCode(hash common.Hash) {
-	db := dbm.getDatabase(StateTrieDB)
-	if err := db.Delete(CodeKey(hash)); err != nil {
+	if err := del(dbm, codes, hash); err != nil {
 		logger.Crit("Failed to delete contract code", "err", err)
 	}
 }
@@ -1864,7 +1858,7 @@ func (dbm *databaseManager) ReadPreimage(hash common.Hash) []byte {
 	defer dbm.lockInMigration.RUnlock()
 
 	if dbm.inMigration {
-		if val, err := dbm.GetStateTrieMigrationDB().Get(preimageKey(hash)); err == nil {
+		if val, err := readRaw(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), preimages, hash); err == nil {
 			return val
 		}
 	}
@@ -1872,7 +1866,7 @@ func (dbm *databaseManager) ReadPreimage(hash common.Hash) []byte {
 }
 
 func (dbm *databaseManager) ReadTrieNodeFromNew(hash common.ExtHash) ([]byte, error) {
-	return dbm.GetStateTrieMigrationDB().Get(TrieNodeKey(hash))
+	return readRaw(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), trieNodes, hash)
 }
 
 func (dbm *databaseManager) HasTrieNodeFromNew(hash common.ExtHash) (bool, error) {
@@ -1885,20 +1879,18 @@ func (dbm *databaseManager) HasTrieNodeFromNew(hash common.ExtHash) (bool, error
 }
 
 func (dbm *databaseManager) HasCodeWithPrefixFromNew(hash common.Hash) bool {
-	db := dbm.GetStateTrieMigrationDB()
-	ok, _ := db.Has(CodeKey(hash))
+	ok, _ := has(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), codes, hash)
 	return ok
 }
 
 // ReadPreimage retrieves a single preimage of the provided hash.
 func (dbm *databaseManager) ReadPreimageFromNew(hash common.Hash) []byte {
-	data, _ := dbm.GetStateTrieMigrationDB().Get(preimageKey(hash))
+	data, _ := readRaw(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), preimages, hash)
 	return data
 }
 
 func (dbm *databaseManager) ReadTrieNodeFromOld(hash common.ExtHash) ([]byte, error) {
-	db := dbm.getDatabase(StateTrieDB)
-	return db.Get(TrieNodeKey(hash))
+	return readRaw(dbm, trieNodes, hash)
 }
 
 func (dbm *databaseManager) HasTrieNodeFromOld(hash common.ExtHash) (bool, error) {
@@ -1911,15 +1903,13 @@ func (dbm *databaseManager) HasTrieNodeFromOld(hash common.ExtHash) (bool, error
 }
 
 func (dbm *databaseManager) HasCodeWithPrefixFromOld(hash common.Hash) bool {
-	db := dbm.getDatabase(StateTrieDB)
-	ok, _ := db.Has(CodeKey(hash))
+	ok, _ := has(dbm, codes, hash)
 	return ok
 }
 
 // ReadPreimage retrieves a single preimage of the provided hash.
 func (dbm *databaseManager) ReadPreimageFromOld(hash common.Hash) []byte {
-	db := dbm.getDatabase(StateTrieDB)
-	data, _ := db.Get(preimageKey(hash))
+	data, _ := readRaw(dbm, preimages, hash)
 	return data
 }
 
@@ -1928,35 +1918,35 @@ func (dbm *databaseManager) WriteTrieNode(hash common.ExtHash, node []byte) {
 	defer dbm.lockInMigration.RUnlock()
 
 	if dbm.inMigration {
-		if err := dbm.getDatabase(StateTrieMigrationDB).Put(TrieNodeKey(hash), node); err != nil {
+		if err := write(dbAs(StateTrieDB, dbm.getDatabase(StateTrieMigrationDB)), trieNodes, hash, node); err != nil {
 			logger.Crit("Failed to store trie node", "err", err)
 		}
 	}
-	if err := dbm.getDatabase(StateTrieDB).Put(TrieNodeKey(hash), node); err != nil {
+	if err := write(dbm, trieNodes, hash, node); err != nil {
 		logger.Crit("Failed to store trie node", "err", err)
 	}
 }
 
 func (dbm *databaseManager) PutTrieNodeToBatch(batch Batch, hash common.ExtHash, node []byte) {
-	if err := batch.Put(TrieNodeKey(hash), node); err != nil {
+	if err := write(batchWriter(StateTrieDB, batch), trieNodes, hash, node); err != nil {
 		logger.Crit("Failed to store trie node", "err", err)
 	}
 }
 
 // DeleteTrieNode deletes a trie node having a specific hash. It is used only for testing.
 func (dbm *databaseManager) DeleteTrieNode(hash common.ExtHash) {
-	if err := dbm.getDatabase(StateTrieDB).Delete(TrieNodeKey(hash)); err != nil {
+	if err := del(dbm, trieNodes, hash); err != nil {
 		logger.Crit("Failed to delete trie node", "err", err)
 	}
 }
 
 // WritePreimages writes the provided set of preimages to the database. `number` is the
 // current block number, and is used for debug messages only.
-func (dbm *databaseManager) WritePreimages(number uint64, preimages map[common.Hash][]byte) {
+func (dbm *databaseManager) WritePreimages(number uint64, entries map[common.Hash][]byte) {
 	batch := dbm.NewBatch(StateTrieDB)
 	defer batch.Release()
-	for hash, preimage := range preimages {
-		if err := batch.Put(preimageKey(hash), preimage); err != nil {
+	for hash, preimage := range entries {
+		if err := write(batchWriter(StateTrieDB, batch), preimages, hash, preimage); err != nil {
 			logger.Crit("Failed to store trie preimage", "err", err)
 		}
 		if _, err := WriteBatchesOverThreshold(batch); err != nil {
@@ -1966,26 +1956,26 @@ func (dbm *databaseManager) WritePreimages(number uint64, preimages map[common.H
 	if err := batch.Write(); err != nil {
 		logger.Crit("Failed to batch write trie preimage", "err", err, "blockNumber", number)
 	}
-	preimageCounter.Inc(int64(len(preimages)))
-	preimageHitCounter.Inc(int64(len(preimages)))
+	preimageCounter.Inc(int64(len(entries)))
+	preimageHitCounter.Inc(int64(len(entries)))
 }
 
 // ReadPruningEnabled reads if the live pruning flag is stored in database.
 func (dbm *databaseManager) ReadPruningEnabled() bool {
-	ok, _ := dbm.getDatabase(MiscDB).Has(pruningEnabledKey)
+	ok, _ := has(dbm, pruningEnabled, struct{}{})
 	return ok
 }
 
 // WritePruningEnabled writes the live pruning flag to the database.
 func (dbm *databaseManager) WritePruningEnabled() {
-	if err := dbm.getDatabase(MiscDB).Put(pruningEnabledKey, []byte("42")); err != nil {
+	if err := write(dbm, pruningEnabled, struct{}{}, struct{}{}); err != nil {
 		logger.Crit("Failed to store pruning enabled flag", "err", err)
 	}
 }
 
 // DeletePruningEnabled deletes the live pruning flag. It is used only for testing.
 func (dbm *databaseManager) DeletePruningEnabled() {
-	if err := dbm.getDatabase(MiscDB).Delete(pruningEnabledKey); err != nil {
+	if err := del(dbm, pruningEnabled, struct{}{}); err != nil {
 		logger.Crit("Failed to remove pruning enabled flag", "err", err)
 	}
 }
@@ -1995,7 +1985,7 @@ func (dbm *databaseManager) WritePruningMarks(marks []PruningMark) {
 	batch := dbm.NewBatch(MiscDB)
 	defer batch.Release()
 	for _, mark := range marks {
-		if err := batch.Put(pruningMarkKey(mark), pruningMarkValue); err != nil {
+		if err := write(batchWriter(MiscDB, batch), pruningMarks, mark, struct{}{}); err != nil {
 			logger.Crit("Failed to store trie pruning mark", "err", err)
 		}
 		if _, err := WriteBatchesOverThreshold(batch); err != nil {
@@ -2032,7 +2022,7 @@ func (dbm *databaseManager) DeletePruningMarks(marks []PruningMark) {
 	batch := dbm.NewBatch(MiscDB)
 	defer batch.Release()
 	for _, mark := range marks {
-		if err := batch.Delete(pruningMarkKey(mark)); err != nil {
+		if err := del(batchWriter(MiscDB, batch), pruningMarks, mark); err != nil {
 			logger.Crit("Failed to delete trie pruning mark", "err", err)
 		}
 		if _, err := WriteBatchesOverThreshold(batch); err != nil {
@@ -2049,7 +2039,7 @@ func (dbm *databaseManager) PruneTrieNodes(marks []PruningMark) {
 	batch := dbm.NewBatch(StateTrieDB)
 	defer batch.Release()
 	for _, mark := range marks {
-		if err := batch.Delete(TrieNodeKey(mark.Hash)); err != nil {
+		if err := del(batchWriter(StateTrieDB, batch), trieNodes, mark.Hash); err != nil {
 			logger.Crit("Failed to prune trie node", "err", err)
 		}
 		if _, err := WriteBatchesOverThreshold(batch); err != nil {
@@ -2063,16 +2053,14 @@ func (dbm *databaseManager) PruneTrieNodes(marks []PruningMark) {
 
 // WriteLastPrunedBlockNumber records a block number of the most recent pruning block
 func (dbm *databaseManager) WriteLastPrunedBlockNumber(blockNumber uint64) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(lastPrunedBlockNumberKey, common.Int64ToByteLittleEndian(blockNumber)); err != nil {
+	if err := write(dbm, lastPrunedBlock, struct{}{}, common.Int64ToByteLittleEndian(blockNumber)); err != nil {
 		logger.Crit("Failed to store the last pruned block number", "err", err)
 	}
 }
 
 // ReadLastPrunedBlockNumber reads a block number of the most recent pruning block
 func (dbm *databaseManager) ReadLastPrunedBlockNumber() (uint64, error) {
-	db := dbm.getDatabase(MiscDB)
-	lastPruned, err := db.Get(lastPrunedBlockNumberKey)
+	lastPruned, err := found(read(dbm, lastPrunedBlock, struct{}{}))
 	if err != nil {
 		return 0, err
 	}
@@ -2281,16 +2269,14 @@ func (dbm *databaseManager) WriteChainConfig(hash common.Hash, cfg *params.Chain
 // ReadSnapshotJournal retrieves the serialized in-memory diff layers saved at
 // the last shutdown. The blob is expected to be max a few 10s of megabytes.
 func (dbm *databaseManager) ReadSnapshotJournal() []byte {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(snapshotJournalKey)
+	data, _ := readRaw(dbm, snapshotJournal, struct{}{})
 	return data
 }
 
 // WriteSnapshotJournal stores the serialized in-memory diff layers to save at
 // shutdown. The blob is expected to be max a few 10s of megabytes.
 func (dbm *databaseManager) WriteSnapshotJournal(journal []byte) {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Put(snapshotJournalKey, journal); err != nil {
+	if err := write(dbm, snapshotJournal, struct{}{}, journal); err != nil {
 		logger.Crit("Failed to store snapshot journal", "err", err)
 	}
 }
@@ -2298,8 +2284,7 @@ func (dbm *databaseManager) WriteSnapshotJournal(journal []byte) {
 // DeleteSnapshotJournal deletes the serialized in-memory diff layers saved at
 // the last shutdown
 func (dbm *databaseManager) DeleteSnapshotJournal() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Delete(snapshotJournalKey); err != nil {
+	if err := del(dbm, snapshotJournal, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot journal", "err", err)
 	}
 }
@@ -2307,16 +2292,14 @@ func (dbm *databaseManager) DeleteSnapshotJournal() {
 // ReadSnapshotGenerator retrieves the serialized snapshot generator saved at
 // the last shutdown.
 func (dbm *databaseManager) ReadSnapshotGenerator() []byte {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(SnapshotGeneratorKey)
+	data, _ := readRaw(dbm, snapshotGenerator, struct{}{})
 	return data
 }
 
 // WriteSnapshotGenerator stores the serialized snapshot generator to save at
 // shutdown.
 func (dbm *databaseManager) WriteSnapshotGenerator(generator []byte) {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Put(SnapshotGeneratorKey, generator); err != nil {
+	if err := write(dbm, snapshotGenerator, struct{}{}, generator); err != nil {
 		logger.Crit("Failed to store snapshot generator", "err", err)
 	}
 }
@@ -2324,31 +2307,27 @@ func (dbm *databaseManager) WriteSnapshotGenerator(generator []byte) {
 // DeleteSnapshotGenerator deletes the serialized snapshot generator saved at
 // the last shutdown
 func (dbm *databaseManager) DeleteSnapshotGenerator() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Delete(SnapshotGeneratorKey); err != nil {
+	if err := del(dbm, snapshotGenerator, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot generator", "err", err)
 	}
 }
 
 // ReadSnapshotDisabled retrieves if the snapshot maintenance is disabled.
 func (dbm *databaseManager) ReadSnapshotDisabled() bool {
-	db := dbm.getDatabase(SnapshotDB)
-	disabled, _ := db.Has(snapshotDisabledKey)
+	disabled, _ := has(dbm, snapshotDisabled, struct{}{})
 	return disabled
 }
 
 // WriteSnapshotDisabled stores the snapshot pause flag.
 func (dbm *databaseManager) WriteSnapshotDisabled() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Put(snapshotDisabledKey, []byte("42")); err != nil {
+	if err := write(dbm, snapshotDisabled, struct{}{}, struct{}{}); err != nil {
 		logger.Crit("Failed to store snapshot disabled flag", "err", err)
 	}
 }
 
 // DeleteSnapshotDisabled deletes the flag keeping the snapshot maintenance disabled.
 func (dbm *databaseManager) DeleteSnapshotDisabled() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Delete(snapshotDisabledKey); err != nil {
+	if err := del(dbm, snapshotDisabled, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot disabled flag", "err", err)
 	}
 }
@@ -2356,25 +2335,17 @@ func (dbm *databaseManager) DeleteSnapshotDisabled() {
 // ReadSnapshotRecoveryNumber retrieves the block number of the last persisted
 // snapshot layer.
 func (dbm *databaseManager) ReadSnapshotRecoveryNumber() *uint64 {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(snapshotRecoveryKey)
-	if len(data) == 0 {
+	number, ok, _ := read(dbm, snapshotRecovery, struct{}{})
+	if !ok {
 		return nil
 	}
-	if len(data) != 8 {
-		return nil
-	}
-	number := binary.BigEndian.Uint64(data)
 	return &number
 }
 
 // WriteSnapshotRecoveryNumber stores the block number of the last persisted
 // snapshot layer.
 func (dbm *databaseManager) WriteSnapshotRecoveryNumber(number uint64) {
-	db := dbm.getDatabase(SnapshotDB)
-	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], number)
-	if err := db.Put(snapshotRecoveryKey, buf[:]); err != nil {
+	if err := write(dbm, snapshotRecovery, struct{}{}, number); err != nil {
 		logger.Crit("Failed to store snapshot recovery number", "err", err)
 	}
 }
@@ -2382,23 +2353,20 @@ func (dbm *databaseManager) WriteSnapshotRecoveryNumber(number uint64) {
 // DeleteSnapshotRecoveryNumber deletes the block number of the last persisted
 // snapshot layer.
 func (dbm *databaseManager) DeleteSnapshotRecoveryNumber() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Delete(snapshotRecoveryKey); err != nil {
+	if err := del(dbm, snapshotRecovery, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot recovery number", "err", err)
 	}
 }
 
 // ReadSnapshotSyncStatus retrieves the serialized sync status saved at shutdown.
 func (dbm *databaseManager) ReadSnapshotSyncStatus() []byte {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(snapshotSyncStatusKey)
+	data, _ := readRaw(dbm, snapshotSyncStatus, struct{}{})
 	return data
 }
 
 // WriteSnapshotSyncStatus stores the serialized sync status to save at shutdown.
 func (dbm *databaseManager) WriteSnapshotSyncStatus(status []byte) {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Put(snapshotSyncStatusKey, status); err != nil {
+	if err := write(dbm, snapshotSyncStatus, struct{}{}, status); err != nil {
 		logger.Crit("Failed to store snapshot sync status", "err", err)
 	}
 }
@@ -2406,8 +2374,7 @@ func (dbm *databaseManager) WriteSnapshotSyncStatus(status []byte) {
 // DeleteSnapshotSyncStatus deletes the serialized sync status saved at the last
 // shutdown
 func (dbm *databaseManager) DeleteSnapshotSyncStatus() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Delete(snapshotSyncStatusKey); err != nil {
+	if err := del(dbm, snapshotSyncStatus, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot sync status", "err", err)
 	}
 }
@@ -2415,19 +2382,14 @@ func (dbm *databaseManager) DeleteSnapshotSyncStatus() {
 // ReadSnapshotRoot retrieves the root of the block whose state is contained in
 // the persisted snapshot.
 func (dbm *databaseManager) ReadSnapshotRoot() common.Hash {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(snapshotRootKey)
-	if len(data) != common.HashLength {
-		return common.Hash{}
-	}
-	return common.BytesToHash(data)
+	root, _, _ := read(dbm, snapshotRoot, struct{}{})
+	return root
 }
 
 // WriteSnapshotRoot stores the root of the block whose state is contained in
 // the persisted snapshot.
 func (dbm *databaseManager) WriteSnapshotRoot(root common.Hash) {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Put(snapshotRootKey, root[:]); err != nil {
+	if err := write(dbm, snapshotRoot, struct{}{}, root); err != nil {
 		logger.Crit("Failed to store snapshot root", "err", err)
 	}
 }
@@ -2437,48 +2399,41 @@ func (dbm *databaseManager) WriteSnapshotRoot(root common.Hash) {
 // be used during updates, so a crash or failure will mark the entire snapshot
 // invalid.
 func (dbm *databaseManager) DeleteSnapshotRoot() {
-	db := dbm.getDatabase(SnapshotDB)
-	if err := db.Delete(snapshotRootKey); err != nil {
+	if err := del(dbm, snapshotRoot, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot root", "err", err)
 	}
 }
 
 // ReadAccountSnapshot retrieves the snapshot entry of an account trie leaf.
 func (dbm *databaseManager) ReadAccountSnapshot(hash common.Hash) []byte {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(AccountSnapshotKey(hash))
+	data, _ := readRaw(dbm, accountSnapshots, hash)
 	return data
 }
 
 // WriteAccountSnapshot stores the snapshot entry of an account trie leaf.
 func (dbm *databaseManager) WriteAccountSnapshot(hash common.Hash, entry []byte) {
-	db := dbm.getDatabase(SnapshotDB)
-	writeAccountSnapshot(db, hash, entry)
+	writeAccountSnapshot(dbm.getDatabase(SnapshotDB), hash, entry)
 }
 
 // DeleteAccountSnapshot removes the snapshot entry of an account trie leaf.
 func (dbm *databaseManager) DeleteAccountSnapshot(hash common.Hash) {
-	db := dbm.getDatabase(SnapshotDB)
-	deleteAccountSnapshot(db, hash)
+	deleteAccountSnapshot(dbm.getDatabase(SnapshotDB), hash)
 }
 
 // ReadStorageSnapshot retrieves the snapshot entry of an storage trie leaf.
 func (dbm *databaseManager) ReadStorageSnapshot(accountHash, storageHash common.Hash) []byte {
-	db := dbm.getDatabase(SnapshotDB)
-	data, _ := db.Get(StorageSnapshotKey(accountHash, storageHash))
+	data, _ := readRaw(dbm, storageSnapshots, [2]common.Hash{accountHash, storageHash})
 	return data
 }
 
 // WriteStorageSnapshot stores the snapshot entry of an storage trie leaf.
 func (dbm *databaseManager) WriteStorageSnapshot(accountHash, storageHash common.Hash, entry []byte) {
-	db := dbm.getDatabase(SnapshotDB)
-	writeStorageSnapshot(db, accountHash, storageHash, entry)
+	writeStorageSnapshot(dbm.getDatabase(SnapshotDB), accountHash, storageHash, entry)
 }
 
 // DeleteStorageSnapshot removes the snapshot entry of an storage trie leaf.
 func (dbm *databaseManager) DeleteStorageSnapshot(accountHash, storageHash common.Hash) {
-	db := dbm.getDatabase(SnapshotDB)
-	deleteStorageSnapshot(db, accountHash, storageHash)
+	deleteStorageSnapshot(dbm.getDatabase(SnapshotDB), accountHash, storageHash)
 }
 
 func (dbm *databaseManager) NewSnapshotDBIterator(prefix []byte, start []byte) Iterator {
@@ -2856,87 +2811,85 @@ func (batch *snapshotDBBatch) DeleteSnapshotRecoveryNumber() {
 }
 
 func writeSnapshotRoot(db KeyValueWriter, root common.Hash) {
-	if err := db.Put(snapshotRootKey, root[:]); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), snapshotRoot, struct{}{}, root); err != nil {
 		logger.Crit("Failed to store snapshot root", "err", err)
 	}
 }
 
 func deleteSnapshotRoot(db KeyValueWriter) {
-	if err := db.Delete(snapshotRootKey); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), snapshotRoot, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot root", "err", err)
 	}
 }
 
 func writeAccountSnapshot(db KeyValueWriter, hash common.Hash, entry []byte) {
-	if err := db.Put(AccountSnapshotKey(hash), entry); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), accountSnapshots, hash, entry); err != nil {
 		logger.Crit("Failed to store account snapshot", "err", err)
 	}
 }
 
 func deleteAccountSnapshot(db KeyValueWriter, hash common.Hash) {
-	if err := db.Delete(AccountSnapshotKey(hash)); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), accountSnapshots, hash); err != nil {
 		logger.Crit("Failed to delete account snapshot", "err", err)
 	}
 }
 
 func writeStorageSnapshot(db KeyValueWriter, accountHash, storageHash common.Hash, entry []byte) {
-	if err := db.Put(StorageSnapshotKey(accountHash, storageHash), entry); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), storageSnapshots, [2]common.Hash{accountHash, storageHash}, entry); err != nil {
 		logger.Crit("Failed to store storage snapshot", "err", err)
 	}
 }
 
 func deleteStorageSnapshot(db KeyValueWriter, accountHash, storageHash common.Hash) {
-	if err := db.Delete(StorageSnapshotKey(accountHash, storageHash)); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), storageSnapshots, [2]common.Hash{accountHash, storageHash}); err != nil {
 		logger.Crit("Failed to delete storage snapshot", "err", err)
 	}
 }
 
 func writeSnapshotJournal(db KeyValueWriter, journal []byte) {
-	if err := db.Put(snapshotJournalKey, journal); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), snapshotJournal, struct{}{}, journal); err != nil {
 		logger.Crit("Failed to store snapshot journal", "err", err)
 	}
 }
 
 func deleteSnapshotJournal(db KeyValueWriter) {
-	if err := db.Delete(snapshotJournalKey); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), snapshotJournal, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot journal", "err", err)
 	}
 }
 
 func writeSnapshotGenerator(db KeyValueWriter, generator []byte) {
-	if err := db.Put(SnapshotGeneratorKey, generator); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), snapshotGenerator, struct{}{}, generator); err != nil {
 		logger.Crit("Failed to store snapshot generator", "err", err)
 	}
 }
 
 func deleteSnapshotGenerator(db KeyValueWriter) {
-	if err := db.Delete(SnapshotGeneratorKey); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), snapshotGenerator, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot generator", "err", err)
 	}
 }
 
 func writeSnapshotDisabled(db KeyValueWriter) {
-	if err := db.Put(snapshotDisabledKey, []byte("42")); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), snapshotDisabled, struct{}{}, struct{}{}); err != nil {
 		logger.Crit("Failed to store snapshot disabled flag", "err", err)
 	}
 }
 
 func deleteSnapshotDisabled(db KeyValueWriter) {
-	if err := db.Delete(snapshotDisabledKey); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), snapshotDisabled, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot disabled flag", "err", err)
 	}
 }
 
 func writeSnapshotRecoveryNumber(db KeyValueWriter, number uint64) {
-	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], number)
-	if err := db.Put(snapshotRecoveryKey, buf[:]); err != nil {
+	if err := write(batchWriter(SnapshotDB, db), snapshotRecovery, struct{}{}, number); err != nil {
 		logger.Crit("Failed to store snapshot recovery number", "err", err)
 	}
 }
 
 func deleteSnapshotRecoveryNumber(db KeyValueWriter) {
-	if err := db.Delete(snapshotRecoveryKey); err != nil {
+	if err := del(batchWriter(SnapshotDB, db), snapshotRecovery, struct{}{}); err != nil {
 		logger.Crit("Failed to remove snapshot recovery number", "err", err)
 	}
 }

@@ -361,6 +361,64 @@ var (
 	}
 )
 
+// State: trie nodes, contract code, preimages, the snapshot and pruning marks.
+var (
+	trieNodes = table[common.ExtHash, []byte]{
+		name: "trie node", db: StateTrieDB, key: TrieNodeKey, codec: bytesCodec,
+	}
+	codes = table[common.Hash, []byte]{
+		name: "contract code", db: StateTrieDB, key: CodeKey, codec: bytesCodec,
+	}
+	legacyCodes = table[common.Hash, []byte]{
+		name: "contract code (legacy key)", db: StateTrieDB,
+		key:   func(h common.Hash) []byte { return h.Bytes() },
+		codec: bytesCodec,
+	}
+	preimages = table[common.Hash, []byte]{
+		name: "preimage", db: StateTrieDB, key: preimageKey, codec: bytesCodec,
+	}
+	accountSnapshots = table[common.Hash, []byte]{
+		name: "account snapshot", db: SnapshotDB, key: AccountSnapshotKey, codec: bytesCodec,
+	}
+	storageSnapshots = table[[2]common.Hash, []byte]{
+		name: "storage snapshot", db: SnapshotDB,
+		key:   func(k [2]common.Hash) []byte { return StorageSnapshotKey(k[0], k[1]) },
+		codec: bytesCodec,
+	}
+	snapshotRoot = table[struct{}, common.Hash]{
+		name: "snapshot root", db: SnapshotDB, key: fixedKey(snapshotRootKey), codec: exactHashCodec,
+	}
+	snapshotJournal = table[struct{}, []byte]{
+		name: "snapshot journal", db: SnapshotDB, key: fixedKey(snapshotJournalKey), codec: bytesCodec,
+	}
+	snapshotGenerator = table[struct{}, []byte]{
+		name: "snapshot generator", db: SnapshotDB, key: fixedKey(SnapshotGeneratorKey), codec: bytesCodec,
+	}
+	snapshotDisabled = table[struct{}, struct{}]{
+		name: "snapshot disabled", db: SnapshotDB, key: fixedKey(snapshotDisabledKey), codec: flagCodec([]byte("42")),
+	}
+	snapshotRecovery = table[struct{}, uint64]{
+		name: "snapshot recovery", db: SnapshotDB, key: fixedKey(snapshotRecoveryKey), codec: uint64BECodec,
+	}
+	snapshotSyncStatus = table[struct{}, []byte]{
+		name: "snapshot sync status", db: SnapshotDB, key: fixedKey(snapshotSyncStatusKey), codec: bytesCodec,
+	}
+	pruningEnabled = table[struct{}, struct{}]{
+		name: "live pruning", db: MiscDB, key: fixedKey(pruningEnabledKey), codec: flagCodec([]byte("42")),
+	}
+	pruningMarks = table[PruningMark, struct{}]{
+		name: "pruning mark", db: MiscDB, key: pruningMarkKey, codec: flagCodec(pruningMarkValue),
+	}
+	// lastPrunedBlock holds the number in little endian.
+	lastPrunedBlock = table[struct{}, []byte]{
+		name: "last pruned block", db: MiscDB, key: fixedKey(lastPrunedBlockNumberKey), codec: bytesCodec,
+	}
+	// The snapshot generation writes merkle proof nodes under their hashes.
+	merkleProofNodes = table[[]byte, []byte]{
+		name: "merkle proof node", db: MiscDB, key: func(k []byte) []byte { return k }, codec: bytesCodec,
+	}
+)
+
 // Index: block hash to number, tx lookup entries, sender tx hashes and bloom bits.
 var (
 	headerNumbers = table[common.Hash, uint64]{
