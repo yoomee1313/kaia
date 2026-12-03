@@ -27,8 +27,10 @@ import (
 	"encoding/binary"
 	"math/big"
 
+	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
+	"github.com/kaiachain/kaia/params"
 	"github.com/rcrowley/go-metrics"
 )
 
@@ -326,6 +328,39 @@ func fixedKey(key []byte) func(struct{}) []byte {
 	return func(struct{}) []byte { return key }
 }
 
+// numHash is the key of the data of one block.
+type numHash struct {
+	number uint64
+	hash   common.Hash
+}
+
+// Chain: headers, canonical hashes, bodies, receipts and total blockscores.
+var (
+	headers = table[numHash, *types.Header]{
+		name: "header", db: headerDB,
+		key:   func(k numHash) []byte { return headerKey(k.number, k.hash) },
+		codec: rlpPtrCodec[types.Header](),
+	}
+	canonicalHashes = table[uint64, common.Hash]{
+		name: "canonical hash", db: headerDB, key: headerHashKey, codec: hashCodec,
+	}
+	bodies = table[numHash, *types.Body]{
+		name: "body", db: BodyDB,
+		key:   func(k numHash) []byte { return blockBodyKey(k.number, k.hash) },
+		codec: rlpPtrCodec[types.Body](),
+	}
+	receipts = table[numHash, types.Receipts]{
+		name: "receipts", db: ReceiptsDB,
+		key:   func(k numHash) []byte { return blockReceiptsKey(k.number, k.hash) },
+		codec: receiptsCodec,
+	}
+	totalBlockScores = table[numHash, *big.Int]{
+		name: "total blockscore", db: MiscDB,
+		key:   func(k numHash) []byte { return headerTDKey(k.number, k.hash) },
+		codec: rlpPtrCodec[big.Int](),
+	}
+)
+
 // Index: block hash to number, tx lookup entries, sender tx hashes and bloom bits.
 var (
 	headerNumbers = table[common.Hash, uint64]{
@@ -346,5 +381,87 @@ var (
 	}
 	sectionHeads = table[[]byte, common.Hash]{
 		name: "bloom section head", db: MiscDB, key: sectionHeadKey, codec: hashCodec,
+	}
+)
+
+// Metadata: head markers, progress of background work, the chain config, the
+// database version and directories, legacy governance data and the service
+// chain data.
+var (
+	headHeaderHash = table[struct{}, common.Hash]{
+		name: "head header", db: headerDB, key: fixedKey(headHeaderKey), codec: hashCodec,
+	}
+	headBlockHash = table[struct{}, common.Hash]{
+		name: "head block", db: headerDB, key: fixedKey(headBlockKey), codec: hashCodec,
+	}
+	headBlockBackupHash = table[struct{}, common.Hash]{
+		name: "head block backup", db: headerDB, key: fixedKey(headBlockBackupKey), codec: hashCodec,
+	}
+	headFastBlockHash = table[struct{}, common.Hash]{
+		name: "head fast block", db: headerDB, key: fixedKey(headFastBlockKey), codec: hashCodec,
+	}
+	headFastBlockBackupHash = table[struct{}, common.Hash]{
+		name: "head fast block backup", db: headerDB, key: fixedKey(headFastBlockBackupKey), codec: hashCodec,
+	}
+	fastTrieProgress = table[struct{}, uint64]{
+		name: "fast sync trie progress", db: MiscDB, key: fixedKey(fastTrieProgressKey), codec: bigUint64Codec,
+	}
+	databaseVersion = table[struct{}, uint64]{
+		name: "database version", db: MiscDB, key: fixedKey(databaseVerisionKey), codec: rlpCodec[uint64](),
+	}
+	databaseDirs = table[DBEntryType, string]{
+		name: "database directory", db: MiscDB,
+		key:   func(e DBEntryType) []byte { return databaseDirKey(uint64(e)) },
+		codec: stringCodec,
+	}
+	migrationStatus = table[struct{}, uint64]{
+		name: "state trie migration", db: MiscDB, key: fixedKey(migrationStatusKey), codec: uint64BECodec,
+	}
+	migrationOldDBPath = table[struct{}, string]{
+		name: "old state trie path", db: MiscDB, key: fixedKey(migrationOldDBPathKey), codec: stringCodec,
+	}
+	chainConfigs = table[common.Hash, *params.ChainConfig]{
+		name: "chain config", db: MiscDB, key: configKey, codec: jsonCodec[params.ChainConfig](),
+	}
+	badBlocks = table[struct{}, []byte]{
+		name: "bad blocks", db: MiscDB, key: fixedKey(badBlockKey), codec: bytesCodec,
+	}
+	chainDataFetcherCheckpoint = table[struct{}, []byte]{
+		name: "chaindatafetcher checkpoint", db: MiscDB, key: fixedKey(chaindatafetcherCheckpointKey), codec: bytesCodec,
+	}
+	istanbulSnapshots = table[common.Hash, []byte]{
+		name: "istanbul snapshot (legacy)", db: MiscDB, key: snapshotKey, codec: bytesCodec,
+	}
+	governances = table[uint64, []byte]{
+		name: "governance (legacy)", db: MiscDB,
+		key:   func(n uint64) []byte { return makeKey(governancePrefix, n) },
+		codec: bytesCodec,
+	}
+	governanceIdxHistory = table[struct{}, []byte]{
+		name: "governance index (legacy)", db: MiscDB, key: fixedKey(governanceHistoryKey), codec: bytesCodec,
+	}
+	governanceState = table[struct{}, []byte]{
+		name: "governance state (legacy)", db: MiscDB, key: fixedKey(governanceStateKey), codec: bytesCodec,
+	}
+	childChainTxHashes = table[common.Hash, common.Hash]{
+		name: "anchoring tx", db: bridgeServiceDB, key: childChainTxHashKey, codec: hashCodec,
+	}
+	lastIndexedBlock = table[struct{}, uint64]{
+		name: "last indexed block", db: bridgeServiceDB, key: fixedKey(lastIndexedBlockKey), codec: uint64BECodec,
+	}
+	anchoredBlock = table[struct{}, uint64]{
+		name: "last anchored block", db: bridgeServiceDB, key: fixedKey(lastServiceChainTxReceiptKey), codec: uint64BECodec,
+	}
+	receiptsFromParentChain = table[common.Hash, *types.Receipt]{
+		name: "receipt from parent chain", db: bridgeServiceDB, key: receiptFromParentChainKey, codec: receiptCodec,
+	}
+	handleTxHashes = table[common.Hash, common.Hash]{
+		name: "handle value transfer tx", db: bridgeServiceDB, key: valueTransferTxHashKey, codec: hashCodec,
+	}
+	parentOperatorFeePayer = table[struct{}, common.Address]{
+		name: "parent operator fee payer", db: bridgeServiceDB, key: fixedKey(parentOperatorFeePayerPrefix), codec: addressCodec,
+	}
+	childOperatorFeePayer = table[struct{}, common.Address]{
+		name: "child operator fee payer", db: bridgeServiceDB, key: fixedKey(childOperatorFeePayerPrefix), codec: addressCodec,
 	}
 )

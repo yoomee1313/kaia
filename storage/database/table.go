@@ -19,9 +19,12 @@ package database
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 
+	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/rlp"
 )
@@ -90,6 +93,17 @@ func write[K, V any](w tableWriter, t table[K, V], k K, v V) error {
 // del removes the value of table t under k.
 func del[K, V any](w tableWriter, t table[K, V], k K) error {
 	return w.tableDelete(t.db, t.key(k))
+}
+
+// readRaw returns the stored bytes of table t under k without decoding them,
+// with the error of a database Get.
+func readRaw[K, V any](r tableReader, t table[K, V], k K) ([]byte, error) {
+	return r.tableGet(t.db, t.key(k))
+}
+
+// writeRaw stores bytes already encoded in the format of table t under k.
+func writeRaw[K, V any](w tableWriter, t table[K, V], k K, raw []byte) error {
+	return w.tablePut(t.db, t.key(k), raw)
 }
 
 // found turns a read result into the result of a database Get: the not-found
@@ -161,6 +175,51 @@ var (
 		encode: func(h common.Hash) ([]byte, error) { return h.Bytes(), nil },
 		decode: func(b []byte) (common.Hash, error) { return common.BytesToHash(b), nil },
 	}
+	addressCodec = codec[common.Address]{
+		encode: func(a common.Address) ([]byte, error) { return a.Bytes(), nil },
+		decode: func(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil },
+	}
+	stringCodec = codec[string]{
+		encode: func(s string) ([]byte, error) { return []byte(s), nil },
+		decode: func(b []byte) (string, error) { return string(b), nil },
+	}
+	// bigUint64Codec stores a uint64 as big.Int bytes, without leading zeros.
+	bigUint64Codec = codec[uint64]{
+		encode: func(n uint64) ([]byte, error) { return new(big.Int).SetUint64(n).Bytes(), nil },
+		decode: func(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil },
+	}
+	receiptCodec = codec[*types.Receipt]{
+		encode: func(r *types.Receipt) ([]byte, error) { return rlp.EncodeToBytes((*types.ReceiptForStorage)(r)) },
+		decode: func(b []byte) (*types.Receipt, error) {
+			r := new(types.ReceiptForStorage)
+			if err := rlp.Decode(bytes.NewReader(b), r); err != nil {
+				return nil, err
+			}
+			return (*types.Receipt)(r), nil
+		},
+	}
+	// receiptsCodec stores the receipts of a block as the RLP list of their
+	// storage form.
+	receiptsCodec = codec[types.Receipts]{
+		encode: func(receipts types.Receipts) ([]byte, error) {
+			stored := make([]*types.ReceiptForStorage, len(receipts))
+			for i, r := range receipts {
+				stored[i] = (*types.ReceiptForStorage)(r)
+			}
+			return rlp.EncodeToBytes(stored)
+		},
+		decode: func(b []byte) (types.Receipts, error) {
+			var stored []*types.ReceiptForStorage
+			if err := rlp.DecodeBytes(b, &stored); err != nil {
+				return nil, err
+			}
+			receipts := make(types.Receipts, len(stored))
+			for i, r := range stored {
+				receipts[i] = (*types.Receipt)(r)
+			}
+			return receipts, nil
+		},
+	}
 	uint64BECodec = codec[uint64]{
 		encode: func(n uint64) ([]byte, error) { return common.Int64ToByteBigEndian(n), nil },
 		decode: func(b []byte) (uint64, error) {
@@ -171,6 +230,32 @@ var (
 		},
 	}
 )
+
+// rlpCodec stores a V as its RLP encoding.
+func rlpCodec[V any]() codec[V] {
+	return codec[V]{
+		encode: func(v V) ([]byte, error) { return rlp.EncodeToBytes(v) },
+		decode: func(b []byte) (V, error) {
+			var v V
+			err := rlp.DecodeBytes(b, &v)
+			return v, err
+		},
+	}
+}
+
+// jsonCodec stores a *V as its JSON encoding.
+func jsonCodec[V any]() codec[*V] {
+	return codec[*V]{
+		encode: func(v *V) ([]byte, error) { return json.Marshal(v) },
+		decode: func(b []byte) (*V, error) {
+			v := new(V)
+			if err := json.Unmarshal(b, v); err != nil {
+				return nil, err
+			}
+			return v, nil
+		},
+	}
+}
 
 // rlpPtrCodec stores a *V as its RLP encoding.
 func rlpPtrCodec[V any]() codec[*V] {
