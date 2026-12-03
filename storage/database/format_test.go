@@ -99,12 +99,13 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 		ext   = formatExt
 		tx    = formatSignedTx(t)
 		block = types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(n)}).WithBody(types.Transactions{tx})
+		d     = dbm.(*databaseManager)
 		rs    = types.Receipts{{Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), GasUsed: 21000, Logs: []*types.Log{}}}
 	)
 	// Chain
 	dbm.WriteHeader(block.Header())
 	dbm.WriteCanonicalHash(block.Hash(), n)
-	dbm.WriteBody(block.Hash(), n, block.Body())
+	d.writeBody(block.Hash(), n, block.Body())
 	dbm.WriteReceipts(block.Hash(), n, rs)
 	dbm.WriteTd(block.Hash(), n, big.NewInt(77))
 	// State
@@ -116,7 +117,7 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	dbm.WriteStorageSnapshot(h1, h2, []byte{0x02})
 	dbm.WriteSnapshotRoot(h2)
 	dbm.WriteSnapshotJournal([]byte("journal"))
-	dbm.WriteSnapshotGenerator([]byte("generator"))
+	require.NoError(t, write(d, snapshotGenerator, struct{}{}, []byte("generator")))
 	dbm.WriteSnapshotDisabled()
 	dbm.WriteSnapshotRecoveryNumber(n)
 	dbm.WriteSnapshotSyncStatus([]byte("status"))
@@ -129,7 +130,7 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	batch := dbm.NewSenderTxHashToTxHashBatch()
 	dbm.PutSenderTxHashToTxHashToBatch(batch, h1, h2)
 	require.NoError(t, batch.Write())
-	dbm.WriteBloomBits(BloomBitsKey(3, 5, h1), []byte{0x01, 0x02})
+	require.NoError(t, write(d, bloomBits, BloomBitsKey(3, 5, h1), []byte{0x01, 0x02}))
 	dbm.WriteValidSections([]byte{0x00, 0x05})
 	dbm.WriteSectionHead([]byte{0x00, 0x05}, h2)
 	// Metadata
@@ -145,9 +146,10 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	dbm.WriteChainConfig(h1, params.TestChainConfig)
 	dbm.WriteBadBlock(block)
 	dbm.WriteChainDataFetcherCheckpoint(n)
-	dbm.WriteIstanbulSnapshot(h1, []byte(`{"number":1}`))
-	require.NoError(t, dbm.WriteGovernance(map[string]interface{}{"governance.unitprice": 25}, n))
-	dbm.WriteGovernanceState([]byte("state"))
+	require.NoError(t, write(d, istanbulSnapshots, h1, []byte(`{"number":1}`)))
+	require.NoError(t, write(d, governances, n, []byte(`{"governance.unitprice":25}`)))
+	require.NoError(t, write(d, governanceIdxHistory, struct{}{}, []byte(fmt.Sprintf("[%d]", n))))
+	require.NoError(t, write(d, governanceState, struct{}{}, []byte("state")))
 	dbm.WriteChildChainTxHash(h1, h2)
 	dbm.WriteLastIndexedBlockNumber(n)
 	dbm.WriteAnchoredBlockNumber(n)

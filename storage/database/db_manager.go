@@ -46,8 +46,6 @@ import (
 var (
 	logger = log.NewModuleLogger(log.StorageDatabase)
 
-	errGovIdxAlreadyExist = errors.New("a governance idx of the more recent or the same block exist")
-
 	HeadBlockQ backupHashQueue
 	FastBlockQ backupHashQueue
 )
@@ -78,7 +76,6 @@ type DBManager interface {
 	GetBodyDB() Database
 	GetReceiptsDB() Database
 	GetStateTrieDB() Database
-	GetStateTrieMigrationDB() Database
 	GetTxLookupEntryDB() Database
 	GetSnapshotDB() Database
 	GetDomainsManager() *kaiatrie.DomainsManager
@@ -104,19 +101,12 @@ type DBManager interface {
 
 	HasHeader(hash common.Hash, number uint64) bool
 	ReadHeader(hash common.Hash, number uint64) *types.Header
-	ReadHeaderRLP(hash common.Hash, number uint64) rlp.RawValue
 	WriteHeader(header *types.Header)
 	DeleteHeader(hash common.Hash, number uint64)
 	ReadHeaderNumber(hash common.Hash) *uint64
 
-	HasBody(hash common.Hash, number uint64) bool
-	ReadBody(hash common.Hash, number uint64) *types.Body
-	ReadBodyInCache(hash common.Hash) *types.Body
-	ReadBodyRLP(hash common.Hash, number uint64) rlp.RawValue
 	ReadBodyRLPByHash(hash common.Hash) rlp.RawValue
-	WriteBody(hash common.Hash, number uint64, body *types.Body)
 	PutBodyToBatch(batch Batch, hash common.Hash, number uint64, body *types.Body)
-	WriteBodyRLP(hash common.Hash, number uint64, rlp rlp.RawValue)
 	DeleteBody(hash common.Hash, number uint64)
 
 	ReadTd(hash common.Hash, number uint64) *big.Int
@@ -135,17 +125,13 @@ type DBManager interface {
 	ReadBlockByNumber(number uint64) *types.Block
 	HasBlock(hash common.Hash, number uint64) bool
 	WriteBlock(block *types.Block)
-	DeleteBlock(hash common.Hash, number uint64)
 
 	ReadBadBlock(hash common.Hash) *types.Block
 	WriteBadBlock(block *types.Block)
 	ReadAllBadBlocks() ([]*types.Block, error)
-	DeleteBadBlocks()
 
 	FindCommonAncestor(a, b *types.Header) *types.Header
 
-	ReadIstanbulSnapshot(hash common.Hash) ([]byte, error)
-	WriteIstanbulSnapshot(hash common.Hash, blob []byte)
 	DeleteIstanbulSnapshot(hash common.Hash)
 
 	WriteMerkleProof(key, value []byte)
@@ -156,7 +142,6 @@ type DBManager interface {
 	WriteCode(hash common.Hash, code []byte)
 	PutCodeToBatch(batch Batch, hash common.Hash, code []byte)
 	DeleteCode(hash common.Hash)
-	HasCode(hash common.Hash) bool
 
 	// State Trie Database related operations
 	ReadTrieNode(hash common.ExtHash) ([]byte, error)
@@ -164,17 +149,8 @@ type DBManager interface {
 	HasCodeWithPrefix(hash common.Hash) bool
 	ReadPreimage(hash common.Hash) []byte
 
-	// Read StateTrie from new DB
-	ReadTrieNodeFromNew(hash common.ExtHash) ([]byte, error)
-	HasTrieNodeFromNew(hash common.ExtHash) (bool, error)
-	HasCodeWithPrefixFromNew(hash common.Hash) bool
-	ReadPreimageFromNew(hash common.Hash) []byte
-
 	// Read StateTrie from old DB
 	ReadTrieNodeFromOld(hash common.ExtHash) ([]byte, error)
-	HasTrieNodeFromOld(hash common.ExtHash) (bool, error)
-	HasCodeWithPrefixFromOld(hash common.Hash) bool
-	ReadPreimageFromOld(hash common.Hash) []byte
 
 	// Write StateTrie
 	WriteTrieNode(hash common.ExtHash, node []byte)
@@ -185,7 +161,6 @@ type DBManager interface {
 	// Trie pruning
 	ReadPruningEnabled() bool
 	WritePruningEnabled()
-	DeletePruningEnabled()
 
 	WritePruningMarks(marks []PruningMark)
 	ReadPruningMarks(startNumber, endNumber uint64) []PruningMark
@@ -195,7 +170,6 @@ type DBManager interface {
 	ReadLastPrunedBlockNumber() (uint64, error)
 
 	// from accessors_indexes.go
-	ReadTxLookupEntry(hash common.Hash) (common.Hash, uint64, uint64)
 	WriteTxLookupEntries(block *types.Block)
 	WriteAndCacheTxLookupEntries(block *types.Block) error
 	PutTxLookupEntriesToBatch(batch Batch, block *types.Block)
@@ -208,7 +182,6 @@ type DBManager interface {
 	ReadTxHashFromSenderTxHash(senderTxHash common.Hash) common.Hash
 
 	ReadBloomBits(bloomBitsKey []byte) ([]byte, error)
-	WriteBloomBits(bloomBitsKey []byte, bits []byte)
 
 	ReadValidSections() ([]byte, error)
 	WriteValidSections(encodedSections []byte)
@@ -230,7 +203,6 @@ type DBManager interface {
 	DeleteSnapshotJournal()
 
 	ReadSnapshotGenerator() []byte
-	WriteSnapshotGenerator(generator []byte)
 	DeleteSnapshotGenerator()
 
 	ReadSnapshotDisabled() bool
@@ -243,7 +215,6 @@ type DBManager interface {
 
 	ReadSnapshotSyncStatus() []byte
 	WriteSnapshotSyncStatus(status []byte)
-	DeleteSnapshotSyncStatus()
 
 	ReadSnapshotRoot() common.Hash
 	WriteSnapshotRoot(root common.Hash)
@@ -291,13 +262,6 @@ type DBManager interface {
 	ReadTxReceiptInCache(txHash common.Hash) *types.Receipt
 
 	// Governance related functions
-	WriteGovernance(data map[string]interface{}, num uint64) error
-	WriteGovernanceIdx(num uint64) error
-	ReadGovernance(num uint64) (map[string]interface{}, error)
-	ReadRecentGovernanceIdx(count int) ([]uint64, error)
-	ReadGovernanceAtNumber(num uint64, epoch uint64) (uint64, map[string]interface{}, error)
-	WriteGovernanceState(b []byte)
-	ReadGovernanceState() ([]byte, error)
 	DeleteGovernance(num uint64)
 	// TODO-Kaia implement governance DB deletion methods.
 
@@ -669,7 +633,7 @@ func (dbm *databaseManager) NewBatch(dbEntryType DBEntryType) Batch {
 			return NewStateTrieDBBatch([]Batch{oldDBBatch, newDBBatch})
 		}
 	} else if dbEntryType == StateTrieMigrationDB {
-		return dbm.GetStateTrieMigrationDB().NewBatch()
+		return dbm.getStateTrieMigrationDB().NewBatch()
 	}
 	return dbm.getDatabase(dbEntryType).NewBatch()
 }
@@ -936,7 +900,7 @@ func (dbm *databaseManager) GetStateTrieDB() Database {
 	return dbm.dbs[StateTrieDB]
 }
 
-func (dbm *databaseManager) GetStateTrieMigrationDB() Database {
+func (dbm *databaseManager) getStateTrieMigrationDB() Database {
 	return dbm.dbs[StateTrieMigrationDB]
 }
 
@@ -1192,7 +1156,7 @@ func (dbm *databaseManager) ReadHeader(hash common.Hash, number uint64) *types.H
 		return cachedHeader
 	}
 
-	data := dbm.ReadHeaderRLP(hash, number)
+	data := dbm.readHeaderRLP(hash, number)
 	if len(data) == 0 {
 		return nil
 	}
@@ -1207,8 +1171,8 @@ func (dbm *databaseManager) ReadHeader(hash common.Hash, number uint64) *types.H
 	return header
 }
 
-// ReadHeaderRLP retrieves a block header in its raw RLP database encoding.
-func (dbm *databaseManager) ReadHeaderRLP(hash common.Hash, number uint64) rlp.RawValue {
+// readHeaderRLP retrieves a block header in its raw RLP database encoding.
+func (dbm *databaseManager) readHeaderRLP(hash common.Hash, number uint64) rlp.RawValue {
 	data, _ := readRaw(dbm, headers, numHash{number, hash})
 	return data
 }
@@ -1266,21 +1230,21 @@ func (dbm *databaseManager) ReadHeaderNumber(hash common.Hash) *uint64 {
 }
 
 // (Block)Body operations.
-// HasBody verifies the existence of a block body corresponding to the hash.
-func (dbm *databaseManager) HasBody(hash common.Hash, number uint64) bool {
+// hasBody verifies the existence of a block body corresponding to the hash.
+func (dbm *databaseManager) hasBody(hash common.Hash, number uint64) bool {
 	if ok, err := has(dbm, bodies, numHash{number, hash}); !ok || err != nil {
 		return false
 	}
 	return true
 }
 
-// ReadBody retrieves the block body corresponding to the hash.
-func (dbm *databaseManager) ReadBody(hash common.Hash, number uint64) *types.Body {
+// readBody retrieves the block body corresponding to the hash.
+func (dbm *databaseManager) readBody(hash common.Hash, number uint64) *types.Body {
 	if cachedBody := dbm.cm.readBodyCache(hash); cachedBody != nil {
 		return cachedBody
 	}
 
-	data := dbm.ReadBodyRLP(hash, number)
+	data := dbm.readBodyRLP(hash, number)
 	if len(data) == 0 {
 		return nil
 	}
@@ -1295,21 +1259,21 @@ func (dbm *databaseManager) ReadBody(hash common.Hash, number uint64) *types.Bod
 	return body
 }
 
-// ReadBodyInCache retrieves the block body in bodyCache.
+// readBodyInCache retrieves the block body in bodyCache.
 // It only searches cache.
-func (dbm *databaseManager) ReadBodyInCache(hash common.Hash) *types.Body {
+func (dbm *databaseManager) readBodyInCache(hash common.Hash) *types.Body {
 	return dbm.cm.readBodyCache(hash)
 }
 
-// ReadBodyRLP retrieves the block body (transactions) in RLP encoding.
-func (dbm *databaseManager) ReadBodyRLP(hash common.Hash, number uint64) rlp.RawValue {
+// readBodyRLP retrieves the block body (transactions) in RLP encoding.
+func (dbm *databaseManager) readBodyRLP(hash common.Hash, number uint64) rlp.RawValue {
 	// Short circuit if the rlp encoded body's already in the cache, retrieve otherwise
 	if cachedBodyRLP := dbm.readBodyRLPInCache(hash); cachedBodyRLP != nil {
 		return cachedBodyRLP
 	}
 
 	// find cached body and encode it to return
-	if cachedBody := dbm.ReadBodyInCache(hash); cachedBody != nil {
+	if cachedBody := dbm.readBodyInCache(hash); cachedBody != nil {
 		if bodyRLP, err := rlp.EncodeToBytes(cachedBody); err != nil {
 			dbm.cm.writeBodyRLPCache(hash, bodyRLP)
 			return bodyRLP
@@ -1332,7 +1296,7 @@ func (dbm *databaseManager) ReadBodyRLPByHash(hash common.Hash) rlp.RawValue {
 	}
 
 	// find cached body and encode it to return
-	if cachedBody := dbm.ReadBodyInCache(hash); cachedBody != nil {
+	if cachedBody := dbm.readBodyInCache(hash); cachedBody != nil {
 		if bodyRLP, err := rlp.EncodeToBytes(cachedBody); err != nil {
 			dbm.cm.writeBodyRLPCache(hash, bodyRLP)
 			return bodyRLP
@@ -1358,13 +1322,13 @@ func (dbm *databaseManager) readBodyRLPInCache(hash common.Hash) rlp.RawValue {
 	return dbm.cm.readBodyRLPCache(hash)
 }
 
-// WriteBody storea a block body into the database.
-func (dbm *databaseManager) WriteBody(hash common.Hash, number uint64, body *types.Body) {
+// writeBody storea a block body into the database.
+func (dbm *databaseManager) writeBody(hash common.Hash, number uint64, body *types.Body) {
 	data, err := rlp.EncodeToBytes(body)
 	if err != nil {
 		logger.Crit("Failed to RLP encode body", "err", err)
 	}
-	dbm.WriteBodyRLP(hash, number, data)
+	dbm.writeBodyRLP(hash, number, data)
 }
 
 func (dbm *databaseManager) PutBodyToBatch(batch Batch, hash common.Hash, number uint64, body *types.Body) {
@@ -1373,8 +1337,8 @@ func (dbm *databaseManager) PutBodyToBatch(batch Batch, hash common.Hash, number
 	}
 }
 
-// WriteBodyRLP stores an RLP encoded block body into the database.
-func (dbm *databaseManager) WriteBodyRLP(hash common.Hash, number uint64, rlp rlp.RawValue) {
+// writeBodyRLP stores an RLP encoded block body into the database.
+func (dbm *databaseManager) writeBodyRLP(hash common.Hash, number uint64, rlp rlp.RawValue) {
 	dbm.cm.writeBodyRLPCache(hash, rlp)
 
 	if err := writeRaw(dbm, bodies, numHash{number, hash}, rlp); err != nil {
@@ -1433,7 +1397,7 @@ func (dbm *databaseManager) DeleteTd(hash common.Hash, number uint64) {
 // Receipts operations.
 // ReadReceipt retrieves a receipt, blockHash, blockNumber and receiptIndex found by the given txHash.
 func (dbm *databaseManager) ReadReceipt(txHash common.Hash) (*types.Receipt, common.Hash, uint64, uint64) {
-	blockHash, blockNumber, receiptIndex := dbm.ReadTxLookupEntry(txHash)
+	blockHash, blockNumber, receiptIndex := dbm.readTxLookupEntry(txHash)
 	if blockHash == (common.Hash{}) {
 		return nil, common.Hash{}, 0, 0
 	}
@@ -1529,7 +1493,7 @@ func (dbm *databaseManager) ReadBlock(hash common.Hash, number uint64) *types.Bl
 		return nil
 	}
 
-	body := dbm.ReadBody(hash, number)
+	body := dbm.readBody(hash, number)
 	if body == nil {
 		return nil
 	}
@@ -1556,7 +1520,7 @@ func (dbm *databaseManager) ReadBlockByHash(hash common.Hash) *types.Block {
 		return nil
 	}
 
-	body := dbm.ReadBody(hash, *number)
+	body := dbm.readBody(hash, *number)
 	if body == nil {
 		return nil
 	}
@@ -1580,23 +1544,15 @@ func (dbm *databaseManager) HasBlock(hash common.Hash, number uint64) bool {
 	if dbm.cm.hasBlockInCache(hash) {
 		return true
 	}
-	return dbm.HasBody(hash, number)
+	return dbm.hasBody(hash, number)
 }
 
 func (dbm *databaseManager) WriteBlock(block *types.Block) {
 	dbm.cm.writeBodyCache(block.Hash(), block.Body())
 	dbm.cm.blockCache.Add(block.Hash(), block)
 
-	dbm.WriteBody(block.Hash(), block.NumberU64(), block.Body())
+	dbm.writeBody(block.Hash(), block.NumberU64(), block.Body())
 	dbm.WriteHeader(block.Header())
-}
-
-func (dbm *databaseManager) DeleteBlock(hash common.Hash, number uint64) {
-	dbm.DeleteReceipts(hash, number)
-	dbm.DeleteHeader(hash, number)
-	dbm.DeleteBody(hash, number)
-	dbm.DeleteTd(hash, number)
-	dbm.cm.deleteBlockCache(hash)
 }
 
 const badBlockToKeep = 100
@@ -1693,12 +1649,6 @@ func (dbm *databaseManager) WriteBadBlock(block *types.Block) {
 	}
 }
 
-func (dbm *databaseManager) DeleteBadBlocks() {
-	if err := del(dbm, badBlocks, struct{}{}); err != nil {
-		logger.Crit("Failed to delete bad blocks", "err", err)
-	}
-}
-
 // Find Common Ancestor operation
 // FindCommonAncestor returns the last common ancestor of two block headers
 func (dbm *databaseManager) FindCommonAncestor(a, b *types.Header) *types.Header {
@@ -1725,17 +1675,6 @@ func (dbm *databaseManager) FindCommonAncestor(a, b *types.Header) *types.Header
 		}
 	}
 	return a
-}
-
-// Istanbul Snapshot operations.
-func (dbm *databaseManager) ReadIstanbulSnapshot(hash common.Hash) ([]byte, error) {
-	return found(read(dbm, istanbulSnapshots, hash))
-}
-
-func (dbm *databaseManager) WriteIstanbulSnapshot(hash common.Hash, blob []byte) {
-	if err := write(dbm, istanbulSnapshots, hash, blob); err != nil {
-		logger.Crit("Failed to write istanbul snapshot", "err", err)
-	}
 }
 
 func (dbm *databaseManager) DeleteIstanbulSnapshot(hash common.Hash) {
@@ -1770,19 +1709,6 @@ func (dbm *databaseManager) ReadCode(hash common.Hash) []byte {
 func (dbm *databaseManager) ReadCodeWithPrefix(hash common.Hash) []byte {
 	data, _ := readRaw(dbm, codes, hash)
 	return data
-}
-
-// HasCode checks if the contract code corresponding to the
-// provided code hash is present in the db.
-func (dbm *databaseManager) HasCode(hash common.Hash) bool {
-	// Try with the prefixed code scheme first, if not then try with legacy
-	// scheme.
-	//
-	// TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
-	if ok, _ := has(dbm, legacyCodes, hash); ok {
-		return true
-	}
-	return dbm.HasCodeWithPrefix(hash)
 }
 
 // HasCodeWithPrefix checks if the contract code corresponding to the
@@ -1828,7 +1754,7 @@ func (dbm *databaseManager) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
 	defer dbm.lockInMigration.RUnlock()
 
 	if dbm.inMigration {
-		if val, err := dbm.ReadTrieNodeFromNew(hash); err == nil {
+		if val, err := dbm.readTrieNodeFromNew(hash); err == nil {
 			return val, nil
 		} else if err != dataNotFoundErr {
 			// TODO-Kaia-Database Need to be properly handled
@@ -1858,57 +1784,23 @@ func (dbm *databaseManager) ReadPreimage(hash common.Hash) []byte {
 	defer dbm.lockInMigration.RUnlock()
 
 	if dbm.inMigration {
-		if val, err := readRaw(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), preimages, hash); err == nil {
+		if val, err := readRaw(dbAs(StateTrieDB, dbm.getStateTrieMigrationDB()), preimages, hash); err == nil {
 			return val
 		}
 	}
-	return dbm.ReadPreimageFromOld(hash)
+	return dbm.readPreimageFromOld(hash)
 }
 
-func (dbm *databaseManager) ReadTrieNodeFromNew(hash common.ExtHash) ([]byte, error) {
-	return readRaw(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), trieNodes, hash)
-}
-
-func (dbm *databaseManager) HasTrieNodeFromNew(hash common.ExtHash) (bool, error) {
-	val, err := dbm.ReadTrieNodeFromNew(hash)
-	if val == nil || err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
-}
-
-func (dbm *databaseManager) HasCodeWithPrefixFromNew(hash common.Hash) bool {
-	ok, _ := has(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), codes, hash)
-	return ok
-}
-
-// ReadPreimage retrieves a single preimage of the provided hash.
-func (dbm *databaseManager) ReadPreimageFromNew(hash common.Hash) []byte {
-	data, _ := readRaw(dbAs(StateTrieDB, dbm.GetStateTrieMigrationDB()), preimages, hash)
-	return data
+func (dbm *databaseManager) readTrieNodeFromNew(hash common.ExtHash) ([]byte, error) {
+	return readRaw(dbAs(StateTrieDB, dbm.getStateTrieMigrationDB()), trieNodes, hash)
 }
 
 func (dbm *databaseManager) ReadTrieNodeFromOld(hash common.ExtHash) ([]byte, error) {
 	return readRaw(dbm, trieNodes, hash)
 }
 
-func (dbm *databaseManager) HasTrieNodeFromOld(hash common.ExtHash) (bool, error) {
-	val, err := dbm.ReadTrieNodeFromOld(hash)
-	if val == nil || err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
-}
-
-func (dbm *databaseManager) HasCodeWithPrefixFromOld(hash common.Hash) bool {
-	ok, _ := has(dbm, codes, hash)
-	return ok
-}
-
 // ReadPreimage retrieves a single preimage of the provided hash.
-func (dbm *databaseManager) ReadPreimageFromOld(hash common.Hash) []byte {
+func (dbm *databaseManager) readPreimageFromOld(hash common.Hash) []byte {
 	data, _ := readRaw(dbm, preimages, hash)
 	return data
 }
@@ -1970,13 +1862,6 @@ func (dbm *databaseManager) ReadPruningEnabled() bool {
 func (dbm *databaseManager) WritePruningEnabled() {
 	if err := write(dbm, pruningEnabled, struct{}{}, struct{}{}); err != nil {
 		logger.Crit("Failed to store pruning enabled flag", "err", err)
-	}
-}
-
-// DeletePruningEnabled deletes the live pruning flag. It is used only for testing.
-func (dbm *databaseManager) DeletePruningEnabled() {
-	if err := del(dbm, pruningEnabled, struct{}{}); err != nil {
-		logger.Crit("Failed to remove pruning enabled flag", "err", err)
 	}
 }
 
@@ -2067,9 +1952,9 @@ func (dbm *databaseManager) ReadLastPrunedBlockNumber() (uint64, error) {
 	return binary.LittleEndian.Uint64(lastPruned), nil
 }
 
-// ReadTxLookupEntry retrieves the positional metadata associated with a transaction
+// readTxLookupEntry retrieves the positional metadata associated with a transaction
 // hash to allow retrieving the transaction or receipt by hash.
-func (dbm *databaseManager) ReadTxLookupEntry(hash common.Hash) (common.Hash, uint64, uint64) {
+func (dbm *databaseManager) readTxLookupEntry(hash common.Hash) (common.Hash, uint64, uint64) {
 	entry, ok, err := read(dbm, txLookups, hash)
 	if err != nil {
 		logger.Error("Invalid transaction lookup entry RLP", "hash", hash, "err", err)
@@ -2133,11 +2018,11 @@ func (dbm *databaseManager) DeleteTxLookupEntry(hash common.Hash) {
 // ReadTxAndLookupInfo retrieves a specific transaction from the database, along with
 // its added positional metadata.
 func (dbm *databaseManager) ReadTxAndLookupInfo(hash common.Hash) (*types.Transaction, common.Hash, uint64, uint64) {
-	blockHash, blockNumber, txIndex := dbm.ReadTxLookupEntry(hash)
+	blockHash, blockNumber, txIndex := dbm.readTxLookupEntry(hash)
 	if blockHash == (common.Hash{}) {
 		return nil, common.Hash{}, 0, 0
 	}
-	body := dbm.ReadBody(blockHash, blockNumber)
+	body := dbm.readBody(blockHash, blockNumber)
 	if body == nil || len(body.Transactions) <= int(txIndex) {
 		logger.Error("Transaction referenced missing", "number", blockNumber, "hash", blockHash, "index", txIndex)
 		return nil, common.Hash{}, 0, 0
@@ -2186,14 +2071,6 @@ func (dbm *databaseManager) ReadTxHashFromSenderTxHash(senderTxHash common.Hash)
 // section and bit index from the.
 func (dbm *databaseManager) ReadBloomBits(bloomBitsKey []byte) ([]byte, error) {
 	return found(read(dbm, bloomBits, bloomBitsKey))
-}
-
-// WriteBloomBits stores the compressed bloom bits vector belonging to the given
-// section and bit index.
-func (dbm *databaseManager) WriteBloomBits(bloomBitsKey, bits []byte) {
-	if err := write(dbm, bloomBits, bloomBitsKey, bits); err != nil {
-		logger.Crit("Failed to write bloom bits", "err", err)
-	}
 }
 
 // ValidSections operation.
@@ -2296,14 +2173,6 @@ func (dbm *databaseManager) ReadSnapshotGenerator() []byte {
 	return data
 }
 
-// WriteSnapshotGenerator stores the serialized snapshot generator to save at
-// shutdown.
-func (dbm *databaseManager) WriteSnapshotGenerator(generator []byte) {
-	if err := write(dbm, snapshotGenerator, struct{}{}, generator); err != nil {
-		logger.Crit("Failed to store snapshot generator", "err", err)
-	}
-}
-
 // DeleteSnapshotGenerator deletes the serialized snapshot generator saved at
 // the last shutdown
 func (dbm *databaseManager) DeleteSnapshotGenerator() {
@@ -2368,14 +2237,6 @@ func (dbm *databaseManager) ReadSnapshotSyncStatus() []byte {
 func (dbm *databaseManager) WriteSnapshotSyncStatus(status []byte) {
 	if err := write(dbm, snapshotSyncStatus, struct{}{}, status); err != nil {
 		logger.Crit("Failed to store snapshot sync status", "err", err)
-	}
-}
-
-// DeleteSnapshotSyncStatus deletes the serialized sync status saved at the last
-// shutdown
-func (dbm *databaseManager) DeleteSnapshotSyncStatus() {
-	if err := del(dbm, snapshotSyncStatus, struct{}{}); err != nil {
-		logger.Crit("Failed to remove snapshot sync status", "err", err)
 	}
 }
 
@@ -2567,21 +2428,6 @@ func (dbm *databaseManager) ReadTxReceiptInCache(txHash common.Hash) *types.Rece
 	return dbm.cm.readTxReceiptInCache(txHash)
 }
 
-func (dbm *databaseManager) WriteGovernance(data map[string]interface{}, num uint64) error {
-	b, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	if err := dbm.WriteGovernanceIdx(num); err != nil {
-		if err == errGovIdxAlreadyExist {
-			// Overwriting existing data is not allowed, but the attempt is not considered as a failure.
-			return nil
-		}
-		return err
-	}
-	return write(dbm, governances, num, b)
-}
-
 func (dbm *databaseManager) DeleteGovernance(num uint64) {
 	if err := dbm.deleteLastGovernance(num); err != nil {
 		logger.Crit("Failed to delete Governance index", "err", err)
@@ -2591,33 +2437,9 @@ func (dbm *databaseManager) DeleteGovernance(num uint64) {
 	}
 }
 
-func (dbm *databaseManager) WriteGovernanceIdx(num uint64) error {
-	newSlice := make([]uint64, 0)
-
-	if data, err := found(read(dbm, governanceIdxHistory, struct{}{})); err == nil {
-		if err = json.Unmarshal(data, &newSlice); err != nil {
-			return err
-		}
-	}
-
-	if len(newSlice) > 0 && num <= newSlice[len(newSlice)-1] {
-		logger.Error("The same or more recent governance index exist. Skip writing governance index",
-			"newIdx", num, "govIdxes", newSlice)
-		return errGovIdxAlreadyExist
-	}
-
-	newSlice = append(newSlice, num)
-
-	data, err := json.Marshal(newSlice)
-	if err != nil {
-		return err
-	}
-	return write(dbm, governanceIdxHistory, struct{}{}, data)
-}
-
 // deleteLastGovernance deletes the last governanceIdx only if it is equal to `num`
 func (dbm *databaseManager) deleteLastGovernance(num uint64) error {
-	idxHistory, err := dbm.ReadRecentGovernanceIdx(0)
+	idxHistory, err := dbm.readRecentGovernanceIdx(0)
 	if err != nil {
 		return nil // Do nothing and return nil if no recent index found
 	}
@@ -2632,20 +2454,8 @@ func (dbm *databaseManager) deleteLastGovernance(num uint64) error {
 	return write(dbm, governanceIdxHistory, struct{}{}, data)
 }
 
-func (dbm *databaseManager) ReadGovernance(num uint64) (map[string]interface{}, error) {
-	if data, err := found(read(dbm, governances, num)); err != nil {
-		return nil, err
-	} else {
-		result := make(map[string]interface{})
-		if e := json.Unmarshal(data, &result); e != nil {
-			return nil, e
-		}
-		return result, nil
-	}
-}
-
-// ReadRecentGovernanceIdx returns latest `count` number of indices. If `count` is 0, it returns all indices.
-func (dbm *databaseManager) ReadRecentGovernanceIdx(count int) ([]uint64, error) {
+// readRecentGovernanceIdx returns latest `count` number of indices. If `count` is 0, it returns all indices.
+func (dbm *databaseManager) readRecentGovernanceIdx(count int) ([]uint64, error) {
 	if history, err := found(read(dbm, governanceIdxHistory, struct{}{})); err != nil {
 		return nil, err
 	} else {
@@ -2669,32 +2479,6 @@ func (dbm *databaseManager) ReadRecentGovernanceIdx(count int) ([]uint64, error)
 		}
 		return idxHistory, nil
 	}
-}
-
-// ReadGovernanceAtNumber returns the block number and governance information which to be used for the block `num`
-func (dbm *databaseManager) ReadGovernanceAtNumber(num uint64, epoch uint64) (uint64, map[string]interface{}, error) {
-	minimum := num - (num % epoch)
-	if minimum >= epoch {
-		minimum -= epoch
-	}
-	totalIdx, _ := dbm.ReadRecentGovernanceIdx(0)
-	for i := len(totalIdx) - 1; i >= 0; i-- {
-		if totalIdx[i] <= minimum {
-			result, err := dbm.ReadGovernance(totalIdx[i])
-			return totalIdx[i], result, err
-		}
-	}
-	return 0, nil, errors.New("No governance data found")
-}
-
-func (dbm *databaseManager) WriteGovernanceState(b []byte) {
-	if err := write(dbm, governanceState, struct{}{}, b); err != nil {
-		logger.Crit("Failed to write governance state", "err", err)
-	}
-}
-
-func (dbm *databaseManager) ReadGovernanceState() ([]byte, error) {
-	return found(read(dbm, governanceState, struct{}{}))
 }
 
 func (dbm *databaseManager) WriteChainDataFetcherCheckpoint(checkpoint uint64) {

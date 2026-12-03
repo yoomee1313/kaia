@@ -374,12 +374,6 @@ func (cm *cacheManager) writeBlockCache(hash common.Hash, block *types.Block) {
 	cm.blockCache.Add(hash, block)
 }
 
-// deleteBlockCache writes nil as a value, blockHash as a key,
-// to indicate given blockHash is deleted in recentBlockReceipts.
-func (cm *cacheManager) deleteBlockCache(hash common.Hash) {
-	cm.blockCache.Add(hash, nil)
-}
-
 // readTxAndLookupInfoInCache looks for cached tx and its look up information in recentTxAndLookupInfo.
 // It returns nil and empty values if not found.
 func (cm *cacheManager) readTxAndLookupInfoInCache(txHash common.Hash) (*types.Transaction, common.Hash, uint64, uint64) {

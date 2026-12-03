@@ -69,7 +69,6 @@ func TestDBManager_WriteAndRead_Functional(t *testing.T) {
 			testWriteAndReadFastBlockHash(t, dbManager)
 			testWriteAndReadFastTrieProgress(t, dbManager)
 			testWriteAndReadHeader(t, dbManager)
-			testWriteAndReadBody(t, dbManager)
 			testWriteAndReadTd(t, dbManager)
 			testWriteAndReadReceipts(t, dbManager)
 			testWriteAndReadBlock(t, dbManager)
@@ -188,29 +187,6 @@ func testWriteAndReadHeader(t *testing.T, dbManager database.DBManager) {
 	assert.Equal(t, (*types.Header)(nil), dbManager.ReadHeader(hash, blockNum))
 }
 
-func testWriteAndReadBody(t *testing.T, dbManager database.DBManager) {
-	body := &types.Body{}
-
-	tx := generateTx(t)
-	txs := types.Transactions{tx}
-	body.Transactions = txs
-
-	hash, blockNum, _ := generateHeaderWithBlockNum(111)
-
-	// 1. Before write, nil should be returned.
-	assert.Equal(t, (*types.Body)(nil), dbManager.ReadBody(hash, blockNum))
-
-	// 2. After write, written body should be returned.
-	dbManager.WriteBody(hash, blockNum, body)
-	assert.Equal(t, body.Transactions[0].Hash(), dbManager.ReadBody(hash, blockNum).Transactions[0].Hash())
-
-	// 3. Overwriting body with identical hash and blockNumber is not possible.
-
-	// 4. After delete, nil should be returned.
-	dbManager.DeleteBody(hash, blockNum)
-	assert.Equal(t, (*types.Body)(nil), dbManager.ReadBody(hash, blockNum))
-}
-
 func testWriteAndReadTd(t *testing.T, dbManager database.DBManager) {
 	hash1 := common.HexToHash("111")
 	blockNumber1 := uint64(111)
@@ -291,7 +267,9 @@ func testWriteAndReadBlock(t *testing.T, dbManager database.DBManager) {
 	// 3. Overwriting block with exact hash and blockNumber is not possible.
 
 	// 4. After delete, nil should be returned.
-	dbManager.DeleteBlock(block.Hash(), block.NumberU64())
+	dbManager.DeleteHeader(block.Hash(), block.NumberU64())
+	dbManager.DeleteBody(block.Hash(), block.NumberU64())
+	dbManager.ClearBlockChainCache()
 	assert.Equal(t, (*types.Block)(nil), dbManager.ReadBlock(hash, blockNum))
 }
 

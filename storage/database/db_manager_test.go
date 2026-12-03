@@ -242,7 +242,7 @@ func TestDBManager_Header(t *testing.T) {
 
 		assert.True(t, dbm.HasHeader(headerHash, num1))
 		assert.Equal(t, header, dbm.ReadHeader(headerHash, num1))
-		assert.Equal(t, rlp.RawValue(encodedHeader), dbm.ReadHeaderRLP(headerHash, num1))
+		assert.Equal(t, rlp.RawValue(encodedHeader), dbm.(*databaseManager).readHeaderRLP(headerHash, num1))
 		assert.Equal(t, num1, *dbm.ReadHeaderNumber(headerHash))
 
 		dbm.DeleteHeader(headerHash, num1)
@@ -263,34 +263,34 @@ func TestDBManager_Body(t *testing.T) {
 	}
 
 	for _, dbm := range dbManagers {
-		assert.False(t, dbm.HasBody(hash1, num1))
-		assert.Nil(t, dbm.ReadBody(hash1, num1))
-		assert.Nil(t, dbm.ReadBodyInCache(hash1))
-		assert.Nil(t, dbm.ReadBodyRLP(hash1, num1))
+		assert.False(t, dbm.(*databaseManager).hasBody(hash1, num1))
+		assert.Nil(t, dbm.(*databaseManager).readBody(hash1, num1))
+		assert.Nil(t, dbm.(*databaseManager).readBodyInCache(hash1))
+		assert.Nil(t, dbm.(*databaseManager).readBodyRLP(hash1, num1))
 		assert.Nil(t, dbm.ReadBodyRLPByHash(hash1))
 
-		dbm.WriteBody(hash1, num1, body)
+		dbm.(*databaseManager).writeBody(hash1, num1, body)
 
-		assert.True(t, dbm.HasBody(hash1, num1))
-		assert.Equal(t, body, dbm.ReadBody(hash1, num1))
-		assert.Equal(t, body, dbm.ReadBodyInCache(hash1))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLP(hash1, num1))
+		assert.True(t, dbm.(*databaseManager).hasBody(hash1, num1))
+		assert.Equal(t, body, dbm.(*databaseManager).readBody(hash1, num1))
+		assert.Equal(t, body, dbm.(*databaseManager).readBodyInCache(hash1))
+		assert.Equal(t, rlp.RawValue(encodedBody), dbm.(*databaseManager).readBodyRLP(hash1, num1))
 		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLPByHash(hash1))
 
 		dbm.DeleteBody(hash1, num1)
 
-		assert.False(t, dbm.HasBody(hash1, num1))
-		assert.Nil(t, dbm.ReadBody(hash1, num1))
-		assert.Nil(t, dbm.ReadBodyInCache(hash1))
-		assert.Nil(t, dbm.ReadBodyRLP(hash1, num1))
+		assert.False(t, dbm.(*databaseManager).hasBody(hash1, num1))
+		assert.Nil(t, dbm.(*databaseManager).readBody(hash1, num1))
+		assert.Nil(t, dbm.(*databaseManager).readBodyInCache(hash1))
+		assert.Nil(t, dbm.(*databaseManager).readBodyRLP(hash1, num1))
 		assert.Nil(t, dbm.ReadBodyRLPByHash(hash1))
 
-		dbm.WriteBodyRLP(hash1, num1, encodedBody)
+		dbm.(*databaseManager).writeBodyRLP(hash1, num1, encodedBody)
 
-		assert.True(t, dbm.HasBody(hash1, num1))
-		assert.Equal(t, body, dbm.ReadBody(hash1, num1))
-		assert.Equal(t, body, dbm.ReadBodyInCache(hash1))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLP(hash1, num1))
+		assert.True(t, dbm.(*databaseManager).hasBody(hash1, num1))
+		assert.Equal(t, body, dbm.(*databaseManager).readBody(hash1, num1))
+		assert.Equal(t, body, dbm.(*databaseManager).readBodyInCache(hash1))
+		assert.Equal(t, rlp.RawValue(encodedBody), dbm.(*databaseManager).readBodyRLP(hash1, num1))
 		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLPByHash(hash1))
 
 		bodyBatch := dbm.NewBatch(BodyDB)
@@ -299,10 +299,10 @@ func TestDBManager_Body(t *testing.T) {
 			t.Fatal("Failed to write batch!", "err", err)
 		}
 
-		assert.True(t, dbm.HasBody(hash2, num2))
-		assert.Equal(t, body, dbm.ReadBody(hash2, num2))
-		assert.Equal(t, body, dbm.ReadBodyInCache(hash2))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLP(hash2, num2))
+		assert.True(t, dbm.(*databaseManager).hasBody(hash2, num2))
+		assert.Equal(t, body, dbm.(*databaseManager).readBody(hash2, num2))
+		assert.Equal(t, body, dbm.(*databaseManager).readBodyInCache(hash2))
+		assert.Equal(t, rlp.RawValue(encodedBody), dbm.(*databaseManager).readBodyRLP(hash2, num2))
 		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLPByHash(hash2))
 	}
 }
@@ -374,7 +374,9 @@ func TestDBManager_Block(t *testing.T) {
 		assert.Equal(t, headerHash, blockFromDB2.Hash())
 		assert.Equal(t, headerHash, blockFromDB3.Hash())
 
-		dbm.DeleteBlock(headerHash, num1)
+		dbm.DeleteHeader(headerHash, num1)
+		dbm.DeleteBody(headerHash, num1)
+		dbm.ClearBlockChainCache()
 		dbm.DeleteCanonicalHash(num1)
 
 		assert.False(t, dbm.HasBlock(headerHash, num1))
@@ -443,29 +445,11 @@ func TestDBManager_BadBlock(t *testing.T) {
 			}
 		}
 
-		// DeleteBadBlocks deletes all the bad blocks from the database. Not used anywhere except this testcode.
-		dbm.DeleteBadBlocks()
+		dbm.GetMiscDB().Delete(badBlockKey)
 		if badblocks, _ := dbm.ReadAllBadBlocks(); len(badblocks) != 0 {
 			t.Fatalf("Failed to delete bad blocks")
 		}
 
-	}
-}
-
-// TestDBManager_IstanbulSnapshot tests read and write operations of istanbul snapshots.
-func TestDBManager_IstanbulSnapshot(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		snapshot, _ := dbm.ReadIstanbulSnapshot(hash3)
-		assert.Nil(t, snapshot)
-
-		dbm.WriteIstanbulSnapshot(hash3, hash2[:])
-		snapshot, _ = dbm.ReadIstanbulSnapshot(hash3)
-		assert.Equal(t, hash2[:], snapshot)
-
-		dbm.WriteIstanbulSnapshot(hash3, hash1[:])
-		snapshot, _ = dbm.ReadIstanbulSnapshot(hash3)
-		assert.Equal(t, hash1[:], snapshot)
 	}
 }
 
@@ -516,9 +500,7 @@ func TestDBManager_TrieNode(t *testing.T) {
 		assert.Equal(t, node1, oldCachedNode)
 
 		hasStateTrieNode, _ = dbm.HasTrieNode(key1)
-		hasOldStateTrieNode, _ := dbm.HasTrieNodeFromOld(key1)
 		assert.True(t, hasStateTrieNode)
-		assert.True(t, hasOldStateTrieNode)
 
 		batch = dbm.NewBatch(StateTrieDB)
 		dbm.PutTrieNodeToBatch(batch, key2, node2)
@@ -532,9 +514,7 @@ func TestDBManager_TrieNode(t *testing.T) {
 		assert.Equal(t, node2, oldCachedNode)
 
 		hasStateTrieNode, _ = dbm.HasTrieNode(key2)
-		hasOldStateTrieNode, _ = dbm.HasTrieNodeFromOld(key2)
 		assert.True(t, hasStateTrieNode)
-		assert.True(t, hasOldStateTrieNode)
 
 		dbm.FinishStateMigration(true)
 	}
@@ -550,7 +530,7 @@ func TestDBManager_PruningMarks(t *testing.T) {
 		assert.False(t, dbm.ReadPruningEnabled())
 		dbm.WritePruningEnabled()
 		assert.True(t, dbm.ReadPruningEnabled())
-		dbm.DeletePruningEnabled()
+		del(dbm.(*databaseManager), pruningEnabled, struct{}{})
 		assert.False(t, dbm.ReadPruningEnabled())
 
 		var (
@@ -595,7 +575,7 @@ func TestDBManager_TxLookupEntry(t *testing.T) {
 
 	body := &types.Body{Transactions: types.Transactions{tx}}
 	for _, dbm := range dbManagers {
-		blockHash, blockIndex, entryIndex := dbm.ReadTxLookupEntry(tx.Hash())
+		blockHash, blockIndex, entryIndex := dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
 		assert.Equal(t, common.Hash{}, blockHash)
 		assert.Equal(t, uint64(0), blockIndex)
 		assert.Equal(t, uint64(0), entryIndex)
@@ -606,20 +586,20 @@ func TestDBManager_TxLookupEntry(t *testing.T) {
 
 		dbm.WriteTxLookupEntries(block)
 
-		blockHash, blockIndex, entryIndex = dbm.ReadTxLookupEntry(tx.Hash())
+		blockHash, blockIndex, entryIndex = dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
 		assert.Equal(t, block.Hash(), blockHash)
 		assert.Equal(t, block.NumberU64(), blockIndex)
 		assert.Equal(t, uint64(0), entryIndex)
 
 		dbm.DeleteTxLookupEntry(tx.Hash())
 
-		blockHash, blockIndex, entryIndex = dbm.ReadTxLookupEntry(tx.Hash())
+		blockHash, blockIndex, entryIndex = dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
 		assert.Equal(t, common.Hash{}, blockHash)
 		assert.Equal(t, uint64(0), blockIndex)
 		assert.Equal(t, uint64(0), entryIndex)
 
 		dbm.WriteAndCacheTxLookupEntries(block)
-		blockHash, blockIndex, entryIndex = dbm.ReadTxLookupEntry(tx.Hash())
+		blockHash, blockIndex, entryIndex = dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
 		assert.Equal(t, block.Hash(), blockHash)
 		assert.Equal(t, block.NumberU64(), blockIndex)
 		assert.Equal(t, uint64(0), entryIndex)
@@ -645,7 +625,7 @@ func TestDBManager_BloomBits(t *testing.T) {
 		sh, _ := dbm.ReadBloomBits(hash1[:])
 		assert.Nil(t, sh)
 
-		dbm.WriteBloomBits(hash1[:], hash1[:])
+		write(dbm.(*databaseManager), bloomBits, hash1[:], hash1[:])
 
 		sh, err := dbm.ReadBloomBits(hash1[:])
 		if err != nil {
@@ -653,7 +633,7 @@ func TestDBManager_BloomBits(t *testing.T) {
 		}
 		assert.Equal(t, hash1[:], sh)
 
-		dbm.WriteBloomBits(hash1[:], hash2[:])
+		write(dbm.(*databaseManager), bloomBits, hash1[:], hash2[:])
 
 		sh, err = dbm.ReadBloomBits(hash1[:])
 		if err != nil {
@@ -1049,45 +1029,13 @@ func TestDBManager_StateMigrationDBPath(t *testing.T) {
 	}
 }
 
-func TestDBManager_WriteGovernanceIdx(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	testIdxes := []uint64{100, 200, 300}
-
-	for _, dbm := range dbManagers {
-		// normal case
-		{
-			// write test indexes
-			for _, idx := range testIdxes {
-				assert.Nil(t, dbm.WriteGovernanceIdx(idx))
-			}
-
-			// get the stored indexes
-			encodedIdxes, err := dbm.GetMiscDB().Get(governanceHistoryKey)
-			assert.Nil(t, err)
-
-			// read and check the indexes from the database
-			actualIdxes := make([]uint64, 0)
-			assert.Nil(t, json.Unmarshal(encodedIdxes, &actualIdxes))
-			assert.Equal(t, testIdxes, actualIdxes)
-		}
-
-		// unexpected case: try to write a governance index not in ascending order
-		{
-			assert.NotNil(t, dbm.WriteGovernanceIdx(testIdxes[0]))
-		}
-
-		// remove test data from database
-		_ = dbm.GetMiscDB().Delete(governanceHistoryKey)
-	}
-}
-
 func TestDBManager_ReadRecentGovernanceIdx(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	testIdxes := []uint64{100, 200, 300}
 
 	for _, dbm := range dbManagers {
 		// check empty
-		idxes, err := dbm.ReadRecentGovernanceIdx(0)
+		idxes, err := dbm.(*databaseManager).readRecentGovernanceIdx(0)
 		assert.Nil(t, idxes)
 		assert.NotNil(t, err)
 
@@ -1099,7 +1047,7 @@ func TestDBManager_ReadRecentGovernanceIdx(t *testing.T) {
 			assert.Nil(t, dbm.GetMiscDB().Put(governanceHistoryKey, data))
 
 			// read and check the indexes from the database
-			idxes, err = dbm.ReadRecentGovernanceIdx(0)
+			idxes, err = dbm.(*databaseManager).readRecentGovernanceIdx(0)
 			assert.Equal(t, testIdxes, idxes)
 			assert.Nil(t, err)
 		}
@@ -1115,7 +1063,7 @@ func TestDBManager_ReadRecentGovernanceIdx(t *testing.T) {
 			assert.Nil(t, dbm.GetMiscDB().Put(governanceHistoryKey, data))
 
 			// read and check the indexes from the database
-			idxes, err = dbm.ReadRecentGovernanceIdx(0)
+			idxes, err = dbm.(*databaseManager).readRecentGovernanceIdx(0)
 			assert.Nil(t, err)
 			assert.Equal(t, expectedIdxes, idxes)
 		}
