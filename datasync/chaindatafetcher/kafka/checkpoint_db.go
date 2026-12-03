@@ -28,7 +28,7 @@ var checkpointTable = database.NewTable[struct{}]("datasync/chaindatafetcher", "
 	"chaindatafetcherCheckpoint", nil, database.EncodeUint64BE, database.DecodeUint64BE)
 
 type CheckpointDB struct {
-	checkpoint database.BoundTable[struct{}, uint64]
+	db database.Database // the misc database, where checkpointTable is
 }
 
 func NewCheckpointDB() *CheckpointDB {
@@ -37,7 +37,7 @@ func NewCheckpointDB() *CheckpointDB {
 
 // ReadCheckpoint returns the stored checkpoint, or 0 if there is none.
 func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
-	checkpoint, _, err := db.checkpoint.Get(struct{}{})
+	checkpoint, _, err := checkpointTable.Get(db.db, struct{}{})
 	if database.IsDecodeError(err) {
 		logger.Warn("the returned error is nil, but the data is wrong", "err", err)
 		return 0, nil
@@ -46,7 +46,7 @@ func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
 }
 
 func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
-	if err := db.checkpoint.Put(struct{}{}, uint64(checkpoint)); err != nil {
+	if err := checkpointTable.Put(db.db, struct{}{}, uint64(checkpoint)); err != nil {
 		logger.Crit("Failed to write chaindata fetcher checkpoint", "err", err)
 	}
 	return nil
@@ -55,6 +55,6 @@ func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
 func (db *CheckpointDB) SetComponent(component interface{}) {
 	switch c := component.(type) {
 	case database.DBManager:
-		db.checkpoint = database.Bind(c, checkpointTable)
+		db.db = c.GetMiscDB()
 	}
 }

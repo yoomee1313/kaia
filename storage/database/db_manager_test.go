@@ -530,7 +530,7 @@ func TestDBManager_PruningMarks(t *testing.T) {
 		assert.False(t, dbm.ReadPruningEnabled())
 		dbm.WritePruningEnabled()
 		assert.True(t, dbm.ReadPruningEnabled())
-		del(dbm.(*databaseManager), pruningEnabled, struct{}{})
+		pruningEnabled.Delete(dbm.GetMiscDB(), struct{}{})
 		assert.False(t, dbm.ReadPruningEnabled())
 
 		var (
@@ -625,7 +625,7 @@ func TestDBManager_BloomBits(t *testing.T) {
 		sh, _ := dbm.ReadBloomBits(hash1[:])
 		assert.Nil(t, sh)
 
-		write(dbm.(*databaseManager), bloomBits, hash1[:], hash1[:])
+		bloomBits.Put(dbm.GetMiscDB(), hash1[:], hash1[:])
 
 		sh, err := dbm.ReadBloomBits(hash1[:])
 		if err != nil {
@@ -633,7 +633,7 @@ func TestDBManager_BloomBits(t *testing.T) {
 		}
 		assert.Equal(t, hash1[:], sh)
 
-		write(dbm.(*databaseManager), bloomBits, hash1[:], hash2[:])
+		bloomBits.Put(dbm.GetMiscDB(), hash1[:], hash2[:])
 
 		sh, err = dbm.ReadBloomBits(hash1[:])
 		if err != nil {
