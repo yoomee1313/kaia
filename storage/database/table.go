@@ -71,9 +71,25 @@ func read[K, V any](r tableReader, t table[K, V], k K) (v V, ok bool, err error)
 		return v, false, err
 	}
 	if v, err = t.codec.decode(raw); err != nil {
-		return v, false, fmt.Errorf("%s: %w", t.name, err)
+		return v, false, &decodeError{t.name, err}
 	}
 	return v, true, nil
+}
+
+// decodeError is the error of read when the stored bytes do not decode.
+type decodeError struct {
+	table string
+	err   error
+}
+
+func (e *decodeError) Error() string { return e.table + ": " + e.err.Error() }
+func (e *decodeError) Unwrap() error { return e.err }
+
+// decodeFailed reports whether err is from stored bytes that do not decode,
+// as opposed to a database error.
+func decodeFailed(err error) bool {
+	var d *decodeError
+	return errors.As(err, &d)
 }
 
 // has reports whether table t has a value under k.
