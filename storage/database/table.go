@@ -223,7 +223,9 @@ type allocation struct {
 
 // allocations is the key space given to the owners outside storage. A prefix is
 // never reused: when an owner stops using one, its row stays.
-var allocations = []allocation{}
+var allocations = []allocation{
+	{MiscDB, "chaindatafetcherCheckpoint", "datasync/chaindatafetcher"},
+}
 
 func init() {
 	if err := checkAllocations(allocations); err != nil {

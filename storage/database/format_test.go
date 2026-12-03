@@ -145,7 +145,6 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	require.NoError(t, dbm.CreateMigrationDBAndSetStatus(n))
 	dbm.WriteChainConfig(h1, params.TestChainConfig)
 	dbm.WriteBadBlock(block)
-	dbm.WriteChainDataFetcherCheckpoint(n)
 	require.NoError(t, write(d, istanbulSnapshots, h1, []byte(`{"number":1}`)))
 	require.NoError(t, write(d, governances, n, []byte(`{"governance.unitprice":25}`)))
 	require.NoError(t, write(d, governanceIdxHistory, struct{}{}, []byte(fmt.Sprintf("[%d]", n))))

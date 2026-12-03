@@ -22,27 +22,39 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
+// checkpointTable holds the number of the block up to which the fetcher has
+// sent the chain data, as 8 bytes big endian.
+var checkpointTable = database.NewTable[struct{}]("datasync/chaindatafetcher", "chaindatafetcher checkpoint",
+	"chaindatafetcherCheckpoint", nil, database.Uint64BECodec)
+
 type CheckpointDB struct {
-	manager database.DBManager
+	checkpoint database.BoundTable[struct{}, uint64]
 }
 
 func NewCheckpointDB() *CheckpointDB {
 	return &CheckpointDB{}
 }
 
+// ReadCheckpoint returns the stored checkpoint, or 0 if there is none.
 func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
-	checkpoint, err := db.manager.ReadChainDataFetcherCheckpoint()
+	checkpoint, _, err := db.checkpoint.Get(struct{}{})
+	if database.IsDecodeError(err) {
+		logger.Warn("the returned error is nil, but the data is wrong", "err", err)
+		return 0, nil
+	}
 	return int64(checkpoint), err
 }
 
 func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
-	db.manager.WriteChainDataFetcherCheckpoint(uint64(checkpoint))
+	if err := db.checkpoint.Put(struct{}{}, uint64(checkpoint)); err != nil {
+		logger.Crit("Failed to write chaindata fetcher checkpoint", "err", err)
+	}
 	return nil
 }
 
 func (db *CheckpointDB) SetComponent(component interface{}) {
 	switch c := component.(type) {
 	case database.DBManager:
-		db.manager = c
+		db.checkpoint = database.Bind(c, checkpointTable)
 	}
 }

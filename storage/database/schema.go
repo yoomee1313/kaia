@@ -138,8 +138,6 @@ var (
 
 	supplyCheckpointPrefix        = []byte("supplyCheckpoint")
 	lastSupplyCheckpointNumberKey = []byte("lastSupplyCheckpointNumber")
-
-	chaindatafetcherCheckpointKey = []byte("chaindatafetcherCheckpoint")
 )
 
 // TxLookupEntry is a positional metadata to help looking up the data content of
@@ -483,9 +481,6 @@ var (
 	}
 	badBlocks = Table[struct{}, []byte]{
 		name: "bad blocks", db: MiscDB, key: fixedKey(badBlockKey), codec: bytesCodec,
-	}
-	chainDataFetcherCheckpoint = Table[struct{}, []byte]{
-		name: "chaindatafetcher checkpoint", db: MiscDB, key: fixedKey(chaindatafetcherCheckpointKey), codec: bytesCodec,
 	}
 	istanbulSnapshots = Table[common.Hash, []byte]{
 		name: "istanbul snapshot (legacy)", db: MiscDB, key: snapshotKey, codec: bytesCodec,

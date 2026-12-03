@@ -32,7 +32,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dgraph-io/badger"
 	"github.com/erigontech/erigon-lib/kaiatrie"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
@@ -40,7 +39,6 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/pkg/errors"
-	"github.com/syndtr/goleveldb/leveldb"
 )
 
 var (
@@ -269,8 +267,6 @@ type DBManager interface {
 	StartDBMigration(DBManager) error
 
 	// ChainDataFetcher checkpoint function
-	WriteChainDataFetcherCheckpoint(checkpoint uint64)
-	ReadChainDataFetcherCheckpoint() (uint64, error)
 
 	TryCatchUpWithPrimary() error
 
@@ -2479,30 +2475,6 @@ func (dbm *databaseManager) readRecentGovernanceIdx(count int) ([]uint64, error)
 		}
 		return idxHistory, nil
 	}
-}
-
-func (dbm *databaseManager) WriteChainDataFetcherCheckpoint(checkpoint uint64) {
-	if err := write(dbm, chainDataFetcherCheckpoint, struct{}{}, common.Int64ToByteBigEndian(checkpoint)); err != nil {
-		logger.Crit("Failed to wrtie chaindata fetcher checkpoint", "err", err)
-	}
-}
-
-func (dbm *databaseManager) ReadChainDataFetcherCheckpoint() (uint64, error) {
-	data, err := found(read(dbm, chainDataFetcherCheckpoint, struct{}{}))
-	if err != nil {
-		// if the key is not in the database, 0 is returned as the checkpoint
-		if err == leveldb.ErrNotFound || err == badger.ErrKeyNotFound ||
-			strings.Contains(err.Error(), "not found") { // memoryDB
-			return 0, nil
-		}
-		return 0, err
-	}
-	// in case that error is nil, but the data does not exist
-	if len(data) != 8 {
-		logger.Warn("the returned error is nil, but the data is wrong", "len(data)", len(data))
-		return 0, nil
-	}
-	return binary.BigEndian.Uint64(data), nil
 }
 
 func (dbm *databaseManager) NewSnapshotDBBatch() SnapshotDBBatch {
