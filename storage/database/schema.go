@@ -23,132 +23,23 @@
 package database
 
 import (
-	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
-	"math/big"
 
-	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/rlp"
 )
 
-// The fields below define the low level database schema prefixing.
-var (
-	// databaseVerisionKey tracks the current database version.
-	databaseVerisionKey = []byte("DatabaseVersion")
+// The functions below make the variable part of the keys of the tables of
+// storage (table.go), and decode their values.
 
-	// headHeaderKey tracks the latest know header's hash.
-	headHeaderKey = []byte("LastHeader")
-
-	// headBlockKey tracks the latest know full block's hash.
-	headBlockKey       = []byte("LastBlock")
-	headBlockBackupKey = []byte("LastBlockBackup")
-
-	// headFastBlockKey tracks the latest known incomplete block's hash during fast sync.
-	headFastBlockKey       = []byte("LastFast")
-	headFastBlockBackupKey = []byte("LastFastBackup")
-
-	// fastTrieProgressKey tracks the number of trie entries imported during fast sync.
-	fastTrieProgressKey = []byte("TrieSync")
-
-	validSectionKey = []byte("count")
-
-	sectionHeadKeyPrefix = []byte("shead")
-
-	// badBlockKey tracks the list of bad blocks seen by local
-	badBlockKey = []byte("InvalidBlock")
-
-	// Data item prefixes (use single byte to avoid mixing data types, avoid `i`, used for indexes).
-	headerPrefix       = []byte("h") // headerPrefix + num (uint64 big endian) + hash -> header
-	headerTDSuffix     = []byte("t") // headerPrefix + num (uint64 big endian) + hash + headerTDSuffix -> td
-	headerHashSuffix   = []byte("n") // headerPrefix + num (uint64 big endian) + headerHashSuffix -> hash
-	headerNumberPrefix = []byte("H") // headerNumberPrefix + hash -> num (uint64 big endian)
-
-	blockBodyPrefix     = []byte("b") // blockBodyPrefix + num (uint64 big endian) + hash -> block body
-	blockReceiptsPrefix = []byte("r") // blockReceiptsPrefix + num (uint64 big endian) + hash -> block receipts
-
-	txLookupPrefix = []byte("l")            // txLookupPrefix + hash -> transaction/receipt lookup metadata
-	configPrefix   = []byte("klay-config-") // config prefix for the db
-
-	// Chain index prefixes (use `i` + single byte to avoid mixing data types).
-	BloomBitsIndexPrefix = []byte("iB") // BloomBitsIndexPrefix is the data table of a chain indexer to track its progress
-
-	// bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash -> bloom bits
-	bloomBitsPrefix = []byte("B")
-
-	senderTxHashToTxHashPrefix = []byte("SenderTxHash")
-
-	databaseDirPrefix  = []byte("databaseDirectory")
-	migrationStatusKey = []byte("migrationStatus")
-
-	migrationOldDBPathKey = []byte("migrationOldDBPath")
-)
-
-// TxLookupEntry is a positional metadata to help looking up the data content of
-// a transaction or receipt given only its hash.
-type TxLookupEntry struct {
-	BlockHash  common.Hash
-	BlockIndex uint64
-	Index      uint64
-}
-
-// TxLookupKey = txLookupPrefix + hash
-func TxLookupKey(hash common.Hash) []byte {
-	return append(txLookupPrefix, hash.Bytes()...)
-}
-
-func SenderTxHashToTxHashKey(senderTxHash common.Hash) []byte {
-	return append(senderTxHashToTxHashPrefix, senderTxHash.Bytes()...)
-}
-
-// BloomBitsKey = bloomBitsPrefix + bitSectionHashKey(bit, section, hash)
-func BloomBitsKey(bit uint, section uint64, hash common.Hash) []byte {
-	return append(append([]byte{}, bloomBitsPrefix...), bitSectionHashKey(bit, section, hash)...)
-}
-
-// The functions below make the variable part of the keys of the tables
-// (table.go) of storage, and decode their values.
-
-// numberKey is the key of a block number: uint64 big endian.
+// numberKey is the key of a number: uint64 big endian.
 func numberKey(number uint64) []byte {
 	return common.Int64ToByteBigEndian(number)
 }
 
-// numHashKey is the key of the data of one block: number (uint64 big endian) +
-// hash.
-func numHashKey(number uint64, hash common.Hash) []byte {
-	return append(common.Int64ToByteBigEndian(number), hash.Bytes()...)
-}
-
-// bitSectionHashKey is the key of bloom bits: bit (uint16 big endian) + section
-// (uint64 big endian) + hash.
-func bitSectionHashKey(bit uint, section uint64, hash common.Hash) []byte {
-	key := make([]byte, 10, 10+common.HashLength)
-	binary.BigEndian.PutUint16(key, uint16(bit))
-	binary.BigEndian.PutUint64(key[2:], section)
-	return append(key, hash.Bytes()...)
-}
-
-var ()
-
 var errValueLength = errors.New("unexpected value length")
 
-func decodeHash(b []byte) (common.Hash, error)       { return common.BytesToHash(b), nil }
-func decodeAddress(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil }
-func decodeString(b []byte) (string, error)          { return string(b), nil }
-
-// decodeExactHash reads only values of exactly the hash length.
-func decodeExactHash(b []byte) (common.Hash, error) {
-	if len(b) != common.HashLength {
-		return common.Hash{}, errValueLength
-	}
-	return common.BytesToHash(b), nil
-}
-
-// decodeBigUint64 reads a uint64 stored as big.Int bytes.
-func decodeBigUint64(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil }
+func decodeString(b []byte) (string, error) { return string(b), nil }
 
 // decodeUint64BE reads a uint64 stored as 8 bytes, big endian.
 func decodeUint64BE(b []byte) (uint64, error) {
@@ -156,62 +47,4 @@ func decodeUint64BE(b []byte) (uint64, error) {
 		return 0, errValueLength
 	}
 	return binary.BigEndian.Uint64(b), nil
-}
-
-func encodeReceipt(r *types.Receipt) ([]byte, error) {
-	return rlp.EncodeToBytes((*types.ReceiptForStorage)(r))
-}
-
-func decodeReceipt(b []byte) (*types.Receipt, error) {
-	r := new(types.ReceiptForStorage)
-	if err := rlp.Decode(bytes.NewReader(b), r); err != nil {
-		return nil, err
-	}
-	return (*types.Receipt)(r), nil
-}
-
-// encodeReceipts stores the receipts of a block as the RLP list of their
-// storage form.
-func encodeReceipts(receipts types.Receipts) ([]byte, error) {
-	stored := make([]*types.ReceiptForStorage, len(receipts))
-	for i, r := range receipts {
-		stored[i] = (*types.ReceiptForStorage)(r)
-	}
-	return rlp.EncodeToBytes(stored)
-}
-
-func decodeReceipts(b []byte) (types.Receipts, error) {
-	var stored []*types.ReceiptForStorage
-	if err := rlp.DecodeBytes(b, &stored); err != nil {
-		return nil, err
-	}
-	receipts := make(types.Receipts, len(stored))
-	for i, r := range stored {
-		receipts[i] = (*types.Receipt)(r)
-	}
-	return receipts, nil
-}
-
-func decodeRLP[V any](b []byte) (V, error) {
-	var v V
-	err := rlp.DecodeBytes(b, &v)
-	return v, err
-}
-
-// decodeRLPPtr decodes into a new V.
-func decodeRLPPtr[V any](b []byte) (*V, error) {
-	v := new(V)
-	if err := rlp.Decode(bytes.NewReader(b), v); err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-// decodeJSONPtr decodes into a new V.
-func decodeJSONPtr[V any](b []byte) (*V, error) {
-	v := new(V)
-	if err := json.Unmarshal(b, v); err != nil {
-		return nil, err
-	}
-	return v, nil
 }

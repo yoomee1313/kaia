@@ -2156,7 +2156,7 @@ func testStakingInfoSync(t *testing.T, protocol int) {
 	stakedBlocks := make([]uint64, len(stakingInfos))
 	for blockHash, stakingInfo := range stakingInfos {
 		stakedBlocks = append(stakedBlocks, stakingInfo.BlockNum)
-		tester.stateDb.WriteCanonicalHash(blockHash, stakingInfo.BlockNum)
+		blockchain.WriteCanonicalHash(tester.stateDb, blockHash, stakingInfo.BlockNum)
 	}
 
 	// check staking information is not stored in database
@@ -2196,7 +2196,7 @@ func newRecoveryTester(t *testing.T) *downloadTester {
 		t.Fatal(err)
 	}
 	for hash, info := range stakingInfos {
-		tester.stateDb.WriteCanonicalHash(hash, info.BlockNum)
+		blockchain.WriteCanonicalHash(tester.stateDb, hash, info.BlockNum)
 	}
 	// Pending blocks become [4, 8].
 	if err := tester.downloader.SyncStakingInfo("requested", 9, 9); err != nil {

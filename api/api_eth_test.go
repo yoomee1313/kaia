@@ -984,13 +984,9 @@ func TestEthAPI_GetTransactionByBlockHashAndIndex(t *testing.T) {
 // TestEthAPI_GetTransactionByHash tests GetTransactionByHash.
 func TestEthAPI_GetTransactionByHash(t *testing.T) {
 	mockCtrl, mockBackend, api := testInitForEthApi(t)
-	block, txs, txHashMap, _, _ := createTestData(t, nil)
+	block, txs, _, _, _ := createTestData(t, nil)
 
-	// Define queryFromPool for ReadTxAndLookupInfo function return tx from hash map.
-	// MockDatabaseManager will initiate data with txHashMap, block and queryFromPool.
-	// If queryFromPool is true, MockDatabaseManager will return nil to query transactions from transaction pool,
-	// otherwise return a transaction from txHashMap.
-	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: false}
+	mockDBManager := newTxLookupDB(block, false)
 
 	// Mock Backend functions.
 	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
@@ -1014,11 +1010,7 @@ func TestEthAPI_GetTransactionByHashFromPool(t *testing.T) {
 	mockCtrl, mockBackend, api := testInitForEthApi(t)
 	block, txs, txHashMap, _, _ := createTestData(t, nil)
 
-	// Define queryFromPool for ReadTxAndLookupInfo function return nil.
-	// MockDatabaseManager will initiate data with txHashMap, block and queryFromPool.
-	// If queryFromPool is true, MockDatabaseManager will return nil to query transactions from transaction pool,
-	// otherwise return a transaction from txHashMap.
-	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: true}
+	mockDBManager := newTxLookupDB(block, true)
 
 	// Mock Backend functions.
 	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
@@ -2383,27 +2375,16 @@ func createReceipt(t *testing.T, tx *types.Transaction, gasUsed uint64) *types.R
 	return rct
 }
 
-// MockDatabaseManager is a mock of database.DBManager interface for overriding the ReadTxAndLookupInfo function.
-type MockDatabaseManager struct {
-	database.DBManager
-
-	txHashMap     map[common.Hash]*types.Transaction
-	blockData     *types.Block
-	queryFromPool bool
-}
-
-// GetTxLookupInfoAndReceipt retrieves a tx and lookup info and receipt for a given transaction hash.
-func (dbm *MockDatabaseManager) ReadTxAndLookupInfo(hash common.Hash) (*types.Transaction, common.Hash, uint64, uint64) {
-	// If queryFromPool, return nil to query from pool after this function
-	if dbm.queryFromPool {
-		return nil, common.Hash{}, 0, 0
+// newTxLookupDB returns a database with block and the lookup entries of its
+// transactions, or an empty one if queryFromPool, for which the transactions
+// are looked up in the transaction pool.
+func newTxLookupDB(block *types.Block, queryFromPool bool) database.DBManager {
+	db := database.NewMemoryDBManager()
+	if !queryFromPool {
+		blockchain.WriteBlock(db, block)
+		blockchain.WriteTxLookupEntries(db, block)
 	}
-
-	txFromHashMap := dbm.txHashMap[hash]
-	if txFromHashMap == nil {
-		return nil, common.Hash{}, 0, 0
-	}
-	return txFromHashMap, dbm.blockData.Hash(), dbm.blockData.NumberU64(), txFromHashMap.Nonce()
+	return db
 }
 
 // MockWallet is a mock of accounts.Wallet interface for overriding the Accounts function.
@@ -2800,13 +2781,9 @@ func TestEthTransactionArgs_setDefaults(t *testing.T) {
 
 func TestEthAPI_GetRawTransactionByHash(t *testing.T) {
 	mockCtrl, mockBackend, api := testInitForEthApi(t)
-	block, txs, txHashMap, _, _ := createEthereumTypedTestData(t, nil)
+	block, txs, _, _, _ := createEthereumTypedTestData(t, nil)
 
-	// Define queryFromPool for ReadTxAndLookupInfo function return tx from hash map.
-	// MockDatabaseManager will initiate data with txHashMap, block and queryFromPool.
-	// If queryFromPool is true, MockDatabaseManager will return nil to query transactions from transaction pool,
-	// otherwise return a transaction from txHashMap.
-	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: false}
+	mockDBManager := newTxLookupDB(block, false)
 
 	// Mock Backend functions.
 	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())

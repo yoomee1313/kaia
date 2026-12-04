@@ -675,7 +675,7 @@ func (api *UnsafeAPI) TraceBlockFromFile(ctx context.Context, file string, confi
 // EVM against a block pulled from the pool of bad ones and returns them as a JSON
 // object.
 func (api *API) TraceBadBlock(ctx context.Context, hash common.Hash, config *TraceConfig) ([]*txTraceResult, error) {
-	blocks, err := api.backend.ChainDB().ReadAllBadBlocks()
+	blocks, err := blockchain.ReadAllBadBlocks(api.backend.ChainDB())
 	if err != nil {
 		return nil, err
 	}
@@ -702,7 +702,7 @@ func (api *UnsafeAPI) StandardTraceBlockToFile(ctx context.Context, hash common.
 // execution of EVM against a block pulled from the pool of bad ones to the
 // local file system and returns a list of files to the caller.
 func (api *UnsafeAPI) StandardTraceBadBlockToFile(ctx context.Context, hash common.Hash, config *StdTraceConfig) ([]string, error) {
-	blocks, err := api.backend.ChainDB().ReadAllBadBlocks()
+	blocks, err := blockchain.ReadAllBadBlocks(api.backend.ChainDB())
 	if err != nil {
 		return nil, err
 	}

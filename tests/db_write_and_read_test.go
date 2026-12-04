@@ -86,19 +86,19 @@ func testWriteAndReadCanonicalHash(t *testing.T, dbManager database.DBManager) {
 	hash2 := common.HexToHash("222")
 
 	// 1. Before write, empty hash should be returned.
-	assert.Equal(t, common.Hash{}, dbManager.ReadCanonicalHash(111))
+	assert.Equal(t, common.Hash{}, blockchain.ReadCanonicalHash(dbManager, 111))
 
 	// 2. After write, written hash should be returned.
-	dbManager.WriteCanonicalHash(hash1, 111)
-	assert.Equal(t, hash1, dbManager.ReadCanonicalHash(111))
+	blockchain.WriteCanonicalHash(dbManager, hash1, 111)
+	assert.Equal(t, hash1, blockchain.ReadCanonicalHash(dbManager, 111))
 
 	// 3. After overwrite, overwritten hash should be returned.
-	dbManager.WriteCanonicalHash(hash2, 111)
-	assert.Equal(t, hash2, dbManager.ReadCanonicalHash(111))
+	blockchain.WriteCanonicalHash(dbManager, hash2, 111)
+	assert.Equal(t, hash2, blockchain.ReadCanonicalHash(dbManager, 111))
 
 	// 4. After delete, empty hash should be returned.
-	dbManager.DeleteCanonicalHash(111)
-	assert.Equal(t, common.Hash{}, dbManager.ReadCanonicalHash(111))
+	blockchain.DeleteCanonicalHash(dbManager, 111)
+	assert.Equal(t, common.Hash{}, blockchain.ReadCanonicalHash(dbManager, 111))
 }
 
 func testWriteAndReadHeaderHash(t *testing.T, dbManager database.DBManager) {
@@ -106,15 +106,15 @@ func testWriteAndReadHeaderHash(t *testing.T, dbManager database.DBManager) {
 	hash2 := common.HexToHash("222")
 
 	// 1. Before write, empty hash should be returned.
-	assert.Equal(t, common.Hash{}, dbManager.ReadHeadHeaderHash())
+	assert.Equal(t, common.Hash{}, blockchain.ReadHeadHeaderHash(dbManager))
 
 	// 2. After write, written hash should be returned.
-	dbManager.WriteHeadHeaderHash(hash1)
-	assert.Equal(t, hash1, dbManager.ReadHeadHeaderHash())
+	blockchain.WriteHeadHeaderHash(dbManager, hash1)
+	assert.Equal(t, hash1, blockchain.ReadHeadHeaderHash(dbManager))
 
 	// 3. After overwrite, overwritten hash should be returned.
-	dbManager.WriteHeadHeaderHash(hash2)
-	assert.Equal(t, hash2, dbManager.ReadHeadHeaderHash())
+	blockchain.WriteHeadHeaderHash(dbManager, hash2)
+	assert.Equal(t, hash2, blockchain.ReadHeadHeaderHash(dbManager))
 
 	// 4. Delete operation is not supported.
 }
@@ -124,15 +124,15 @@ func testWriteAndReadBlockHash(t *testing.T, dbManager database.DBManager) {
 	hash2 := common.HexToHash("222")
 
 	// 1. Before write, empty hash should be returned.
-	assert.Equal(t, common.Hash{}, dbManager.ReadHeadBlockHash())
+	assert.Equal(t, common.Hash{}, blockchain.ReadHeadBlockHash(dbManager))
 
 	// 2. After write, written hash should be returned.
-	dbManager.WriteHeadBlockHash(hash1)
-	assert.Equal(t, hash1, dbManager.ReadHeadBlockHash())
+	blockchain.WriteHeadBlockHash(dbManager, hash1)
+	assert.Equal(t, hash1, blockchain.ReadHeadBlockHash(dbManager))
 
 	// 3. After overwrite, overwritten hash should be returned.
-	dbManager.WriteHeadBlockHash(hash2)
-	assert.Equal(t, hash2, dbManager.ReadHeadBlockHash())
+	blockchain.WriteHeadBlockHash(dbManager, hash2)
+	assert.Equal(t, hash2, blockchain.ReadHeadBlockHash(dbManager))
 
 	// 4. Delete operation is not supported.
 }
@@ -142,30 +142,30 @@ func testWriteAndReadFastBlockHash(t *testing.T, dbManager database.DBManager) {
 	hash2 := common.HexToHash("222")
 
 	// 1. Before write, empty hash should be returned.
-	assert.Equal(t, common.Hash{}, dbManager.ReadHeadFastBlockHash())
+	assert.Equal(t, common.Hash{}, blockchain.ReadHeadFastBlockHash(dbManager))
 
 	// 2. After write, written hash should be returned.
-	dbManager.WriteHeadFastBlockHash(hash1)
-	assert.Equal(t, hash1, dbManager.ReadHeadFastBlockHash())
+	blockchain.WriteHeadFastBlockHash(dbManager, hash1)
+	assert.Equal(t, hash1, blockchain.ReadHeadFastBlockHash(dbManager))
 
 	// 3. After overwrite, overwritten hash should be returned.
-	dbManager.WriteHeadFastBlockHash(hash2)
-	assert.Equal(t, hash2, dbManager.ReadHeadFastBlockHash())
+	blockchain.WriteHeadFastBlockHash(dbManager, hash2)
+	assert.Equal(t, hash2, blockchain.ReadHeadFastBlockHash(dbManager))
 
 	// 4. Delete operation is not supported.
 }
 
 func testWriteAndReadFastTrieProgress(t *testing.T, dbManager database.DBManager) {
 	// 1. Before write, empty hash should be returned.
-	assert.Equal(t, uint64(0), dbManager.ReadFastTrieProgress())
+	assert.Equal(t, uint64(0), blockchain.ReadFastTrieProgress(dbManager))
 
 	// 2. After write, written hash should be returned.
-	dbManager.WriteFastTrieProgress(111)
-	assert.Equal(t, uint64(111), dbManager.ReadFastTrieProgress())
+	blockchain.WriteFastTrieProgress(dbManager, 111)
+	assert.Equal(t, uint64(111), blockchain.ReadFastTrieProgress(dbManager))
 
 	// 3. After overwrite, overwritten hash should be returned.
-	dbManager.WriteFastTrieProgress(222)
-	assert.Equal(t, uint64(222), dbManager.ReadFastTrieProgress())
+	blockchain.WriteFastTrieProgress(dbManager, 222)
+	assert.Equal(t, uint64(222), blockchain.ReadFastTrieProgress(dbManager))
 
 	// 4. Delete operation is not supported.
 }
@@ -174,17 +174,17 @@ func testWriteAndReadHeader(t *testing.T, dbManager database.DBManager) {
 	hash, blockNum, header := generateHeaderWithBlockNum(111)
 
 	// 1. Before write, nil header should be returned.
-	assert.Equal(t, (*types.Header)(nil), dbManager.ReadHeader(hash, blockNum))
+	assert.Equal(t, (*types.Header)(nil), blockchain.ReadHeader(dbManager, hash, blockNum))
 
 	// 2. After write, written header should be returned.
-	dbManager.WriteHeader(header)
-	assert.Equal(t, header, dbManager.ReadHeader(hash, blockNum))
+	blockchain.WriteHeader(dbManager, header)
+	assert.Equal(t, header, blockchain.ReadHeader(dbManager, hash, blockNum))
 
 	// 3. Overwriting header with identical hash and blockNumber is not possible.
 
 	// 4. After delete, deleted header should not be returned.
-	dbManager.DeleteHeader(hash, blockNum)
-	assert.Equal(t, (*types.Header)(nil), dbManager.ReadHeader(hash, blockNum))
+	blockchain.DeleteHeader(dbManager, hash, blockNum)
+	assert.Equal(t, (*types.Header)(nil), blockchain.ReadHeader(dbManager, hash, blockNum))
 }
 
 func testWriteAndReadTd(t *testing.T, dbManager database.DBManager) {
@@ -195,19 +195,19 @@ func testWriteAndReadTd(t *testing.T, dbManager database.DBManager) {
 	td2 := new(big.Int).SetUint64(222)
 
 	// 1. Before write, empty td should be returned.
-	assert.Equal(t, (*big.Int)(nil), dbManager.ReadTd(hash1, blockNumber1))
+	assert.Equal(t, (*big.Int)(nil), blockchain.ReadTd(dbManager, hash1, blockNumber1))
 
 	// 2. After write, written td should be returned.
-	dbManager.WriteTd(hash1, blockNumber1, td1)
-	assert.Equal(t, td1, dbManager.ReadTd(hash1, blockNumber1))
+	blockchain.WriteTd(dbManager, hash1, blockNumber1, td1)
+	assert.Equal(t, td1, blockchain.ReadTd(dbManager, hash1, blockNumber1))
 
 	// 3. After overwrite, overwritten td should be returned.
-	dbManager.WriteTd(hash1, blockNumber1, td2)
-	assert.Equal(t, td2, dbManager.ReadTd(hash1, blockNumber1))
+	blockchain.WriteTd(dbManager, hash1, blockNumber1, td2)
+	assert.Equal(t, td2, blockchain.ReadTd(dbManager, hash1, blockNumber1))
 
 	// 4. After delete, deleted td should not be returned.
-	dbManager.DeleteTd(hash1, blockNumber1)
-	assert.Equal(t, (*big.Int)(nil), dbManager.ReadTd(hash1, blockNumber1))
+	blockchain.DeleteTd(dbManager, hash1, blockNumber1)
+	assert.Equal(t, (*big.Int)(nil), blockchain.ReadTd(dbManager, hash1, blockNumber1))
 }
 
 func testWriteAndReadReceipts(t *testing.T, dbManager database.DBManager) {
@@ -221,11 +221,11 @@ func testWriteAndReadReceipts(t *testing.T, dbManager database.DBManager) {
 	blockNumber := uint64(111)
 
 	// 1. Before write, nil should be returned.
-	assert.Equal(t, (types.Receipts)(nil), dbManager.ReadReceipts(hash, blockNumber))
+	assert.Equal(t, (types.Receipts)(nil), blockchain.ReadReceipts(dbManager, hash, blockNumber))
 
 	// 2. After write, written receipts should be returned.
-	dbManager.WriteReceipts(hash, blockNumber, receipts)
-	receiptsFromDB := dbManager.ReadReceipts(hash, blockNumber)
+	blockchain.WriteReceipts(dbManager, hash, blockNumber, receipts)
+	receiptsFromDB := blockchain.ReadReceipts(dbManager, hash, blockNumber)
 	assert.Equal(t, len(receipts), len(receiptsFromDB))
 	assert.Equal(t, receipts, receiptsFromDB)
 
@@ -235,14 +235,14 @@ func testWriteAndReadReceipts(t *testing.T, dbManager database.DBManager) {
 		generateReceipt(555),
 		generateReceipt(666),
 	}
-	dbManager.WriteReceipts(hash, blockNumber, receipts2)
-	receiptsFromDB = dbManager.ReadReceipts(hash, blockNumber)
+	blockchain.WriteReceipts(dbManager, hash, blockNumber, receipts2)
+	receiptsFromDB = blockchain.ReadReceipts(dbManager, hash, blockNumber)
 	assert.Equal(t, receipts2, receiptsFromDB)
 	assert.NotEqual(t, receipts, receiptsFromDB)
 
 	// 4. After delete, nil should be returned.
-	dbManager.DeleteReceipts(hash, blockNumber)
-	assert.Equal(t, (types.Receipts)(nil), dbManager.ReadReceipts(hash, blockNumber))
+	blockchain.DeleteReceipts(dbManager, hash, blockNumber)
+	assert.Equal(t, (types.Receipts)(nil), blockchain.ReadReceipts(dbManager, hash, blockNumber))
 }
 
 func testWriteAndReadBlock(t *testing.T, dbManager database.DBManager) {
@@ -256,21 +256,21 @@ func testWriteAndReadBlock(t *testing.T, dbManager database.DBManager) {
 	block := types.NewBlock(header, body.Transactions, receipts)
 
 	// 1. Before write, nil should be returned.
-	assert.Equal(t, (*types.Block)(nil), dbManager.ReadBlock(hash, blockNum))
+	assert.Equal(t, (*types.Block)(nil), blockchain.ReadBlock(dbManager, hash, blockNum))
 
 	// 2. After write, written block should be returned.
-	dbManager.WriteBlock(block)
-	blockFromDB := dbManager.ReadBlock(block.Hash(), block.NumberU64())
+	blockchain.WriteBlock(dbManager, block)
+	blockFromDB := blockchain.ReadBlock(dbManager, block.Hash(), block.NumberU64())
 	assert.Equal(t, block.Header(), blockFromDB.Header())
 	assert.Equal(t, block.Transactions()[0].Hash(), blockFromDB.Transactions()[0].Hash())
 
 	// 3. Overwriting block with exact hash and blockNumber is not possible.
 
 	// 4. After delete, nil should be returned.
-	dbManager.DeleteHeader(block.Hash(), block.NumberU64())
-	dbManager.DeleteBody(block.Hash(), block.NumberU64())
-	dbManager.ClearBlockChainCache()
-	assert.Equal(t, (*types.Block)(nil), dbManager.ReadBlock(hash, blockNum))
+	blockchain.DeleteHeader(dbManager, block.Hash(), block.NumberU64())
+	blockchain.DeleteBody(dbManager, block.Hash(), block.NumberU64())
+	blockchain.ClearBlockChainCache(dbManager)
+	assert.Equal(t, (*types.Block)(nil), blockchain.ReadBlock(dbManager, hash, blockNum))
 }
 
 func testWriteAndReadIstanbulSnapshot(t *testing.T, dbManager database.DBManager) {

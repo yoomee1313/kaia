@@ -66,8 +66,8 @@ func (cn *CN) startBloomHandlers() {
 					task := <-request
 					task.Bitsets = make([][]byte, len(task.Sections))
 					for i, section := range task.Sections {
-						head := cn.chainDB.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						if compVector, err := cn.chainDB.ReadBloomBits(task.Bit, section, head); err == nil {
+						head := blockchain.ReadCanonicalHash(cn.chainDB, (section+1)*params.BloomBitsBlocks-1)
+						if compVector, err := blockchain.ReadBloomBits(cn.chainDB, task.Bit, section, head); err == nil {
 							if blob, err := bitutil.DecompressBytes(compVector, int(params.BloomBitsBlocks)/8); err == nil {
 								task.Bitsets[i] = blob
 							} else {
@@ -135,7 +135,7 @@ func (b *BloomIndexer) Process(header *types.Header) {
 // Commit implements blockchain.ChainIndexerBackend, finalizing the bloom section and
 // writing it out into the database.
 func (b *BloomIndexer) Commit() error {
-	batch := b.db.NewBatch(database.MiscDB)
+	batch := b.db.Table(database.BloomBits).NewBatch()
 	defer batch.Release()
 
 	for i := range types.BloomBitLength {
@@ -143,7 +143,7 @@ func (b *BloomIndexer) Commit() error {
 		if err != nil {
 			return err
 		}
-		err = batch.Put(database.BloomBitsKey(uint(i), b.section, b.head), bitutil.CompressBytes(bits))
+		err = batch.Put(blockchain.BloomBitsKey(uint(i), b.section, b.head), bitutil.CompressBytes(bits))
 		if err != nil {
 			logger.Crit("Failed to store bloom bits", "err", err)
 		}

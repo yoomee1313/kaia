@@ -26,7 +26,7 @@ import (
 
 func TestTables(t *testing.T) {
 	dbm := NewMemoryDBManager()
-	db := dbm.Table(canonicalHashes)
+	db := dbm.Table(CanonicalHashes)
 	n := numberKey(1)
 
 	_, err := db.Get(n)
@@ -54,13 +54,13 @@ func TestTables(t *testing.T) {
 
 	// a key that does not fit the layout
 	assert.Error(t, db.Put([]byte{1}, []byte{7}))
-	_, err = dbm.Table(headHeaderHash).Get([]byte{1})
+	_, err = dbm.Table(HeadHeaderHash).Get([]byte{1})
 	assert.Error(t, err)
 }
 
 func TestTableBatch(t *testing.T) {
 	dbm := NewMemoryDBManager()
-	db := dbm.Table(canonicalHashes)
+	db := dbm.Table(CanonicalHashes)
 
 	batch := db.NewBatch()
 	require.NoError(t, batch.Put(numberKey(1), []byte{1}))
@@ -88,14 +88,14 @@ func TestTableIterator(t *testing.T) {
 	dbm := NewMemoryDBManager()
 	var hash common.Hash
 
-	// headers, canonical hashes and total block scores share the prefix "h"
+	// Headers, canonical hashes and total block scores share the prefix "h"
 	for i := uint64(1); i <= 3; i++ {
-		require.NoError(t, dbm.Table(canonicalHashes).Put(numberKey(i), []byte{byte(i)}))
-		require.NoError(t, dbm.Table(headers).Put(numHashKey(i, hash), []byte{0xff}))
-		require.NoError(t, dbm.Table(totalBlockScores).Put(numHashKey(i, hash), []byte{0xfe}))
+		require.NoError(t, dbm.Table(CanonicalHashes).Put(numberKey(i), []byte{byte(i)}))
+		require.NoError(t, dbm.Table(Headers).Put(testNumHashKey(i, hash), []byte{0xff}))
+		require.NoError(t, dbm.Table(TotalBlockScores).Put(testNumHashKey(i, hash), []byte{0xfe}))
 	}
 
-	it := dbm.Table(canonicalHashes).NewIterator(nil, numberKey(2))
+	it := dbm.Table(CanonicalHashes).NewIterator(nil, numberKey(2))
 	defer it.Release()
 	var keys [][]byte
 	var values []byte
@@ -143,6 +143,12 @@ func TestTablesBatch(t *testing.T) {
 	assert.Equal(t, hash[:], v)
 
 	// tables of another directory
-	assert.Panics(t, func() { dbm.NewTablesBatch(AccountSnapshots, headers) })
-	assert.Panics(t, func() { batch.Table(headers) })
+	assert.Panics(t, func() { dbm.NewTablesBatch(AccountSnapshots, Headers) })
+	assert.Panics(t, func() { batch.Table(Headers) })
+}
+
+// testNumHashKey is the key of the data of one block: number (uint64 big
+// endian) + hash.
+func testNumHashKey(number uint64, hash common.Hash) []byte {
+	return append(numberKey(number), hash.Bytes()...)
 }

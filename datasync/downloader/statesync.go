@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto/sha3"
@@ -613,6 +614,6 @@ func (s *stateSync) updateStats(written, duplicate, unexpected int, duration tim
 		logger.Info("Imported new state entries", "count", written, "elapsed", common.PrettyDuration(duration), "processed", s.d.syncStatsState.processed, "pending", s.d.syncStatsState.pending, "trieretry", len(s.trieTasks), "coderetry", len(s.codeTasks), "duplicate", s.d.syncStatsState.duplicate, "unexpected", s.d.syncStatsState.unexpected)
 	}
 	if written > 0 {
-		s.d.stateDB.WriteFastTrieProgress(s.d.syncStatsState.processed)
+		blockchain.WriteFastTrieProgress(s.d.stateDB, s.d.syncStatsState.processed)
 	}
 }

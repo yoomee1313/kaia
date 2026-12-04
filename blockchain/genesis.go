@@ -179,9 +179,9 @@ func (o *ChainOverrides) apply(cfg *params.ChainConfig) error {
 
 // findBlockWithState returns the latest block with state.
 func findBlockWithState(db database.DBManager) *types.Block {
-	headBlock := db.ReadBlockByHash(db.ReadHeadBlockHash())
+	headBlock := ReadBlockByHash(db, ReadHeadBlockHash(db))
 	if headBlock == nil {
-		headBlock = db.ReadBlockByHash(db.ReadHeadBlockBackupHash())
+		headBlock = ReadBlockByHash(db, ReadHeadBlockBackupHash(db))
 		if headBlock == nil {
 			logger.Crit("failed to read head block by head block hash")
 		}
@@ -194,7 +194,7 @@ func findBlockWithState(db database.DBManager) *types.Block {
 				"headBlockNum", headBlock.NumberU64(),
 				"headBlockHash", headBlock.Hash().String(), "headBlockRoot", headBlock.Root().String())
 		}
-		headBlock = db.ReadBlockByNumber(headBlock.NumberU64() - 1)
+		headBlock = ReadBlockByNumber(db, headBlock.NumberU64()-1)
 		if headBlock == nil {
 			logger.Crit("failed to read previous block by head block number")
 		}
@@ -229,7 +229,7 @@ func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, over
 	}
 
 	// Just commit the new block if there is no ghash genesis block.
-	ghash := db.ReadCanonicalHash(0)
+	ghash := ReadCanonicalHash(db, 0)
 	if (ghash == common.Hash{}) {
 		if genesis == nil {
 			logger.Info("Writing default Mainnet genesis block")
@@ -274,7 +274,7 @@ func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, over
 		}
 	}
 
-	storedCfg, err := db.ReadChainConfig(ghash)
+	storedCfg, err := ReadChainConfig(db, ghash)
 	if err != nil {
 		logger.Crit("Failed to read chain config", "err", err)
 	}
@@ -325,7 +325,7 @@ func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, over
 
 	// Check config compatibility and write the config. Compatibility errors
 	// are returned to the caller unless we're already at block zero.
-	height := db.ReadHeaderNumber(db.ReadHeadHeaderHash())
+	height := ReadHeaderNumber(db, ReadHeadHeaderHash(db))
 	if height == nil {
 		return nil, common.Hash{}, errors.New("missing block number for head header hash")
 	}
@@ -333,7 +333,7 @@ func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, over
 	if compatErr != nil && *height != 0 && compatErr.RewindTo != 0 {
 		return newCfg, ghash, compatErr
 	}
-	db.WriteChainConfig(ghash, newCfg)
+	WriteChainConfig(db, ghash, newCfg)
 	return newCfg, ghash, nil
 }
 
@@ -451,12 +451,12 @@ func (g *Genesis) Commit(baseStateRoot common.Hash, db database.DBManager) (*typ
 	if block.Number().Sign() != 0 {
 		return nil, fmt.Errorf("can't commit genesis block with number > 0")
 	}
-	db.WriteTd(block.Hash(), block.NumberU64(), g.BlockScore)
-	db.WriteBlock(block)
-	db.WriteReceipts(block.Hash(), block.NumberU64(), nil)
-	db.WriteCanonicalHash(block.Hash(), block.NumberU64())
-	db.WriteHeadBlockHash(block.Hash())
-	db.WriteHeadHeaderHash(block.Hash())
+	WriteTd(db, block.Hash(), block.NumberU64(), g.BlockScore)
+	WriteBlock(db, block)
+	WriteReceipts(db, block.Hash(), block.NumberU64(), nil)
+	WriteCanonicalHash(db, block.Hash(), block.NumberU64())
+	WriteHeadBlockHash(db, block.Hash())
+	WriteHeadHeaderHash(db, block.Hash())
 
 	config := g.Config
 	if config == nil {
@@ -465,7 +465,7 @@ func (g *Genesis) Commit(baseStateRoot common.Hash, db database.DBManager) (*typ
 	if err := config.CheckConfigForkOrder(); err != nil {
 		return nil, err
 	}
-	db.WriteChainConfig(block.Hash(), config)
+	WriteChainConfig(db, block.Hash(), config)
 	return block, nil
 }
 

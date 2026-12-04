@@ -210,7 +210,7 @@ func (b *SimulatedBackend) TransactionReceipt(_ context.Context, txHash common.H
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	receipt, _, _, _ := b.database.ReadReceipt(txHash)
+	receipt, _, _, _ := blockchain.ReadReceipt(b.database, txHash)
 	return receipt, nil
 }
 
@@ -226,7 +226,7 @@ func (b *SimulatedBackend) TransactionByHash(ctx context.Context, txHash common.
 	if tx != nil {
 		return tx, true, nil
 	}
-	tx, _, _, _ = b.database.ReadTxAndLookupInfo(txHash)
+	tx, _, _, _ = blockchain.ReadTxAndLookupInfo(b.database, txHash)
 	if tx != nil {
 		return tx, false, nil
 	}

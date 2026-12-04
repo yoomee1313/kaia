@@ -913,7 +913,7 @@ func (api *EthAPI) GetTransactionByHash(ctx context.Context, hash common.Hash) (
 	txpoolAPI := api.kaiaTransactionAPI.b
 
 	// Try to return an already finalized transaction
-	if tx, blockHash, blockNumber, index := txpoolAPI.ChainDB().ReadTxAndLookupInfo(hash); tx != nil {
+	if tx, blockHash, blockNumber, index := blockchain.ReadTxAndLookupInfo(txpoolAPI.ChainDB(), hash); tx != nil {
 		block, err := txpoolAPI.BlockByHash(ctx, blockHash)
 		if err != nil {
 			return nil, err

@@ -30,6 +30,7 @@ import (
 	"math/big"
 
 	"github.com/kaiachain/kaia/accounts"
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
@@ -121,7 +122,7 @@ func (s *KaiaTransactionAPI) GetTransactionCount(ctx context.Context, address co
 }
 
 func (s *KaiaTransactionAPI) GetTransactionBySenderTxHash(ctx context.Context, senderTxHash common.Hash) map[string]interface{} {
-	txhash := s.b.ChainDB().ReadTxHashFromSenderTxHash(senderTxHash)
+	txhash := blockchain.ReadTxHashFromSenderTxHash(s.b.ChainDB(), senderTxHash)
 	if common.EmptyHash(txhash) {
 		txhash = senderTxHash
 	}
@@ -131,7 +132,7 @@ func (s *KaiaTransactionAPI) GetTransactionBySenderTxHash(ctx context.Context, s
 // GetTransactionByHash returns the transaction for the given hash
 func (s *KaiaTransactionAPI) GetTransactionByHash(ctx context.Context, hash common.Hash) map[string]interface{} {
 	// Try to return an already finalized transaction
-	if tx, blockHash, blockNumber, index := s.b.ChainDB().ReadTxAndLookupInfo(hash); tx != nil {
+	if tx, blockHash, blockNumber, index := blockchain.ReadTxAndLookupInfo(s.b.ChainDB(), hash); tx != nil {
 		header, err := s.b.HeaderByHash(ctx, blockHash)
 		if err != nil {
 			return nil
@@ -151,7 +152,7 @@ func (s *KaiaTransactionAPI) GetDecodedAnchoringTransactionByHash(ctx context.Co
 	var tx *types.Transaction
 
 	// Try to return an already finalized transaction
-	if tx, _, _, _ = s.b.ChainDB().ReadTxAndLookupInfo(hash); tx != nil {
+	if tx, _, _, _ = blockchain.ReadTxAndLookupInfo(s.b.ChainDB(), hash); tx != nil {
 		goto decode
 	}
 
@@ -193,7 +194,7 @@ func (s *KaiaTransactionAPI) GetRawTransactionByHash(ctx context.Context, hash c
 	var tx *types.Transaction
 
 	// Retrieve a finalized transaction, or a pooled otherwise
-	if tx, _, _, _ = s.b.ChainDB().ReadTxAndLookupInfo(hash); tx == nil {
+	if tx, _, _, _ = blockchain.ReadTxAndLookupInfo(s.b.ChainDB(), hash); tx == nil {
 		if tx = s.b.GetPoolTransaction(hash); tx == nil {
 			// Transaction not found anywhere, abort
 			return nil, nil
@@ -251,7 +252,7 @@ func RpcOutputReceipt(header *types.Header, tx *types.Transaction, blockHash com
 }
 
 func (s *KaiaTransactionAPI) GetTransactionReceiptBySenderTxHash(ctx context.Context, senderTxHash common.Hash) (map[string]interface{}, error) {
-	txhash := s.b.ChainDB().ReadTxHashFromSenderTxHash(senderTxHash)
+	txhash := blockchain.ReadTxHashFromSenderTxHash(s.b.ChainDB(), senderTxHash)
 	if common.EmptyHash(txhash) {
 		txhash = senderTxHash
 	}

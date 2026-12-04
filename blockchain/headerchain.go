@@ -89,10 +89,10 @@ func NewHeaderChain(chainDB database.DBManager, config *params.ChainConfig, seal
 	}
 
 	hc.currentHeader.Store(hc.genesisHeader)
-	if head := chainDB.ReadHeadBlockHash(); head != (common.Hash{}) {
+	if head := ReadHeadBlockHash(chainDB); head != (common.Hash{}) {
 		if chead := hc.GetHeaderByHash(head); chead != nil {
 			hc.currentHeader.Store(chead)
-		} else if head := chainDB.ReadHeadBlockBackupHash(); head != (common.Hash{}) {
+		} else if head := ReadHeadBlockBackupHash(chainDB); head != (common.Hash{}) {
 			if chead := hc.GetHeaderByHash(head); chead != nil {
 				hc.currentHeader.Store(chead)
 			}
@@ -106,7 +106,7 @@ func NewHeaderChain(chainDB database.DBManager, config *params.ChainConfig, seal
 // GetBlockNumber retrieves the block number belonging to the given hash
 // from the cache or database
 func (hc *HeaderChain) GetBlockNumber(hash common.Hash) *uint64 {
-	return hc.chainDB.ReadHeaderNumber(hash)
+	return ReadHeaderNumber(hc.chainDB, hash)
 }
 
 // WriteHeader writes a header into the local chain, given that its parent is
@@ -136,7 +136,7 @@ func (hc *HeaderChain) WriteHeader(header *types.Header) (status WriteStatus, er
 
 	// Irrelevant of the canonical status, write the td and header to the database
 	hc.WriteTd(hash, number, externTd)
-	hc.chainDB.WriteHeader(header)
+	WriteHeader(hc.chainDB, header)
 
 	// TODO-Klaytn-Issue264 If we are using istanbul BFT, then we always have a canonical chain.
 	//         Later we may be able to refine below code.
@@ -147,11 +147,11 @@ func (hc *HeaderChain) WriteHeader(header *types.Header) (status WriteStatus, er
 	if externTd.Cmp(localTd) > 0 || (externTd.Cmp(localTd) == 0 && mrand.Float64() < 0.5) {
 		// Delete any canonical number assignments above the new head
 		for i := number + 1; ; i++ {
-			hash := hc.chainDB.ReadCanonicalHash(i)
+			hash := ReadCanonicalHash(hc.chainDB, i)
 			if hash == (common.Hash{}) {
 				break
 			}
-			hc.chainDB.DeleteCanonicalHash(i)
+			DeleteCanonicalHash(hc.chainDB, i)
 		}
 		// Overwrite any stale canonical number assignments
 		var (
@@ -159,16 +159,16 @@ func (hc *HeaderChain) WriteHeader(header *types.Header) (status WriteStatus, er
 			headNumber = header.Number.Uint64() - 1
 			headHeader = hc.GetHeader(headHash, headNumber)
 		)
-		for hc.chainDB.ReadCanonicalHash(headNumber) != headHash {
-			hc.chainDB.WriteCanonicalHash(headHash, headNumber)
+		for ReadCanonicalHash(hc.chainDB, headNumber) != headHash {
+			WriteCanonicalHash(hc.chainDB, headHash, headNumber)
 
 			headHash = headHeader.ParentHash
 			headNumber = headHeader.Number.Uint64() - 1
 			headHeader = hc.GetHeader(headHash, headNumber)
 		}
 		// Extend the canonical chain with the new header
-		hc.chainDB.WriteCanonicalHash(hash, number)
-		hc.chainDB.WriteHeadHeaderHash(hash)
+		WriteCanonicalHash(hc.chainDB, hash, number)
+		WriteHeadHeaderHash(hc.chainDB, hash)
 
 		hc.currentHeaderHash = hash
 		hc.currentHeader.Store(types.CopyHeader(header))
@@ -266,9 +266,9 @@ func (hc *HeaderChain) GetAncestor(hash common.Hash, number, ancestor uint64, ma
 		return common.Hash{}, 0
 	}
 	for ancestor != 0 {
-		if hc.chainDB.ReadCanonicalHash(number) == hash {
-			ancestorHash := hc.chainDB.ReadCanonicalHash(number - ancestor)
-			if hc.chainDB.ReadCanonicalHash(number) == hash {
+		if ReadCanonicalHash(hc.chainDB, number) == hash {
+			ancestorHash := ReadCanonicalHash(hc.chainDB, number-ancestor)
+			if ReadCanonicalHash(hc.chainDB, number) == hash {
 				number -= ancestor
 				return ancestorHash, number
 			}
@@ -291,7 +291,7 @@ func (hc *HeaderChain) GetAncestor(hash common.Hash, number, ancestor uint64, ma
 // GetTd retrieves a block's total blockscore in the canonical chain from the
 // database by hash and number, caching it if found.
 func (hc *HeaderChain) GetTd(hash common.Hash, number uint64) *big.Int {
-	return hc.chainDB.ReadTd(hash, number)
+	return ReadTd(hc.chainDB, hash, number)
 }
 
 // GetTdByHash retrieves a block's total blockscore in the canonical chain from the
@@ -307,13 +307,13 @@ func (hc *HeaderChain) GetTdByHash(hash common.Hash) *big.Int {
 // WriteTd stores a block's total blockscore into the database, also caching it
 // along the way.
 func (hc *HeaderChain) WriteTd(hash common.Hash, number uint64, td *big.Int) {
-	hc.chainDB.WriteTd(hash, number, td)
+	WriteTd(hc.chainDB, hash, number, td)
 }
 
 // GetHeader retrieves a block header from the database by hash and number,
 // caching it if found.
 func (hc *HeaderChain) GetHeader(hash common.Hash, number uint64) *types.Header {
-	return hc.chainDB.ReadHeader(hash, number)
+	return ReadHeader(hc.chainDB, hash, number)
 }
 
 // GetHeaderByHash retrieves a block header from the database by hash, caching it if
@@ -328,13 +328,13 @@ func (hc *HeaderChain) GetHeaderByHash(hash common.Hash) *types.Header {
 
 // HasHeader checks if a block header is present in the database or not.
 func (hc *HeaderChain) HasHeader(hash common.Hash, number uint64) bool {
-	return hc.chainDB.HasHeader(hash, number)
+	return HasHeader(hc.chainDB, hash, number)
 }
 
 // GetHeaderByNumber retrieves a block header from the database by number,
 // caching it (associated with its hash) if found.
 func (hc *HeaderChain) GetHeaderByNumber(number uint64) *types.Header {
-	hash := hc.chainDB.ReadCanonicalHash(number)
+	hash := ReadCanonicalHash(hc.chainDB, number)
 	if hash == (common.Hash{}) {
 		return nil
 	}
@@ -356,7 +356,7 @@ func (hc *HeaderChain) CurrentBlock() *types.Block {
 
 // SetCurrentHeader sets the current head header of the canonical chain.
 func (hc *HeaderChain) SetCurrentHeader(head *types.Header) {
-	hc.chainDB.WriteHeadHeaderHash(head.Hash())
+	WriteHeadHeaderHash(hc.chainDB, head.Hash())
 
 	hc.currentHeader.Store(head)
 	hc.currentHeaderHash = head.Hash()
@@ -405,7 +405,7 @@ func (hc *HeaderChain) SetHead(head uint64, updateFn UpdateHeadBlocksCallback, d
 			}
 		}
 		// Update head header then.
-		hc.chainDB.WriteHeadHeaderHash(parentHash)
+		WriteHeadHeaderHash(hc.chainDB, parentHash)
 
 		// Remove the related data from the database on all sidechains
 		if delFn != nil {
@@ -413,16 +413,16 @@ func (hc *HeaderChain) SetHead(head uint64, updateFn UpdateHeadBlocksCallback, d
 		}
 
 		// Rewind header chain to new head.
-		hc.chainDB.DeleteHeader(hash, num)
-		hc.chainDB.DeleteTd(hash, num)
-		hc.chainDB.DeleteCanonicalHash(num)
+		DeleteHeader(hc.chainDB, hash, num)
+		DeleteTd(hc.chainDB, hash, num)
+		DeleteCanonicalHash(hc.chainDB, num)
 
 		hc.currentHeader.Store(parent)
 		hc.currentHeaderHash = parentHash
 	}
 
 	// Clear out any stale content from the caches
-	hc.chainDB.ClearHeaderChainCache()
+	ClearHeaderChainCache(hc.chainDB)
 	return nil
 }
 

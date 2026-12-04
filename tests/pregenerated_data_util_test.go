@@ -455,12 +455,12 @@ func defaultDBConfig() *database.DBConfig {
 
 // getChainConfig returns chain config from chainDB.
 func getChainConfig(chainDB database.DBManager) (*params.ChainConfig, error) {
-	stored := chainDB.ReadBlockByNumber(0)
+	stored := blockchain.ReadBlockByNumber(chainDB, 0)
 	if stored == nil {
 		return nil, errors.New("chainDB.ReadBlockByNumber(0) == nil")
 	}
 
-	chainConfig, err := chainDB.ReadChainConfig(stored.Hash())
+	chainConfig, err := blockchain.ReadChainConfig(chainDB, stored.Hash())
 	if err != nil {
 		return nil, err
 	}

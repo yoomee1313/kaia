@@ -22,7 +22,6 @@ import (
 	"crypto/ecdsa"
 	"fmt"
 	"math/big"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,8 +33,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/log"
-	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/rlp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,17 +64,8 @@ var (
 )
 
 var (
-	num1 = uint64(20190815)
-	num2 = uint64(20199999)
-	num3 = uint64(12345678)
-	num4 = uint64(87654321)
-)
-
-var (
 	hash1 = common.HexToHash("1341655") // 20190805 in hexadecimal
 	hash2 = common.HexToHash("1343A3F") // 20199999 in hexadecimal
-	hash3 = common.HexToHash("BC614E")  // 12345678 in hexadecimal
-	hash4 = common.HexToHash("5397FB1") // 87654321 in hexadecimal
 )
 
 var (
@@ -135,324 +123,6 @@ func TestDBManager_IsParallelDBWrite(t *testing.T) {
 	}
 }
 
-// TestDBManager_CanonicalHash tests read, write and delete operations of canonical hash.
-func TestDBManager_CanonicalHash(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		// 1. Read from empty database, shouldn't be found.
-		assert.Equal(t, common.Hash{}, dbm.ReadCanonicalHash(0))
-		assert.Equal(t, common.Hash{}, dbm.ReadCanonicalHash(100))
-
-		// 2. Write a row to the database.
-		dbm.WriteCanonicalHash(hash1, num1)
-
-		// 3. Read from the database, only written key-value pair should be found.
-		assert.Equal(t, common.Hash{}, dbm.ReadCanonicalHash(0))
-		assert.Equal(t, common.Hash{}, dbm.ReadCanonicalHash(100))
-		assert.Equal(t, hash1, dbm.ReadCanonicalHash(num1)) // should be found
-
-		// 4. Overwrite existing key with different value, value should be changed.
-		hash2 := common.HexToHash("1343A3F")                // 20199999 in hexadecimal
-		dbm.WriteCanonicalHash(hash2, num1)                 // overwrite hash1 by hash2 with same key
-		assert.Equal(t, hash2, dbm.ReadCanonicalHash(num1)) // should be hash2
-
-		// 5. Delete non-existing value.
-		dbm.DeleteCanonicalHash(num2)
-		assert.Equal(t, hash2, dbm.ReadCanonicalHash(num1)) // should be hash2, not deleted
-
-		// 6. Delete existing value.
-		dbm.DeleteCanonicalHash(num1)
-		assert.Equal(t, common.Hash{}, dbm.ReadCanonicalHash(num1)) // shouldn't be found
-	}
-}
-
-// TestDBManager_HeadHeaderHash tests read and write operations of head header hash.
-func TestDBManager_HeadHeaderHash(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Equal(t, common.Hash{}, dbm.ReadHeadHeaderHash())
-
-		dbm.WriteHeadHeaderHash(hash1)
-		assert.Equal(t, hash1, dbm.ReadHeadHeaderHash())
-
-		dbm.WriteHeadHeaderHash(hash2)
-		assert.Equal(t, hash2, dbm.ReadHeadHeaderHash())
-	}
-}
-
-// TestDBManager_HeadBlockHash tests read and write operations of head block hash.
-func TestDBManager_HeadBlockHash(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Equal(t, common.Hash{}, dbm.ReadHeadBlockHash())
-
-		dbm.WriteHeadBlockHash(hash1)
-		assert.Equal(t, hash1, dbm.ReadHeadBlockHash())
-
-		dbm.WriteHeadBlockHash(hash2)
-		assert.Equal(t, hash2, dbm.ReadHeadBlockHash())
-	}
-}
-
-// TestDBManager_HeadFastBlockHash tests read and write operations of head fast block hash.
-func TestDBManager_HeadFastBlockHash(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Equal(t, common.Hash{}, dbm.ReadHeadFastBlockHash())
-
-		dbm.WriteHeadFastBlockHash(hash1)
-		assert.Equal(t, hash1, dbm.ReadHeadFastBlockHash())
-
-		dbm.WriteHeadFastBlockHash(hash2)
-		assert.Equal(t, hash2, dbm.ReadHeadFastBlockHash())
-	}
-}
-
-// TestDBManager_FastTrieProgress tests read and write operations of fast trie progress.
-func TestDBManager_FastTrieProgress(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Equal(t, uint64(0), dbm.ReadFastTrieProgress())
-
-		dbm.WriteFastTrieProgress(num1)
-		assert.Equal(t, num1, dbm.ReadFastTrieProgress())
-
-		dbm.WriteFastTrieProgress(num2)
-		assert.Equal(t, num2, dbm.ReadFastTrieProgress())
-	}
-}
-
-// TestDBManager_Header tests read, write and delete operations of blockchain headers.
-func TestDBManager_Header(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	header := &types.Header{Number: big.NewInt(int64(num1))}
-	headerHash := header.Hash()
-
-	encodedHeader, err := rlp.EncodeToBytes(header)
-	if err != nil {
-		t.Fatal("Failed to encode header!", "err", err)
-	}
-
-	for _, dbm := range dbManagers {
-		assert.False(t, dbm.HasHeader(headerHash, num1))
-		assert.Nil(t, dbm.ReadHeader(headerHash, num1))
-		assert.Nil(t, dbm.ReadHeaderNumber(headerHash))
-
-		dbm.WriteHeader(header)
-
-		assert.True(t, dbm.HasHeader(headerHash, num1))
-		assert.Equal(t, header, dbm.ReadHeader(headerHash, num1))
-		assert.Equal(t, rlp.RawValue(encodedHeader), dbm.(*databaseManager).readHeaderRLP(headerHash, num1))
-		assert.Equal(t, num1, *dbm.ReadHeaderNumber(headerHash))
-
-		dbm.DeleteHeader(headerHash, num1)
-
-		assert.False(t, dbm.HasHeader(headerHash, num1))
-		assert.Nil(t, dbm.ReadHeader(headerHash, num1))
-		assert.Nil(t, dbm.ReadHeaderNumber(headerHash))
-	}
-}
-
-// TestDBManager_Body tests read, write and delete operations of blockchain bodies.
-func TestDBManager_Body(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	body := &types.Body{Transactions: types.Transactions{}}
-	encodedBody, err := rlp.EncodeToBytes(body)
-	if err != nil {
-		t.Fatal("Failed to encode body!", "err", err)
-	}
-
-	for _, dbm := range dbManagers {
-		assert.False(t, dbm.(*databaseManager).hasBody(hash1, num1))
-		assert.Nil(t, dbm.(*databaseManager).readBody(hash1, num1))
-		assert.Nil(t, dbm.(*databaseManager).readBodyInCache(hash1))
-		assert.Nil(t, dbm.(*databaseManager).readBodyRLP(hash1, num1))
-		assert.Nil(t, dbm.ReadBodyRLPByHash(hash1))
-
-		dbm.(*databaseManager).writeBody(hash1, num1, body)
-
-		assert.True(t, dbm.(*databaseManager).hasBody(hash1, num1))
-		assert.Equal(t, body, dbm.(*databaseManager).readBody(hash1, num1))
-		assert.Equal(t, body, dbm.(*databaseManager).readBodyInCache(hash1))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.(*databaseManager).readBodyRLP(hash1, num1))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLPByHash(hash1))
-
-		dbm.DeleteBody(hash1, num1)
-
-		assert.False(t, dbm.(*databaseManager).hasBody(hash1, num1))
-		assert.Nil(t, dbm.(*databaseManager).readBody(hash1, num1))
-		assert.Nil(t, dbm.(*databaseManager).readBodyInCache(hash1))
-		assert.Nil(t, dbm.(*databaseManager).readBodyRLP(hash1, num1))
-		assert.Nil(t, dbm.ReadBodyRLPByHash(hash1))
-
-		dbm.(*databaseManager).writeBodyRLP(hash1, num1, encodedBody)
-
-		assert.True(t, dbm.(*databaseManager).hasBody(hash1, num1))
-		assert.Equal(t, body, dbm.(*databaseManager).readBody(hash1, num1))
-		assert.Equal(t, body, dbm.(*databaseManager).readBodyInCache(hash1))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.(*databaseManager).readBodyRLP(hash1, num1))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLPByHash(hash1))
-
-		bodyBatch := dbm.NewBatch(BodyDB)
-		dbm.PutBodyToBatch(bodyBatch, hash2, num2, body)
-		if err := bodyBatch.Write(); err != nil {
-			t.Fatal("Failed to write batch!", "err", err)
-		}
-
-		assert.True(t, dbm.(*databaseManager).hasBody(hash2, num2))
-		assert.Equal(t, body, dbm.(*databaseManager).readBody(hash2, num2))
-		assert.Equal(t, body, dbm.(*databaseManager).readBodyInCache(hash2))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.(*databaseManager).readBodyRLP(hash2, num2))
-		assert.Equal(t, rlp.RawValue(encodedBody), dbm.ReadBodyRLPByHash(hash2))
-	}
-}
-
-// TestDBManager_Td tests read, write and delete operations of blockchain headers' total difficulty.
-func TestDBManager_Td(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Nil(t, dbm.ReadTd(hash1, num1))
-
-		dbm.WriteTd(hash1, num1, big.NewInt(12345))
-		assert.Equal(t, big.NewInt(12345), dbm.ReadTd(hash1, num1))
-
-		dbm.WriteTd(hash1, num1, big.NewInt(54321))
-		assert.Equal(t, big.NewInt(54321), dbm.ReadTd(hash1, num1))
-
-		dbm.DeleteTd(hash1, num1)
-		assert.Nil(t, dbm.ReadTd(hash1, num1))
-	}
-}
-
-// TestDBManager_Receipts read, write and delete operations of blockchain receipts.
-func TestDBManager_Receipts(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	header := &types.Header{Number: big.NewInt(int64(num1))}
-	headerHash := header.Hash()
-	receipts := types.Receipts{genReceipt(111)}
-
-	for _, dbm := range dbManagers {
-		assert.Nil(t, dbm.ReadReceipts(headerHash, num1))
-		assert.Nil(t, dbm.ReadReceiptsByBlockHash(headerHash))
-
-		dbm.WriteReceipts(headerHash, num1, receipts)
-		dbm.WriteHeader(header)
-
-		assert.Equal(t, receipts, dbm.ReadReceipts(headerHash, num1))
-		assert.Equal(t, receipts, dbm.ReadReceiptsByBlockHash(headerHash))
-
-		dbm.DeleteReceipts(headerHash, num1)
-
-		assert.Nil(t, dbm.ReadReceipts(headerHash, num1))
-		assert.Nil(t, dbm.ReadReceiptsByBlockHash(headerHash))
-	}
-}
-
-// TestDBManager_Block read, write and delete operations of blockchain blocks.
-func TestDBManager_Block(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	header := &types.Header{Number: big.NewInt(int64(num1))}
-	headerHash := header.Hash()
-	block := types.NewBlockWithHeader(header)
-
-	for _, dbm := range dbManagers {
-		assert.False(t, dbm.HasBlock(headerHash, num1))
-		assert.Nil(t, dbm.ReadBlock(headerHash, num1))
-		assert.Nil(t, dbm.ReadBlockByHash(headerHash))
-		assert.Nil(t, dbm.ReadBlockByNumber(num1))
-
-		dbm.WriteBlock(block)
-		dbm.WriteCanonicalHash(headerHash, num1)
-
-		assert.True(t, dbm.HasBlock(headerHash, num1))
-
-		blockFromDB1 := dbm.ReadBlock(headerHash, num1)
-		blockFromDB2 := dbm.ReadBlockByHash(headerHash)
-		blockFromDB3 := dbm.ReadBlockByNumber(num1)
-
-		assert.Equal(t, headerHash, blockFromDB1.Hash())
-		assert.Equal(t, headerHash, blockFromDB2.Hash())
-		assert.Equal(t, headerHash, blockFromDB3.Hash())
-
-		dbm.DeleteHeader(headerHash, num1)
-		dbm.DeleteBody(headerHash, num1)
-		dbm.ClearBlockChainCache()
-		dbm.DeleteCanonicalHash(num1)
-
-		assert.False(t, dbm.HasBlock(headerHash, num1))
-		assert.Nil(t, dbm.ReadBlock(headerHash, num1))
-		assert.Nil(t, dbm.ReadBlockByHash(headerHash))
-		assert.Nil(t, dbm.ReadBlockByNumber(num1))
-	}
-}
-
-func TestDBManager_BadBlock(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	header := &types.Header{Number: big.NewInt(int64(num1))}
-	headertwo := &types.Header{Number: big.NewInt(int64(num2))}
-	for _, dbm := range dbManagers {
-		// block #1 test
-		block := types.NewBlockWithHeader(header)
-
-		if entry := dbm.ReadBadBlock(block.Hash()); entry != nil {
-			t.Fatalf("Non existance block returned, %v", entry)
-		}
-		dbm.WriteBadBlock(block)
-		if entry := dbm.ReadBadBlock(block.Hash()); entry == nil {
-			t.Fatalf("Existing bad block didn't returned, %v", entry)
-		} else if entry.Hash() != block.Hash() {
-			t.Fatalf("retrived block mismatching, have %v, want %v", entry, block)
-		}
-		if badblocks, _ := dbm.ReadAllBadBlocks(); len(badblocks) != 1 {
-			for _, b := range badblocks {
-				t.Log(b)
-			}
-			t.Fatalf("bad blocks length mismatching, have %d, want %d", len(badblocks), 1)
-
-		}
-
-		// block #2 test
-		blocktwo := types.NewBlockWithHeader(headertwo)
-		dbm.WriteBadBlock(blocktwo)
-		if entry := dbm.ReadBadBlock(blocktwo.Hash()); entry == nil {
-			t.Fatalf("Existing bad block didn't returned, %v", entry)
-		} else if entry.Hash() != blocktwo.Hash() {
-			t.Fatalf("retrived block mismatching, have %v, want %v", entry, block)
-		}
-
-		// block #1 insert again
-		dbm.WriteBadBlock(block)
-		badBlocks, _ := dbm.ReadAllBadBlocks()
-		if len(badBlocks) != 2 {
-			t.Fatalf("bad block db len mismatching, have %d, want %d", len(badBlocks), 2)
-		}
-
-		// Write a bunch of bad blocks, all the blocks are should sorted
-		// in reverse order. The extra blocks should be truncated.
-		for _, n := range rand.Perm(110) {
-			block := types.NewBlockWithHeader(&types.Header{
-				Number: big.NewInt(int64(n)),
-			})
-			dbm.WriteBadBlock(block)
-		}
-		badBlocks, _ = dbm.ReadAllBadBlocks()
-		if len(badBlocks) != badBlockToKeep {
-			t.Fatalf("The number of persised bad blocks in incorrect %d", len(badBlocks))
-		}
-		for i := 0; i < len(badBlocks)-1; i++ {
-			if badBlocks[i].NumberU64() < badBlocks[i+1].NumberU64() {
-				t.Fatalf("The bad blocks are not sorted #[%d](%d) < #[%d](%d)", i, i+1, badBlocks[i].NumberU64(), badBlocks[i+1].NumberU64())
-			}
-		}
-
-		dbm.GetMiscDB().Delete(badBlockKey)
-		if badblocks, _ := dbm.ReadAllBadBlocks(); len(badblocks) != 0 {
-			t.Fatalf("Failed to delete bad blocks")
-		}
-
-	}
-}
-
 // TestDBManager_TrieNode tests read and write operations of state trie nodes.
 func TestDBManager_TrieNode(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
@@ -499,156 +169,6 @@ func TestDBManager_TrieNode(t *testing.T) {
 		assert.True(t, has(key2))
 
 		dbm.FinishStateMigration(true)
-	}
-}
-
-// TestDBManager_TxLookupEntry tests read, write and delete operations of TxLookupEntries.
-func TestDBManager_TxLookupEntry(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	tx, err := genTransaction(num1)
-	assert.NoError(t, err, "Failed to generate a transaction")
-
-	body := &types.Body{Transactions: types.Transactions{tx}}
-	for _, dbm := range dbManagers {
-		blockHash, blockIndex, entryIndex := dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
-		assert.Equal(t, common.Hash{}, blockHash)
-		assert.Equal(t, uint64(0), blockIndex)
-		assert.Equal(t, uint64(0), entryIndex)
-
-		header := &types.Header{Number: big.NewInt(int64(num1))}
-		block := types.NewBlockWithHeader(header)
-		block = block.WithBody(body.Transactions)
-
-		dbm.WriteTxLookupEntries(block)
-
-		blockHash, blockIndex, entryIndex = dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
-		assert.Equal(t, block.Hash(), blockHash)
-		assert.Equal(t, block.NumberU64(), blockIndex)
-		assert.Equal(t, uint64(0), entryIndex)
-
-		dbm.DeleteTxLookupEntry(tx.Hash())
-
-		blockHash, blockIndex, entryIndex = dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
-		assert.Equal(t, common.Hash{}, blockHash)
-		assert.Equal(t, uint64(0), blockIndex)
-		assert.Equal(t, uint64(0), entryIndex)
-
-		dbm.WriteAndCacheTxLookupEntries(block)
-		blockHash, blockIndex, entryIndex = dbm.(*databaseManager).readTxLookupEntry(tx.Hash())
-		assert.Equal(t, block.Hash(), blockHash)
-		assert.Equal(t, block.NumberU64(), blockIndex)
-		assert.Equal(t, uint64(0), entryIndex)
-
-		batch := dbm.NewSenderTxHashToTxHashBatch()
-		dbm.PutSenderTxHashToTxHashToBatch(batch, hash1, hash2)
-
-		if err := batch.Write(); err != nil {
-			t.Fatal("Failed writing SenderTxHashToTxHashToBatch", "err", err)
-		}
-
-		assert.Equal(t, hash2, dbm.ReadTxHashFromSenderTxHash(hash1))
-	}
-}
-
-// TestDBManager_BloomBits tests read, write and delete operations of bloom bits
-func TestDBManager_BloomBits(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		hash1 := common.HexToHash("123456")
-		hash2 := common.HexToHash("654321")
-
-		sh, _ := dbm.ReadBloomBits(3, 5, hash1)
-		assert.Nil(t, sh)
-
-		dbm.GetMiscDB().Put(BloomBitsKey(3, 5, hash1), hash1[:])
-
-		sh, err := dbm.ReadBloomBits(3, 5, hash1)
-		if err != nil {
-			t.Fatal("Failed to read bloom bits", "err", err)
-		}
-		assert.Equal(t, hash1[:], sh)
-
-		dbm.GetMiscDB().Put(BloomBitsKey(3, 5, hash1), hash2[:])
-
-		sh, err = dbm.ReadBloomBits(3, 5, hash1)
-		if err != nil {
-			t.Fatal("Failed to read bloom bits", "err", err)
-		}
-		assert.Equal(t, hash2[:], sh)
-	}
-}
-
-// TestDBManager_Sections tests read, write and delete operations of ValidSections and SectionHead.
-func TestDBManager_Sections(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		// ValidSections
-		vs, _ := dbm.ReadValidSections()
-		assert.Nil(t, vs)
-
-		dbm.WriteValidSections(hash1[:])
-
-		vs, _ = dbm.ReadValidSections()
-		assert.Equal(t, hash1[:], vs)
-
-		// SectionHead
-		sh, _ := dbm.ReadSectionHead(hash1[:])
-		assert.Nil(t, sh)
-
-		dbm.WriteSectionHead(hash1[:], hash1)
-
-		sh, _ = dbm.ReadSectionHead(hash1[:])
-		assert.Equal(t, hash1[:], sh)
-
-		dbm.DeleteSectionHead(hash1[:])
-
-		sh, _ = dbm.ReadSectionHead(hash1[:])
-		assert.Nil(t, sh)
-	}
-}
-
-// TestDBManager_DatabaseVersion tests read/write operations of database version.
-func TestDBManager_DatabaseVersion(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Nil(t, dbm.ReadDatabaseVersion())
-
-		dbm.WriteDatabaseVersion(uint64(1))
-		assert.NotNil(t, dbm.ReadDatabaseVersion())
-		assert.Equal(t, uint64(1), *dbm.ReadDatabaseVersion())
-
-		dbm.WriteDatabaseVersion(uint64(2))
-		assert.NotNil(t, dbm.ReadDatabaseVersion())
-		assert.Equal(t, uint64(2), *dbm.ReadDatabaseVersion())
-	}
-}
-
-// TestDBManager_ChainConfig tests read/write operations of chain configuration.
-func TestDBManager_ChainConfig(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		cfg, err := dbm.ReadChainConfig(hash1)
-		assert.NoError(t, err)
-		assert.Nil(t, cfg)
-
-		cc1 := &params.ChainConfig{UnitPrice: 12345}
-		cc2 := &params.ChainConfig{UnitPrice: 54321}
-
-		dbm.WriteChainConfig(hash1, cc1)
-		cfg, err = dbm.ReadChainConfig(hash1)
-		assert.NoError(t, err)
-		assert.Equal(t, cc1, cfg)
-		cfg, err = dbm.ReadChainConfig(hash1)
-		assert.NoError(t, err)
-		assert.NotEqual(t, cc2, cfg)
-
-		dbm.WriteChainConfig(hash1, cc2)
-		cfg, err = dbm.ReadChainConfig(hash1)
-		assert.NoError(t, err)
-		assert.NotEqual(t, cc1, cfg)
-		cfg, err = dbm.ReadChainConfig(hash1)
-		assert.NoError(t, err)
-		assert.Equal(t, cc2, cfg)
 	}
 }
 
@@ -712,14 +232,14 @@ func TestDatabaseManager_CreateMigrationDBAndSetStatus(t *testing.T) {
 			assert.True(t, dbm.InMigration())
 
 			// check migration DB path in MiscDB
-			migrationDBPathKey := append(databaseDirPrefix, common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
+			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
 			fetchedMigrationPath, err := dbm.getDatabase(MiscDB).Get(migrationDBPathKey)
 			assert.NoError(t, err)
 			expectedMigrationPath := "statetrie_migrated_" + strconv.FormatUint(migrationBlockNum, 10)
 			assert.Equal(t, expectedMigrationPath, string(fetchedMigrationPath))
 
 			// check block number in MiscDB
-			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get(migrationStatusKey)
+			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get([]byte("migrationStatus"))
 			assert.NoError(t, err)
 			assert.Equal(t, common.Int64ToByteBigEndian(migrationBlockNum), fetchedBlockNum)
 
@@ -762,7 +282,7 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 			assert.False(t, dbm.InMigration())
 
 			// check if state DB Path is set to old DB in MiscDB
-			statDBPathKey := append(databaseDirPrefix, common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
+			statDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
 			fetchedStateDBPath, err := dbm.getDatabase(MiscDB).Get(statDBPathKey)
 			assert.NoError(t, err)
 			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
@@ -770,13 +290,13 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 			assert.Equal(t, initialDirNames[0], string(fetchedStateDBPath), "old DB should remain")
 
 			// check if migration DB Path is not set in MiscDB
-			migrationDBPathKey := append(databaseDirPrefix, common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
+			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
 			fetchedMigrationPath, err := dbm.getDatabase(MiscDB).Get(migrationDBPathKey)
 			assert.NoError(t, err)
 			assert.Equal(t, "", string(fetchedMigrationPath))
 
 			// check if block number is not set in MiscDB
-			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get(migrationStatusKey)
+			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get([]byte("migrationStatus"))
 			assert.NoError(t, err)
 			assert.Equal(t, common.Int64ToByteBigEndian(0), fetchedBlockNum)
 		}
@@ -801,7 +321,7 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 			assert.False(t, dbm.InMigration())
 
 			// check if state DB Path is set to new DB in MiscDB
-			statDBPathKey := append(databaseDirPrefix, common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
+			statDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
 			fetchedStateDBPath, err := dbm.getDatabase(MiscDB).Get(statDBPathKey)
 			assert.NoError(t, err)
 			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
@@ -810,13 +330,13 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 			assert.Equal(t, expectedStateDBPath, string(fetchedStateDBPath), "new DB should remain")
 
 			// check if migration DB Path is not set in MiscDB
-			migrationDBPathKey := append(databaseDirPrefix, common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
+			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
 			fetchedMigrationPath, err := dbm.getDatabase(MiscDB).Get(migrationDBPathKey)
 			assert.NoError(t, err)
 			assert.Equal(t, "", string(fetchedMigrationPath))
 
 			// check if block number is not set in MiscDB
-			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get(migrationStatusKey)
+			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get([]byte("migrationStatus"))
 			assert.NoError(t, err)
 			assert.Equal(t, common.Int64ToByteBigEndian(0), fetchedBlockNum)
 		}
@@ -892,23 +412,6 @@ func TestDBManager_StateMigrationDBPath(t *testing.T) {
 			assert.Equal(t, initialDirNames[0], newDirNames[0], "old DB should remain")
 		}
 	}
-}
-
-func genReceipt(gasUsed int) *types.Receipt {
-	log := &types.Log{Topics: []common.Hash{}, Data: []uint8{}, BlockNumber: uint64(gasUsed)}
-	log.Topics = append(log.Topics, common.HexToHash(strconv.Itoa(gasUsed)))
-	return &types.Receipt{
-		TxHash:  common.HexToHash(strconv.Itoa(gasUsed)),
-		GasUsed: uint64(gasUsed),
-		Status:  types.ReceiptStatusSuccessful,
-		Logs:    []*types.Log{log},
-	}
-}
-
-func genTransaction(val uint64) (*types.Transaction, error) {
-	return types.SignTx(
-		types.NewTransaction(0, addr,
-			big.NewInt(int64(val)), 0, big.NewInt(int64(val)), nil), signer, key)
 }
 
 // getFilesInDir returns all file names containing the substring in the directory

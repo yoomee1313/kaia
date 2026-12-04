@@ -299,15 +299,15 @@ func makeChainForBench(db database.DBManager, full bool, count uint64) {
 		}
 		hash = header.Hash()
 
-		db.WriteHeader(header)
-		db.WriteCanonicalHash(hash, n)
-		db.WriteTd(hash, n, big.NewInt(int64(n+1)))
+		WriteHeader(db, header)
+		WriteCanonicalHash(db, hash, n)
+		WriteTd(db, hash, n, big.NewInt(int64(n+1)))
 
 		if full || n == 0 {
-			db.WriteHeadBlockHash(hash)
+			WriteHeadBlockHash(db, hash)
 			block := types.NewBlockWithHeader(header)
-			db.WriteBlock(block)
-			db.WriteReceipts(hash, n, nil)
+			WriteBlock(db, block)
+			WriteReceipts(db, hash, n, nil)
 		}
 	}
 }
@@ -350,8 +350,8 @@ func benchReadChain(b *testing.B, full bool, databaseType database.DBType, count
 			header := chain.GetHeaderByNumber(n)
 			if full {
 				hash := header.Hash()
-				db.ReadBlock(hash, n)
-				db.ReadReceipts(hash, n)
+				ReadBlock(db, hash, n)
+				ReadReceipts(db, hash, n)
 			}
 		}
 		chain.Stop()

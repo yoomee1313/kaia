@@ -185,7 +185,7 @@ func senderTxHashIndexer(db database.DBManager, chainEvent <-chan blockchain.Cha
 		select {
 		case event := <-chainEvent:
 			var err error
-			batch := db.NewSenderTxHashToTxHashBatch()
+			batch := blockchain.NewSenderTxHashToTxHashBatch(db)
 			for _, tx := range event.Block.Transactions() {
 				senderTxHash, ok := tx.SenderTxHash()
 
@@ -196,7 +196,7 @@ func senderTxHashIndexer(db database.DBManager, chainEvent <-chan blockchain.Cha
 				}
 
 				txHash := tx.Hash()
-				db.PutSenderTxHashToTxHashToBatch(batch, senderTxHash, txHash)
+				blockchain.PutSenderTxHashToTxHashToBatch(db, batch, senderTxHash, txHash)
 			}
 
 			if err == nil {
@@ -345,7 +345,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	if compat, ok := genesisErr.(*params.ConfigCompatError); ok {
 		logger.Error("Rewinding chain to upgrade configuration", "err", compat)
 		cn.blockchain.SetHead(compat.RewindTo)
-		chainDB.WriteChainConfig(genesisHash, cn.chainConfig)
+		blockchain.WriteChainConfig(chainDB, genesisHash, cn.chainConfig)
 	}
 	cn.bloomIndexer.Start(cn.blockchain)
 

@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with the Kaia library. If not, see <http://www.gnu.org/licenses/>.
 
-package database
+package database_test
 
 import (
 	"encoding/hex"
@@ -28,10 +28,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,19 +56,19 @@ var (
 // file is the disk format: a change to it is a change of the format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
-	writeFormatFixture(t, NewDBManager(&DBConfig{Dir: dir, DBType: LevelDB}))
+	writeFormatFixture(t, database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB}))
 
 	var lines []string
-	for i := DBEntryType(0); i < databaseEntryTypeSize; i++ {
-		d := dbBaseDirs[i]
+	for i := database.DBEntryType(0); i < database.DatabaseEntryTypeSize; i++ {
+		d := i.String()
 		if d == "" {
 			continue
 		}
 		path := filepath.Join(dir, d)
-		if i == StateTrieMigrationDB {
+		if i == database.StateTrieMigrationDB {
 			path += "_" + strconv.FormatUint(formatNumber, 10)
 		}
-		db, err := NewLevelDB(&DBConfig{Dir: path, DBType: LevelDB}, MiscDB)
+		db, err := database.NewLevelDB(&database.DBConfig{Dir: path, DBType: database.LevelDB}, database.MiscDB)
 		require.NoError(t, err)
 		it := db.NewIterator(nil, nil)
 		for it.Next() {
@@ -90,7 +93,7 @@ func TestDiskFormat(t *testing.T) {
 	assert.Equal(t, string(want), got, "the disk format changed; if on purpose, run with -update")
 }
 
-func writeFormatFixture(t *testing.T, dbm DBManager) {
+func writeFormatFixture(t *testing.T, dbm database.DBManager) {
 	var (
 		n     = formatNumber
 		h1    = formatHash1
@@ -99,68 +102,67 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 		ext   = formatExt
 		tx    = formatSignedTx(t)
 		block = types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(n)}).WithBody(types.Transactions{tx})
-		d     = dbm.(*databaseManager)
 		rs    = types.Receipts{{Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), GasUsed: 21000, Logs: []*types.Log{}}}
 	)
 	// Chain
-	dbm.WriteHeader(block.Header())
-	dbm.WriteCanonicalHash(block.Hash(), n)
-	d.writeBody(block.Hash(), n, block.Body())
-	dbm.WriteReceipts(block.Hash(), n, rs)
-	dbm.WriteTd(block.Hash(), n, big.NewInt(77))
+	blockchain.WriteHeader(dbm, block.Header())
+	blockchain.WriteCanonicalHash(dbm, block.Hash(), n)
+	blockchain.WriteBlock(dbm, block) // the body; the header is the same
+	blockchain.WriteReceipts(dbm, block.Hash(), n, rs)
+	blockchain.WriteTd(dbm, block.Hash(), n, big.NewInt(77))
 	// State
 	// the state tables, as written by statedb
-	require.NoError(t, d.put(TrieNodes, h2.Bytes(), []byte{0xc0})) // a legacy 32-byte key
-	require.NoError(t, d.put(TrieNodes, ext.Bytes(), []byte{0xc1, 0x80}))
-	require.NoError(t, d.put(Codes, h1.Bytes(), []byte{0x60, 0x00}))
-	require.NoError(t, d.put(Preimages, h2.Bytes(), []byte("preimage")))
+	require.NoError(t, dbm.Table(database.TrieNodes).Put(h2.Bytes(), []byte{0xc0})) // a legacy 32-byte key
+	require.NoError(t, dbm.Table(database.TrieNodes).Put(ext.Bytes(), []byte{0xc1, 0x80}))
+	require.NoError(t, dbm.Table(database.Codes).Put(h1.Bytes(), []byte{0x60, 0x00}))
+	require.NoError(t, dbm.Table(database.Preimages).Put(h2.Bytes(), []byte("preimage")))
 	// the snapshot tables, as written by snapshot
-	require.NoError(t, d.put(AccountSnapshots, h1.Bytes(), []byte{0xc1, 0x01}))
-	require.NoError(t, d.put(StorageSnapshots, append(h1.Bytes(), h2.Bytes()...), []byte{0x02}))
-	require.NoError(t, d.put(SnapshotRoot, nil, h2.Bytes()))
-	require.NoError(t, d.put(SnapshotJournal, nil, []byte("journal")))
-	require.NoError(t, d.put(SnapshotGenerator, nil, []byte("generator")))
-	require.NoError(t, d.put(SnapshotDisabled, nil, []byte("42")))
-	require.NoError(t, d.put(SnapshotRecovery, nil, common.Int64ToByteBigEndian(n)))
-	require.NoError(t, d.put(SnapshotSyncStatus, nil, []byte("status")))
-	require.NoError(t, d.put(PruningEnabled, nil, []byte("42")))
-	require.NoError(t, d.put(PruningMarks, append(common.Int64ToByteBigEndian(n), ext.Bytes()...), []byte{0x01}))
-	require.NoError(t, d.put(LastPrunedBlock, nil, common.Int64ToByteLittleEndian(n)))
-	require.NoError(t, d.put(MerkleProofNodes, h1.Bytes(), []byte{0xc0}))
+	require.NoError(t, dbm.Table(database.AccountSnapshots).Put(h1.Bytes(), []byte{0xc1, 0x01}))
+	require.NoError(t, dbm.Table(database.StorageSnapshots).Put(append(h1.Bytes(), h2.Bytes()...), []byte{0x02}))
+	require.NoError(t, dbm.Table(database.SnapshotRoot).Put(nil, h2.Bytes()))
+	require.NoError(t, dbm.Table(database.SnapshotJournal).Put(nil, []byte("journal")))
+	require.NoError(t, dbm.Table(database.SnapshotGenerator).Put(nil, []byte("generator")))
+	require.NoError(t, dbm.Table(database.SnapshotDisabled).Put(nil, []byte("42")))
+	require.NoError(t, dbm.Table(database.SnapshotRecovery).Put(nil, common.Int64ToByteBigEndian(n)))
+	require.NoError(t, dbm.Table(database.SnapshotSyncStatus).Put(nil, []byte("status")))
+	require.NoError(t, dbm.Table(database.PruningEnabled).Put(nil, []byte("42")))
+	require.NoError(t, dbm.Table(database.PruningMarks).Put(append(common.Int64ToByteBigEndian(n), ext.Bytes()...), []byte{0x01}))
+	require.NoError(t, dbm.Table(database.LastPrunedBlock).Put(nil, common.Int64ToByteLittleEndian(n)))
+	require.NoError(t, dbm.Table(database.MerkleProofNodes).Put(h1.Bytes(), []byte{0xc0}))
 	// Index
-	dbm.WriteTxLookupEntries(block)
-	batch := dbm.NewSenderTxHashToTxHashBatch()
-	dbm.PutSenderTxHashToTxHashToBatch(batch, h1, h2)
+	blockchain.WriteTxLookupEntries(dbm, block)
+	batch := blockchain.NewSenderTxHashToTxHashBatch(dbm)
+	blockchain.PutSenderTxHashToTxHashToBatch(dbm, batch, h1, h2)
 	require.NoError(t, batch.Write())
-	require.NoError(t, d.GetMiscDB().Put(BloomBitsKey(3, 5, h1), []byte{0x01, 0x02}))
-	dbm.WriteValidSections([]byte{0x00, 0x05})
-	dbm.WriteSectionHead([]byte{0x00, 0x05}, h2)
+	require.NoError(t, dbm.Table(database.BloomBits).Put(blockchain.BloomBitsKey(3, 5, h1), []byte{0x01, 0x02}))
+	blockchain.WriteValidSections(dbm, []byte{0x00, 0x05})
+	blockchain.WriteSectionHead(dbm, []byte{0x00, 0x05}, h2)
 	// Metadata
-	dbm.WriteHeadHeaderHash(h1)
-	dbm.WriteHeadFastBlockHash(h2)
+	blockchain.WriteHeadHeaderHash(dbm, h1)
+	blockchain.WriteHeadFastBlockHash(dbm, h2)
 	for i := 0; i < 130; i++ { // the backup is the hash written 128 writes earlier
-		dbm.WriteHeadBlockHash(common.BigToHash(big.NewInt(int64(i + 1))))
-		dbm.WriteHeadFastBlockHash(common.BigToHash(big.NewInt(int64(i + 1))))
+		blockchain.WriteHeadBlockHash(dbm, common.BigToHash(big.NewInt(int64(i+1))))
+		blockchain.WriteHeadFastBlockHash(dbm, common.BigToHash(big.NewInt(int64(i+1))))
 	}
-	dbm.WriteFastTrieProgress(300)
-	dbm.WriteDatabaseVersion(3)
+	blockchain.WriteFastTrieProgress(dbm, 300)
+	blockchain.WriteDatabaseVersion(dbm, 3)
 	require.NoError(t, dbm.CreateMigrationDBAndSetStatus(n))
-	dbm.WriteChainConfig(h1, params.TestChainConfig)
-	dbm.WriteBadBlock(block)
-	require.NoError(t, d.put(IstanbulSnapshots, h1.Bytes(), []byte(`{"number":1}`)))
-	require.NoError(t, d.put(Governances, common.Int64ToByteLittleEndian(n), []byte(`{"governance.unitprice":25}`)))
-	require.NoError(t, d.put(GovernanceIdxHistory, nil, []byte(fmt.Sprintf("[%d]", n))))
-	require.NoError(t, d.put(GovernanceState, nil, []byte("state")))
+	blockchain.WriteChainConfig(dbm, h1, params.TestChainConfig)
+	blockchain.WriteBadBlock(dbm, block)
+	require.NoError(t, dbm.Table(database.IstanbulSnapshots).Put(h1.Bytes(), []byte(`{"number":1}`)))
+	require.NoError(t, dbm.Table(database.Governances).Put(common.Int64ToByteLittleEndian(n), []byte(`{"governance.unitprice":25}`)))
+	require.NoError(t, dbm.Table(database.GovernanceIdxHistory).Put(nil, []byte(fmt.Sprintf("[%d]", n))))
+	require.NoError(t, dbm.Table(database.GovernanceState).Put(nil, []byte("state")))
 	// the bridge tables, as written by node/sc
-	rct, err := encodeReceipt(rs[0])
+	rct, err := rlp.EncodeToBytes((*types.ReceiptForStorage)(rs[0]))
 	require.NoError(t, err)
-	require.NoError(t, d.put(ChildChainTxHashes, h1.Bytes(), h2.Bytes()))
-	require.NoError(t, d.put(LastIndexedBlock, nil, common.Int64ToByteBigEndian(n)))
-	require.NoError(t, d.put(AnchoredBlock, nil, common.Int64ToByteBigEndian(n)))
-	require.NoError(t, d.put(ReceiptsFromParentChain, h1.Bytes(), rct))
-	require.NoError(t, d.put(HandleTxHashes, h1.Bytes(), h2.Bytes()))
-	require.NoError(t, d.put(ParentOperatorFeePayer, nil, addr.Bytes()))
-	require.NoError(t, d.put(ChildOperatorFeePayer, nil, addr.Bytes()))
+	require.NoError(t, dbm.Table(database.ChildChainTxHashes).Put(h1.Bytes(), h2.Bytes()))
+	require.NoError(t, dbm.Table(database.LastIndexedBlock).Put(nil, common.Int64ToByteBigEndian(n)))
+	require.NoError(t, dbm.Table(database.AnchoredBlock).Put(nil, common.Int64ToByteBigEndian(n)))
+	require.NoError(t, dbm.Table(database.ReceiptsFromParentChain).Put(h1.Bytes(), rct))
+	require.NoError(t, dbm.Table(database.HandleTxHashes).Put(h1.Bytes(), h2.Bytes()))
+	require.NoError(t, dbm.Table(database.ParentOperatorFeePayer).Put(nil, addr.Bytes()))
+	require.NoError(t, dbm.Table(database.ChildOperatorFeePayer).Put(nil, addr.Bytes()))
 	dbm.Close()
 }
 

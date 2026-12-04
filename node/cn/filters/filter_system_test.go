@@ -82,40 +82,40 @@ func (b *testBackend) HeaderByNumber(ctx context.Context, blockNr rpc.BlockNumbe
 		num  uint64
 	)
 	if blockNr == rpc.LatestBlockNumber {
-		hash = b.db.ReadHeadBlockHash()
-		number := b.db.ReadHeaderNumber(hash)
+		hash = blockchain.ReadHeadBlockHash(b.db)
+		number := blockchain.ReadHeaderNumber(b.db, hash)
 		if number == nil {
 			return nil, nil
 		}
 		num = *number
 	} else {
 		num = uint64(blockNr)
-		hash = b.db.ReadCanonicalHash(num)
+		hash = blockchain.ReadCanonicalHash(b.db, num)
 	}
-	return b.db.ReadHeader(hash, num), nil
+	return blockchain.ReadHeader(b.db, hash, num), nil
 }
 
 func (b *testBackend) HeaderByHash(ctx context.Context, hash common.Hash) (*types.Header, error) {
-	number := b.db.ReadHeaderNumber(hash)
+	number := blockchain.ReadHeaderNumber(b.db, hash)
 	if number == nil {
 		return nil, nil
 	}
-	return b.db.ReadHeader(hash, *number), nil
+	return blockchain.ReadHeader(b.db, hash, *number), nil
 }
 
 func (b *testBackend) GetBlockReceipts(ctx context.Context, hash common.Hash) types.Receipts {
-	if number := b.db.ReadHeaderNumber(hash); number != nil {
-		return b.db.ReadReceipts(hash, *number)
+	if number := blockchain.ReadHeaderNumber(b.db, hash); number != nil {
+		return blockchain.ReadReceipts(b.db, hash, *number)
 	}
 	return nil
 }
 
 func (b *testBackend) GetLogs(ctx context.Context, hash common.Hash) ([][]*types.Log, error) {
-	number := b.db.ReadHeaderNumber(hash)
+	number := blockchain.ReadHeaderNumber(b.db, hash)
 	if number == nil {
 		return nil, nil
 	}
-	receipts := b.db.ReadReceipts(hash, *number)
+	receipts := blockchain.ReadReceipts(b.db, hash, *number)
 
 	logs := make([][]*types.Log, len(receipts))
 	for i, receipt := range receipts {
@@ -165,8 +165,8 @@ func (b *testBackend) ServiceFilter(ctx context.Context, session *bloombits.Matc
 				task.Bitsets = make([][]byte, len(task.Sections))
 				for i, section := range task.Sections {
 					if rand.Int()%4 != 0 { // Handle occasional missing deliveries
-						head := b.db.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						task.Bitsets[i], _ = b.db.ReadBloomBits(task.Bit, section, head)
+						head := blockchain.ReadCanonicalHash(b.db, (section+1)*params.BloomBitsBlocks-1)
+						task.Bitsets[i], _ = blockchain.ReadBloomBits(b.db, task.Bit, section, head)
 					}
 				}
 				request <- task

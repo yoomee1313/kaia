@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia"
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/event"
@@ -264,7 +265,7 @@ func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloo
 		SnapSyncer:                snap.NewSyncer(stateDB),
 		stateSyncStart:            make(chan *stateSync),
 		syncStatsState: stateSyncStats{
-			processed: stateDB.ReadFastTrieProgress(),
+			processed: blockchain.ReadFastTrieProgress(stateDB),
 		},
 		trackStateReq: make(chan *stateReq),
 	}
@@ -610,7 +611,7 @@ func (d *Downloader) SyncStakingInfo(id string, from, to uint64) error {
 	}
 	from = calcStakingBlockNumber(from, stakingUpdateInterval)
 	for i := from; i <= to; i += stakingUpdateInterval {
-		blockHash := d.stateDB.ReadCanonicalHash(i)
+		blockHash := blockchain.ReadCanonicalHash(d.stateDB, i)
 		if blockHash == (common.Hash{}) {
 			d.isStakingInfoRecovery = false
 			return fmt.Errorf("failed to retrieve block hash by number (blockNumber: %v)", i)

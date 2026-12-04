@@ -30,38 +30,9 @@ import (
 type TableID uint16
 
 const (
-	// Chain
-	headers TableID = iota
-	canonicalHashes
-	totalBlockScores
-	bodies
-	receipts
-
-	// State
-
-	// Index
-	headerNumbers
-	txLookups
-	senderTxHashes
-	bloomBits
-	validSections
-	sectionHeads
-
-	// Metadata
-	headHeaderHash
-	headBlockHash
-	headBlockBackupHash
-	headFastBlockHash
-	headFastBlockBackupHash
-	fastTrieProgress
-	databaseVersion
-	databaseDirs
+	databaseDirs TableID = iota
 	migrationStatus
 	migrationOldDBPath
-	chainConfigs
-	badBlocks
-
-	// Service chain
 
 	// Owners outside storage
 	ChaindatafetcherCheckpoint
@@ -104,6 +75,26 @@ const (
 	PruningMarks
 	LastPrunedBlock
 	MerkleProofNodes
+	Headers
+	CanonicalHashes
+	TotalBlockScores
+	Bodies
+	Receipts
+	HeaderNumbers
+	TxLookups
+	SenderTxHashes
+	BloomBits
+	ValidSections
+	SectionHeads
+	HeadHeaderHash
+	HeadBlockHash
+	HeadBlockBackupHash
+	HeadFastBlockHash
+	HeadFastBlockBackupHash
+	FastTrieProgress
+	DatabaseVersion
+	ChainConfigs
+	BadBlocks
 
 	tableIDSize // the number of tables; keep last
 )
@@ -149,31 +140,9 @@ type table struct {
 // tables holds the row of every table. A row is never removed: a table no longer
 // used keeps its row so that its keys stay reserved.
 var tables = [tableIDSize]table{
-	headers:          {"header", "storage", headerDB, string(headerPrefix), "", layoutNumberHash},
-	canonicalHashes:  {"canonical hash", "storage", headerDB, string(headerPrefix), string(headerHashSuffix), layoutNumber},
-	totalBlockScores: {"total blockscore", "storage", MiscDB, string(headerPrefix), string(headerTDSuffix), layoutNumberHash},
-	bodies:           {"body", "storage", BodyDB, string(blockBodyPrefix), "", layoutNumberHash},
-	receipts:         {"receipts", "storage", ReceiptsDB, string(blockReceiptsPrefix), "", layoutNumberHash},
-
-	headerNumbers:  {"hash to number", "storage", headerDB, string(headerNumberPrefix), "", layoutHash},
-	txLookups:      {"tx lookup", "storage", TxLookUpEntryDB, string(txLookupPrefix), "", layoutHash},
-	senderTxHashes: {"sender tx hash", "storage", MiscDB, string(senderTxHashToTxHashPrefix), "", layoutHash},
-	bloomBits:      {"bloom bits", "storage", MiscDB, string(bloomBitsPrefix), "", layoutRaw},
-	validSections:  {"bloom valid sections", "storage", MiscDB, string(validSectionKey), "", layoutFixed},
-	sectionHeads:   {"bloom section head", "storage", MiscDB, string(sectionHeadKeyPrefix), "", layoutRaw},
-
-	headHeaderHash:          {"head header", "storage", headerDB, string(headHeaderKey), "", layoutFixed},
-	headBlockHash:           {"head block", "storage", headerDB, string(headBlockKey), "", layoutFixed},
-	headBlockBackupHash:     {"head block backup", "storage", headerDB, string(headBlockBackupKey), "", layoutFixed},
-	headFastBlockHash:       {"head fast block", "storage", headerDB, string(headFastBlockKey), "", layoutFixed},
-	headFastBlockBackupHash: {"head fast block backup", "storage", headerDB, string(headFastBlockBackupKey), "", layoutFixed},
-	fastTrieProgress:        {"fast sync trie progress", "storage", MiscDB, string(fastTrieProgressKey), "", layoutFixed},
-	databaseVersion:         {"database version", "storage", MiscDB, string(databaseVerisionKey), "", layoutFixed},
-	databaseDirs:            {"database directory", "storage", MiscDB, string(databaseDirPrefix), "", layoutRaw},
-	migrationStatus:         {"state trie migration", "storage", MiscDB, string(migrationStatusKey), "", layoutFixed},
-	migrationOldDBPath:      {"old state trie path", "storage", MiscDB, string(migrationOldDBPathKey), "", layoutFixed},
-	chainConfigs:            {"chain config", "storage", MiscDB, string(configPrefix), "", layoutHash},
-	badBlocks:               {"bad blocks", "storage", MiscDB, string(badBlockKey), "", layoutFixed},
+	databaseDirs:       {"database directory", "storage", MiscDB, "databaseDirectory", "", layoutRaw},
+	migrationStatus:    {"state trie migration", "storage", MiscDB, "migrationStatus", "", layoutFixed},
+	migrationOldDBPath: {"old state trie path", "storage", MiscDB, "migrationOldDBPath", "", layoutFixed},
 
 	ChaindatafetcherCheckpoint:    {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
 	SupplyCheckpoints:             {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", "", layoutNumber},
@@ -215,6 +184,26 @@ var tables = [tableIDSize]table{
 	PruningMarks:                  {"pruning mark", "storage/statedb", MiscDB, "Pruning-", "", layoutRaw},
 	LastPrunedBlock:               {"last pruned block", "storage/statedb", MiscDB, "lastPrunedBlockNumber", "", layoutFixed},
 	MerkleProofNodes:              {"merkle proof node", "storage/statedb", MiscDB, "", "", layoutRaw},
+	Headers:                       {"header", "blockchain", headerDB, "h", "", layoutNumberHash},
+	CanonicalHashes:               {"canonical hash", "blockchain", headerDB, "h", "n", layoutNumber},
+	TotalBlockScores:              {"total blockscore", "blockchain", MiscDB, "h", "t", layoutNumberHash},
+	Bodies:                        {"body", "blockchain", BodyDB, "b", "", layoutNumberHash},
+	Receipts:                      {"receipts", "blockchain", ReceiptsDB, "r", "", layoutNumberHash},
+	HeaderNumbers:                 {"hash to number", "blockchain", headerDB, "H", "", layoutHash},
+	TxLookups:                     {"tx lookup", "blockchain", TxLookUpEntryDB, "l", "", layoutHash},
+	SenderTxHashes:                {"sender tx hash", "blockchain", MiscDB, "SenderTxHash", "", layoutHash},
+	BloomBits:                     {"bloom bits", "blockchain", MiscDB, "B", "", layoutRaw},
+	ValidSections:                 {"bloom valid sections", "blockchain", MiscDB, "count", "", layoutFixed},
+	SectionHeads:                  {"bloom section head", "blockchain", MiscDB, "shead", "", layoutRaw},
+	HeadHeaderHash:                {"head header", "blockchain", headerDB, "LastHeader", "", layoutFixed},
+	HeadBlockHash:                 {"head block", "blockchain", headerDB, "LastBlock", "", layoutFixed},
+	HeadBlockBackupHash:           {"head block backup", "blockchain", headerDB, "LastBlockBackup", "", layoutFixed},
+	HeadFastBlockHash:             {"head fast block", "blockchain", headerDB, "LastFast", "", layoutFixed},
+	HeadFastBlockBackupHash:       {"head fast block backup", "blockchain", headerDB, "LastFastBackup", "", layoutFixed},
+	FastTrieProgress:              {"fast sync trie progress", "blockchain", MiscDB, "TrieSync", "", layoutFixed},
+	DatabaseVersion:               {"database version", "blockchain", MiscDB, "DatabaseVersion", "", layoutFixed},
+	ChainConfigs:                  {"chain config", "blockchain", MiscDB, "klay-config-", "", layoutHash},
+	BadBlocks:                     {"bad blocks", "blockchain", MiscDB, "InvalidBlock", "", layoutFixed},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
@@ -225,20 +214,20 @@ var unprefixed = []TableID{TrieNodes, LegacyCodes, MerkleProofNodes}
 // with the other, kept from before the overlap check. Their keys differ in
 // length or suffix.
 var knownOverlaps = [][2]TableID{
-	{headers, canonicalHashes},
-	{headers, totalBlockScores},
-	{canonicalHashes, totalBlockScores},
-	{headBlockHash, headBlockBackupHash},
-	{headFastBlockHash, headFastBlockBackupHash},
-	{receipts, ReceiptsFromParentChain},
-	{Codes, validSections},
+	{Headers, CanonicalHashes},
+	{Headers, TotalBlockScores},
+	{CanonicalHashes, TotalBlockScores},
+	{HeadBlockHash, HeadBlockBackupHash},
+	{HeadFastBlockHash, HeadFastBlockBackupHash},
+	{Receipts, ReceiptsFromParentChain},
+	{Codes, ValidSections},
 	{Codes, ChildChainTxHashes},
 	{Codes, ChildOperatorFeePayer},
 	{Codes, ChaindatafetcherCheckpoint},
 	{Codes, Councils},
-	{txLookups, LastPrunedBlock},
-	{txLookups, LastSupplyCheckpointNumber},
-	{txLookups, LowestScannedValidatorVoteNum},
+	{TxLookups, LastPrunedBlock},
+	{TxLookups, LastSupplyCheckpointNumber},
+	{TxLookups, LowestScannedValidatorVoteNum},
 	{Governances, GovernanceIdxHistory},
 	{Governances, GovernanceState},
 	{Governances, GovVoteDataBlockNums},

@@ -210,8 +210,8 @@ func (c *ChainIndexer) eventLoop(currentHeader *types.Header, events chan ChainE
 				// Reorg to the common ancestor if needed (might not exist in light sync mode, skip reorg then)
 				// TODO(karalabe, zsfelfoldi): This seems a bit brittle, can we detect this case explicitly?
 
-				if c.chainDB.ReadCanonicalHash(prevHeader.Number.Uint64()) != prevHash {
-					if h := c.chainDB.FindCommonAncestor(prevHeader, header); h != nil {
+				if ReadCanonicalHash(c.chainDB, prevHeader.Number.Uint64()) != prevHash {
+					if h := FindCommonAncestor(c.chainDB, prevHeader, header); h != nil {
 						c.newHead(h.Number.Uint64(), true)
 					}
 				}
@@ -355,11 +355,11 @@ func (c *ChainIndexer) processSection(section uint64, lastHead common.Hash) (com
 	}
 
 	for number := section * c.sectionSize; number < (section+1)*c.sectionSize; number++ {
-		hash := c.chainDB.ReadCanonicalHash(number)
+		hash := ReadCanonicalHash(c.chainDB, number)
 		if hash == (common.Hash{}) {
 			return common.Hash{}, fmt.Errorf("canonical block #%d unknown", number)
 		}
-		header := c.chainDB.ReadHeader(hash, number)
+		header := ReadHeader(c.chainDB, hash, number)
 		if header == nil {
 			return common.Hash{}, fmt.Errorf("block #%d [%x…] not found", number, hash[:4])
 		} else if header.ParentHash != lastHead {
@@ -401,7 +401,7 @@ func (c *ChainIndexer) AddChildIndexer(indexer *ChainIndexer) {
 // loadValidSections reads the number of valid sections from the index database
 // and caches is into the local state.
 func (c *ChainIndexer) loadValidSections() {
-	data, _ := c.indexDB.ReadValidSections()
+	data, _ := ReadValidSections(c.indexDB)
 	if len(data) == 8 {
 		c.storedSections = binary.BigEndian.Uint64(data[:])
 	}
@@ -412,7 +412,7 @@ func (c *ChainIndexer) setValidSections(sections uint64) {
 	// Set the current number of valid sections in the database
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], sections)
-	c.indexDB.WriteValidSections(data[:])
+	WriteValidSections(c.indexDB, data[:])
 
 	// Remove any reorged sections, caching the valids in the mean time
 	for c.storedSections > sections {
@@ -428,7 +428,7 @@ func (c *ChainIndexer) SectionHead(section uint64) common.Hash {
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], section)
 
-	hash, _ := c.indexDB.ReadSectionHead(data[:])
+	hash, _ := ReadSectionHead(c.indexDB, data[:])
 	if len(hash) == len(common.Hash{}) {
 		return common.BytesToHash(hash)
 	}
@@ -441,7 +441,7 @@ func (c *ChainIndexer) setSectionHead(section uint64, hash common.Hash) {
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], section)
 
-	c.indexDB.WriteSectionHead(data[:], hash)
+	WriteSectionHead(c.indexDB, data[:], hash)
 }
 
 // removeSectionHead removes the reference to a processed section from the index
@@ -450,5 +450,5 @@ func (c *ChainIndexer) removeSectionHead(section uint64) {
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], section)
 
-	c.indexDB.DeleteSectionHead(data[:])
+	DeleteSectionHead(c.indexDB, data[:])
 }

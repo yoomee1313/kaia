@@ -59,7 +59,7 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 		Number:     big.NewInt(0),
 		Governance: b,
 	}
-	dbm.WriteHeader(genesisHeader)
+	blockchain.WriteHeader(dbm, genesisHeader)
 
 	// mock accumulateVotesInEpoch
 	chain.EXPECT().GetHeaderByNumber(uint64(0)).Return(genesisHeader).AnyTimes()

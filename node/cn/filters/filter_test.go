@@ -207,10 +207,10 @@ func BenchmarkFilters(b *testing.B) {
 		}
 	})
 	for i, block := range chain {
-		db.WriteBlock(block)
-		db.WriteCanonicalHash(block.Hash(), block.NumberU64())
-		db.WriteHeadBlockHash(block.Hash())
-		db.WriteReceipts(block.Hash(), block.NumberU64(), receipts[i])
+		blockchain.WriteBlock(db, block)
+		blockchain.WriteCanonicalHash(db, block.Hash(), block.NumberU64())
+		blockchain.WriteHeadBlockHash(db, block.Hash())
+		blockchain.WriteReceipts(db, block.Hash(), block.NumberU64(), receipts[i])
 	}
 	b.ResetTimer()
 
@@ -300,10 +300,10 @@ func TestFilters(t *testing.T) {
 		}
 	})
 	for i, block := range chain {
-		db.WriteBlock(block)
-		db.WriteCanonicalHash(block.Hash(), block.NumberU64())
-		db.WriteHeadBlockHash(block.Hash())
-		db.WriteReceipts(block.Hash(), block.NumberU64(), receipts[i])
+		blockchain.WriteBlock(db, block)
+		blockchain.WriteCanonicalHash(db, block.Hash(), block.NumberU64())
+		blockchain.WriteHeadBlockHash(db, block.Hash())
+		blockchain.WriteReceipts(db, block.Hash(), block.NumberU64(), receipts[i])
 	}
 
 	for i, tc := range []struct {

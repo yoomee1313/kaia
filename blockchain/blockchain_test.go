@@ -86,10 +86,10 @@ func TestReportBlockRecordPolicy(t *testing.T) {
 	block := types.NewBlockWithHeader(&types.Header{Number: big.NewInt(1)})
 
 	blockchain.reportBlock(block, nil, istanbul.ErrInvalidCommittedSeals)
-	assert.Nil(t, db.ReadBadBlock(block.Hash()))
+	assert.Nil(t, ReadBadBlock(db, block.Hash()))
 
 	blockchain.reportBlock(block, nil, errors.New("invalid state root"))
-	assert.NotNil(t, db.ReadBadBlock(block.Hash()))
+	assert.NotNil(t, ReadBadBlock(db, block.Hash()))
 }
 
 // TestInsertChainBodyMismatchDoesNotMarkBadProposal checks that a block whose
@@ -332,8 +332,8 @@ func testBlockChainImport(chain types.Blocks, blockchain *BlockChain) error {
 			return err
 		}
 		blockchain.mu.Lock()
-		blockchain.db.WriteTd(block.Hash(), block.NumberU64(), new(big.Int).Add(block.BlockScore(), blockchain.GetTdByHash(block.ParentHash())))
-		blockchain.db.WriteBlock(block)
+		WriteTd(blockchain.db, block.Hash(), block.NumberU64(), new(big.Int).Add(block.BlockScore(), blockchain.GetTdByHash(block.ParentHash())))
+		WriteBlock(blockchain.db, block)
 		statedb.Commit(false)
 		blockchain.mu.Unlock()
 	}
@@ -351,8 +351,8 @@ func testHeaderChainImport(chain []*types.Header, blockchain *BlockChain) error 
 		}
 		// Manually insert the header into the database, but don't reorganise (allows subsequent testing)
 		blockchain.mu.Lock()
-		blockchain.db.WriteTd(header.Hash(), header.Number.Uint64(), new(big.Int).Add(header.BlockScore, blockchain.GetTdByHash(header.ParentHash)))
-		blockchain.db.WriteHeader(header)
+		WriteTd(blockchain.db, header.Hash(), header.Number.Uint64(), new(big.Int).Add(header.BlockScore, blockchain.GetTdByHash(header.ParentHash)))
+		WriteHeader(blockchain.db, header)
 		blockchain.mu.Unlock()
 	}
 	return nil
@@ -378,7 +378,7 @@ func TestLastBlock(t *testing.T) {
 	if _, err := blockchain.InsertChain(blocks); err != nil {
 		t.Fatalf("Failed to insert block: %v", err)
 	}
-	if blocks[len(blocks)-1].Hash() != blockchain.db.ReadHeadBlockHash() {
+	if blocks[len(blocks)-1].Hash() != ReadHeadBlockHash(blockchain.db) {
 		t.Fatalf("Write/Get HeadBlockHash failed")
 	}
 }
@@ -882,15 +882,15 @@ func TestFastVsFullChains(t *testing.T) {
 		} else if types.DeriveTransactionsRoot(fblock.Transactions(), bnum) != types.DeriveTransactionsRoot(ablock.Transactions(), bnum) {
 			t.Errorf("block #%d [%x]: transactions mismatch: have %v, want %v", num, hash, fblock.Transactions(), ablock.Transactions())
 		}
-		freceipts := fastDb.ReadReceipts(hash, *fastDb.ReadHeaderNumber(hash))
-		areceipts := archiveDb.ReadReceipts(hash, *archiveDb.ReadHeaderNumber(hash))
+		freceipts := ReadReceipts(fastDb, hash, *ReadHeaderNumber(fastDb, hash))
+		areceipts := ReadReceipts(archiveDb, hash, *ReadHeaderNumber(archiveDb, hash))
 		if types.DeriveReceiptsRoot(freceipts, bnum) != types.DeriveReceiptsRoot(areceipts, bnum) {
 			t.Errorf("block #%d [%x]: receipts mismatch: have %v, want %v", num, hash, freceipts, areceipts)
 		}
 	}
 	// Check that the canonical chains are the same between the databases
 	for i := 0; i < len(blocks)+1; i++ {
-		if fhash, ahash := fastDb.ReadCanonicalHash(uint64(i)), archiveDb.ReadCanonicalHash(uint64(i)); fhash != ahash {
+		if fhash, ahash := ReadCanonicalHash(fastDb, uint64(i)), ReadCanonicalHash(archiveDb, uint64(i)); fhash != ahash {
 			t.Errorf("block #%d: canonical hash mismatch: have %v, want %v", i, fhash, ahash)
 		}
 	}
@@ -1065,28 +1065,28 @@ func TestChainTxReorgs(t *testing.T) {
 
 	// removed tx
 	for i, tx := range (types.Transactions{pastDrop, freshDrop}) {
-		if txn, _, _, _ := db.ReadTxAndLookupInfo(tx.Hash()); txn != nil {
+		if txn, _, _, _ := ReadTxAndLookupInfo(db, tx.Hash()); txn != nil {
 			t.Errorf("drop %d: tx %v found while shouldn't have been", i, txn)
 		}
-		if rcpt, _, _, _ := db.ReadReceipt(tx.Hash()); rcpt != nil {
+		if rcpt, _, _, _ := ReadReceipt(db, tx.Hash()); rcpt != nil {
 			t.Errorf("drop %d: receipt %v found while shouldn't have been", i, rcpt)
 		}
 	}
 	// added tx
 	for i, tx := range (types.Transactions{pastAdd, freshAdd, futureAdd}) {
-		if txn, _, _, _ := db.ReadTxAndLookupInfo(tx.Hash()); txn == nil {
+		if txn, _, _, _ := ReadTxAndLookupInfo(db, tx.Hash()); txn == nil {
 			t.Errorf("add %d: expected tx to be found", i)
 		}
-		if rcpt, _, _, _ := db.ReadReceipt(tx.Hash()); rcpt == nil {
+		if rcpt, _, _, _ := ReadReceipt(db, tx.Hash()); rcpt == nil {
 			t.Errorf("add %d: expected receipt to be found", i)
 		}
 	}
 	// shared tx
 	for i, tx := range (types.Transactions{postponed, swapped}) {
-		if txn, _, _, _ := db.ReadTxAndLookupInfo(tx.Hash()); txn == nil {
+		if txn, _, _, _ := ReadTxAndLookupInfo(db, tx.Hash()); txn == nil {
 			t.Errorf("share %d: expected tx to be found", i)
 		}
-		if rcpt, _, _, _ := db.ReadReceipt(tx.Hash()); rcpt == nil {
+		if rcpt, _, _, _ := ReadReceipt(db, tx.Hash()); rcpt == nil {
 			t.Errorf("share %d: expected receipt to be found", i)
 		}
 	}
@@ -1273,7 +1273,7 @@ func TestCanonicalBlockRetrieval(t *testing.T) {
 
 			// try to retrieve a block by its canonical hash and see if the block data can be retrieved.
 			for {
-				ch := blockchain.db.ReadCanonicalHash(block.NumberU64())
+				ch := ReadCanonicalHash(blockchain.db, block.NumberU64())
 				if ch == (common.Hash{}) {
 					continue // busy wait for canonical hash to be written
 				}
@@ -1281,7 +1281,7 @@ func TestCanonicalBlockRetrieval(t *testing.T) {
 					t.Errorf("unknown canonical hash, want %s, got %s", block.Hash().Hex(), ch.Hex())
 					return
 				}
-				fb := blockchain.db.ReadBlock(ch, block.NumberU64())
+				fb := ReadBlock(blockchain.db, ch, block.NumberU64())
 				if fb == nil {
 					t.Errorf("unable to retrieve block %d for canonical hash: %s", block.NumberU64(), ch.Hex())
 					return
@@ -1957,21 +1957,21 @@ func TestCheckBlockChainVersion(t *testing.T) {
 
 	// 1. If DatabaseVersion is not stored yet,
 	// calling CheckBlockChainVersion stores BlockChainVersion to DatabaseVersion.
-	assert.Nil(t, memDB.ReadDatabaseVersion())
+	assert.Nil(t, ReadDatabaseVersion(memDB))
 	assert.NoError(t, CheckBlockChainVersion(memDB))
-	assert.Equal(t, uint64(BlockChainVersion), *memDB.ReadDatabaseVersion())
+	assert.Equal(t, uint64(BlockChainVersion), *ReadDatabaseVersion(memDB))
 
 	// 2. If DatabaseVersion is stored but less than BlockChainVersion,
 	// calling CheckBlockChainVersion stores BlockChainVersion to DatabaseVersion.
-	memDB.WriteDatabaseVersion(BlockChainVersion - 1)
+	WriteDatabaseVersion(memDB, BlockChainVersion-1)
 	assert.NoError(t, CheckBlockChainVersion(memDB))
-	assert.Equal(t, uint64(BlockChainVersion), *memDB.ReadDatabaseVersion())
+	assert.Equal(t, uint64(BlockChainVersion), *ReadDatabaseVersion(memDB))
 
 	// 3. If DatabaseVersion is stored but greater than BlockChainVersion,
 	// calling CheckBlockChainVersion returns an error and does not change the value.
-	memDB.WriteDatabaseVersion(BlockChainVersion + 1)
+	WriteDatabaseVersion(memDB, BlockChainVersion+1)
 	assert.Error(t, CheckBlockChainVersion(memDB))
-	assert.Equal(t, uint64(BlockChainVersion+1), *memDB.ReadDatabaseVersion())
+	assert.Equal(t, uint64(BlockChainVersion+1), *ReadDatabaseVersion(memDB))
 }
 
 var (
@@ -2164,7 +2164,7 @@ func TestBlockChain_SetCanonicalBlock(t *testing.T) {
 
 	// target block number is 1/2 of the original chain length
 	targetBlockNum := uint64(chainLength / 2)
-	targetBlock := blockchain.db.ReadBlockByNumber(targetBlockNum)
+	targetBlock := ReadBlockByNumber(blockchain.db, targetBlockNum)
 
 	// set the canonical block with the target block number
 	blockchain.SetCanonicalBlock(targetBlockNum)

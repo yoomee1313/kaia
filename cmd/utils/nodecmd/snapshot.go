@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/cmd/utils"
 	"github.com/kaiachain/kaia/common"
@@ -146,13 +147,13 @@ func parseRoot(input string) (common.Hash, error) {
 func verifyState(ctx *cli.Context) error {
 	stack := MakeFullNode(ctx)
 	db := stack.OpenDatabase(getConfig(ctx))
-	head := db.ReadHeadBlockHash()
+	head := blockchain.ReadHeadBlockHash(db)
 	if head == (common.Hash{}) {
 		// Corrupt or empty database, init from scratch
 		return errors.New("empty database")
 	}
 	// Make sure the entire head block is available
-	headBlock := db.ReadBlockByHash(head)
+	headBlock := blockchain.ReadBlockByHash(db, head)
 	if headBlock == nil {
 		return fmt.Errorf("head block missing: %v", head.String())
 	}
@@ -187,19 +188,19 @@ func traceTrie(ctx *cli.Context) error {
 
 	stack := MakeFullNode(ctx)
 	dbm := stack.OpenDatabase(getConfig(ctx))
-	head := dbm.ReadHeadBlockHash()
+	head := blockchain.ReadHeadBlockHash(dbm)
 	if head == (common.Hash{}) {
 		// Corrupt or empty database, init from scratch
 		return errors.New("empty database")
 	}
 	// Make sure the entire head block is available
-	tmpHeadBlock := dbm.ReadBlockByHash(head)
+	tmpHeadBlock := blockchain.ReadBlockByHash(dbm, head)
 	if tmpHeadBlock == nil {
 		return fmt.Errorf("tmp head block missing: %v", head.String())
 	}
 
 	blockNumber := (tmpHeadBlock.NumberU64() / 128) * 128
-	headBlock := dbm.ReadBlockByNumber(blockNumber)
+	headBlock := blockchain.ReadBlockByNumber(dbm, blockNumber)
 	if headBlock == nil {
 		return fmt.Errorf("head block missing: %v", head.String())
 	}
