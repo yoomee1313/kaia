@@ -277,7 +277,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		futureBlocks:       futureBlocks,
 		sealer:             sealer,
 		vmConfig:           vmConfig,
-		parallelDBWrite:    db.IsParallelDBWrite(),
+		parallelDBWrite:    db.GetDBConfig().ParallelDBWrite,
 		stopStateMigration: make(chan struct{}),
 		prefetchTxCh:       make(chan prefetchTx, MaxPrefetchTxs),
 	}

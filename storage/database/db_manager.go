@@ -65,14 +65,12 @@ type TablesBatch interface {
 }
 
 type DBManager interface {
-	IsParallelDBWrite() bool
 	IsSingle() bool
 	InMigration() bool
 	MigrationBlockNumber() uint64
 	MigrationOldDBPath() string
 
 	Close()
-	NewBatch(dbType DBEntryType) Batch
 
 	Tables
 	RemoveOldDB(dbPath string, endCheck chan struct{})
@@ -396,10 +394,6 @@ func NewDBManager(dbc *DBConfig) DBManager {
 	}
 	logger.Crit("Must not reach here!")
 	return nil
-}
-
-func (dbm *databaseManager) IsParallelDBWrite() bool {
-	return dbm.config.ParallelDBWrite
 }
 
 func (dbm *databaseManager) IsSingle() bool {
