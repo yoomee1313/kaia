@@ -394,7 +394,7 @@ func newBlockChain(t *testing.T, n int, items ...interface{}) (*blockchain.Block
 		}),
 		mValset.Init(&valset_impl.InitOpts{
 			Chain:         bc,
-			ChainKv:       bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+			ChainDB:       bc.StateCache().TrieDB().DiskDB(),
 			GovModule:     mGov,
 			StakingModule: mStaking,
 			VRankModule:   mVRank,

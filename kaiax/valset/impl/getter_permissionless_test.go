@@ -337,14 +337,14 @@ func TestGetCNPeersFilterFallback(t *testing.T) {
 		mockChain := chain_mock.NewMockBlockChain(ctrl)
 		mockChain.EXPECT().Config().Return(testPermissionlessConfig(100, 10)).AnyTimes()
 
-		db := database.NewMemDB()
-		writeCouncil(db, 0, numsToAddrs(2, 1))
-		writeValidatorVoteBlockNums(db, []uint64{0})
-		writeLowestScannedVoteNum(db, 0)
+		db := database.NewMemoryDBManager()
+		writeCouncil(openTables(db).councils, 0, numsToAddrs(2, 1))
+		writeValidatorVoteBlockNums(openTables(db).voteNums, []uint64{0})
+		writeLowestScannedVoteNum(openTables(db).lowestScanned, 0)
 
 		v := NewValsetModule()
 		v.Chain = mockChain
-		v.ChainKv = db
+		v.tables = openTables(db)
 
 		cnPeers, err := v.GetCNPeers(11)
 		require.NoError(t, err)
@@ -358,7 +358,7 @@ func TestGetCNPeersFilterFallback(t *testing.T) {
 
 		v := NewValsetModule()
 		v.Chain = mockChain
-		v.ChainKv = database.NewMemDB()
+		v.tables = openTables(database.NewMemoryDBManager())
 
 		cnPeers, err := v.GetCNPeers(11)
 		require.NoError(t, err)

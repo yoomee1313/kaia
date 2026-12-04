@@ -221,7 +221,7 @@ func newTestContext(numNodes int, config *params.ChainConfig, overrides *testOve
 			ValsetModule: mValset,
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       dbm.GetMiscDB(),
+			ChainDB:       dbm,
 			Chain:         chain,
 			StakingModule: mStaking,
 			GovModule:     mGov,

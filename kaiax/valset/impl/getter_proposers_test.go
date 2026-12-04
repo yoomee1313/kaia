@@ -31,13 +31,13 @@ func TestGetProposers_GetRemoveVotesInInterval(t *testing.T) {
 		removeVotesCache, _ = lru.New(128)
 		v                   = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
 				Chain:         mockChain,
 				StakingModule: mockStaking,
 				GovModule:     mockGovModule,
 			},
 			proposerListCache: cache,
 			removeVotesCache:  removeVotesCache,
+			tables:            openTables(database.NewMemoryDBManager()),
 		}
 	)
 
@@ -96,9 +96,9 @@ func TestGetProposers_GetRemoveVotesInInterval(t *testing.T) {
 		}
 	)
 	// Mock v.InitSchema
-	writeLowestScannedVoteNum(v.ChainKv, 0)
-	writeValidatorVoteBlockNums(v.ChainKv, []uint64{0})
-	writeCouncil(v.ChainKv, 0, genesisCouncil)
+	writeLowestScannedVoteNum(v.lowestScanned, 0)
+	writeValidatorVoteBlockNums(v.voteNums, []uint64{0})
+	writeCouncil(v.councils, 0, genesisCouncil)
 
 	// Mock gov module
 	mockGovModule.EXPECT().GetParamSet(gomock.Any()).Return(gov.ParamSet{
@@ -268,22 +268,22 @@ func TestCalcBaseProposers_PinnedToUpdateNumPlus1(t *testing.T) {
 		rVoteCache, _ = lru.New(128)
 		v             = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
 				Chain:         mockChain,
 				GovModule:     mockGov,
 				StakingModule: mockStaking,
 			},
 			proposerListCache: pListCache,
 			removeVotesCache:  rVoteCache,
+			tables:            openTables(database.NewMemoryDBManager()),
 		}
 		council      = numsToAddrs(1, 2, 3, 4)
 		updateHeader = &types.Header{Number: big.NewInt(int64(updateNum))}
 	)
 
 	// Migrated council DB: council [1,2,3,4] from genesis.
-	writeLowestScannedVoteNum(v.ChainKv, 0)
-	writeValidatorVoteBlockNums(v.ChainKv, []uint64{0})
-	writeCouncil(v.ChainKv, 0, council)
+	writeLowestScannedVoteNum(v.lowestScanned, 0)
+	writeValidatorVoteBlockNums(v.voteNums, []uint64{0})
+	writeCouncil(v.councils, 0, council)
 
 	mockGov.EXPECT().GetParamSet(gomock.Any()).Return(gov.ParamSet{
 		ProposerUpdateInterval: interval,

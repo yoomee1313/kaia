@@ -129,7 +129,7 @@ func TestHardForkBlock(t *testing.T) {
 			StakingModule: mStaking, // Not used in "Simple" istanbul policy
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       chainDb.GetMiscDB(),
+			ChainDB:       chainDb,
 			Chain:         chain,
 			GovModule:     govModule,
 			StakingModule: mStaking,

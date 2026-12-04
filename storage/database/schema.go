@@ -59,9 +59,6 @@ var (
 
 	sectionHeadKeyPrefix = []byte("shead")
 
-	// snapshotKeyPrefix is a governance snapshot prefix
-	snapshotKeyPrefix = []byte("snapshot")
-
 	// snapshotJournalKey tracks the in-memory diff layers across restarts.
 	snapshotJournalKey = []byte("SnapshotJournal")
 

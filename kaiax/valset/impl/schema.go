@@ -26,25 +26,42 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var (
-	validatorVoteBlockNums           = []byte("validatorVoteBlockNums")
-	lowestScannedValidatorVoteNumKey = []byte("lowestScannedValidatorVoteNum")
-	councilPrefix                    = []byte("council")
-	istanbulSnapshotKeyPrefix        = []byte("snapshot")
+var mu = &sync.RWMutex{}
 
-	mu = &sync.RWMutex{}
-)
+// tables are the tables of the module, opened from the chain database.
+type tables struct {
+	// voteNums has the block numbers where the council changed by a vote.
+	voteNums database.Database
+	// lowestScanned has the lowest block number scanned for the votes.
+	lowestScanned database.Database
+	// councils has the council at a vote block, under the number in uint64
+	// little endian.
+	councils database.Database
+	// istanbulSnapshots has the legacy istanbul snapshot of a block, under the
+	// block hash. They are no longer written; the council of a block before the
+	// scanned votes is read from them.
+	istanbulSnapshots database.Database
+}
+
+func openTables(db database.Tables) tables {
+	return tables{
+		voteNums:          db.Table(database.ValsetVoteBlockNums),
+		lowestScanned:     db.Table(database.LowestScannedValidatorVoteNum),
+		councils:          db.Table(database.Councils),
+		istanbulSnapshots: db.Table(database.IstanbulSnapshots),
+	}
+}
 
 func councilKey(num uint64) []byte {
-	return append(councilPrefix, common.Int64ToByteLittleEndian(num)...)
+	return common.Int64ToByteLittleEndian(num)
 }
 
 func istanbulSnapshotKey(hash common.Hash) []byte {
-	return append(istanbulSnapshotKeyPrefix, hash[:]...)
+	return hash.Bytes()
 }
 
 func ReadValidatorVoteBlockNums(db database.Database) []uint64 {
-	b, err := db.Get(validatorVoteBlockNums)
+	b, err := db.Get(nil)
 	if err != nil || len(b) == 0 {
 		return nil
 	}
@@ -63,7 +80,7 @@ func writeValidatorVoteBlockNums(db database.Database, nums []uint64) {
 	if err != nil {
 		logger.Crit("Failed to marshal valset vote block nums", "err", err)
 	}
-	if err = db.Put(validatorVoteBlockNums, b); err != nil {
+	if err = db.Put(nil, b); err != nil {
 		logger.Crit("Failed to write valset vote block nums", "err", err)
 	}
 }
@@ -128,8 +145,14 @@ func deleteCouncil(db database.Database, num uint64) {
 	}
 }
 
+func deleteIstanbulSnapshot(db database.Database, hash common.Hash) {
+	if err := db.Delete(istanbulSnapshotKey(hash)); err != nil {
+		logger.Crit("Failed to delete istanbul snapshot", "hash", hash, "err", err)
+	}
+}
+
 func ReadLowestScannedVoteNum(db database.Database) *uint64 {
-	b, err := db.Get(lowestScannedValidatorVoteNumKey)
+	b, err := db.Get(nil)
 	if err != nil || len(b) == 0 {
 		return nil
 	}
@@ -144,7 +167,7 @@ func ReadLowestScannedVoteNum(db database.Database) *uint64 {
 func writeLowestScannedVoteNum(db database.Database, num uint64) {
 	b := make([]byte, 8)
 	binary.BigEndian.PutUint64(b, num)
-	if err := db.Put(lowestScannedValidatorVoteNumKey, b); err != nil {
+	if err := db.Put(nil, b); err != nil {
 		logger.Crit("Failed to write lowest scanned snapshot num", "num", num, "err", err)
 	}
 }

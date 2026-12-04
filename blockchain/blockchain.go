@@ -629,16 +629,13 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 
 	// Rewind the header chain, deleting all block bodies until then
 	delFn := func(hash common.Hash, num uint64) {
-		// Remove relative body, receipts, header-governance database,
-		// istanbul snapshot database, and staking info database from the active store.
+		// Remove relative body, receipts and header-governance database from the
+		// active store. The rewindable modules remove their own data.
 		// The header, total difficulty and canonical hash will be
 		// removed in the hc.SetHead function.
 		bc.db.DeleteBody(hash, num)
 		bc.db.DeleteReceipts(hash, num)
 		bc.db.DeleteGovernance(num)
-		if params.IsCheckpointInterval(num) {
-			bc.db.DeleteIstanbulSnapshot(hash)
-		}
 
 		for _, module := range bc.rewindableModules {
 			module.RewindDelete(hash, num)

@@ -80,12 +80,12 @@ func TestGetCouncilDB(t *testing.T) {
 		setA     = numsToAddrs(1)
 		setB     = numsToAddrs(1, 2)
 		setC     = numsToAddrs(1, 2, 3)
-		db       = database.NewMemDB()
+		db       = database.NewMemoryDBManager()
 	)
-	writeValidatorVoteBlockNums(db, voteNums)
-	writeCouncil(db, 0, setA)
-	writeCouncil(db, 2, setB)
-	writeCouncil(db, 4, setC)
+	writeValidatorVoteBlockNums(openTables(db).voteNums, voteNums)
+	writeCouncil(openTables(db).councils, 0, setA)
+	writeCouncil(openTables(db).councils, 2, setB)
+	writeCouncil(openTables(db).councils, 4, setC)
 
 	// Test getCouncilDB under various LowestScannedVoteNum.
 	type expected struct { // expected result of getCouncilDB()
@@ -109,8 +109,8 @@ func TestGetCouncilDB(t *testing.T) {
 		},
 	}
 	for _, tc := range testcases {
-		v := &ValsetModule{InitOpts: InitOpts{ChainKv: db}}
-		writeLowestScannedVoteNum(db, tc.lowestScannedVoteNum)
+		v := &ValsetModule{InitOpts: InitOpts{ChainDB: db}, tables: openTables(db)}
+		writeLowestScannedVoteNum(openTables(db).lowestScanned, tc.lowestScannedVoteNum)
 
 		for i := range uint64(7) {
 			council, ok, err := v.getCouncilDB(i)

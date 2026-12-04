@@ -76,7 +76,6 @@ const (
 	migrationOldDBPath
 	chainConfigs
 	badBlocks
-	istanbulSnapshots
 	governances
 	governanceIdxHistory
 	governanceState
@@ -98,6 +97,10 @@ const (
 	StakingInfos
 	VrankCheckpoints
 	VrankLastCheckpoint
+	ValsetVoteBlockNums
+	LowestScannedValidatorVoteNum
+	Councils
+	IstanbulSnapshots
 
 	tableIDSize // the number of tables; keep last
 )
@@ -185,7 +188,6 @@ var tables = [tableIDSize]table{
 	migrationOldDBPath:      {"old state trie path", "storage", MiscDB, string(migrationOldDBPathKey), "", layoutFixed},
 	chainConfigs:            {"chain config", "storage", MiscDB, string(configPrefix), "", layoutHash},
 	badBlocks:               {"bad blocks", "storage", MiscDB, string(badBlockKey), "", layoutFixed},
-	istanbulSnapshots:       {"istanbul snapshot (legacy)", "storage", MiscDB, string(snapshotKeyPrefix), "", layoutHash},
 	governances:             {"governance (legacy)", "storage", MiscDB, string(governancePrefix), "", layoutRaw},
 	governanceIdxHistory:    {"governance index (legacy)", "storage", MiscDB, string(governanceHistoryKey), "", layoutFixed},
 	governanceState:         {"governance state (legacy)", "storage", MiscDB, string(governanceStateKey), "", layoutFixed},
@@ -198,13 +200,17 @@ var tables = [tableIDSize]table{
 	parentOperatorFeePayer:  {"parent operator fee payer", "storage", bridgeServiceDB, string(parentOperatorFeePayerPrefix), "", layoutFixed},
 	childOperatorFeePayer:   {"child operator fee payer", "storage", bridgeServiceDB, string(childOperatorFeePayerPrefix), "", layoutFixed},
 
-	ChaindatafetcherCheckpoint: {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
-	SupplyCheckpoints:          {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", "", layoutNumber},
-	LastSupplyCheckpointNumber: {"last supply checkpoint number", "kaiax/supply", MiscDB, "lastSupplyCheckpointNumber", "", layoutFixed},
-	SupplyBlobFeeFixupDone:     {"supply blob fee fixup done", "kaiax/supply", MiscDB, "supplyBlobFeeFixupDone", "", layoutFixed},
-	StakingInfos:               {"staking info", "kaiax/staking", MiscDB, "stakingInfo", "", layoutRaw},
-	VrankCheckpoints:           {"vrank checkpoint", "kaiax/vrank", MiscDB, "vrankCheckpoint", "", layoutNumber},
-	VrankLastCheckpoint:        {"vrank last checkpoint", "kaiax/vrank", MiscDB, "vrankLastCheckpoint", "", layoutFixed},
+	ChaindatafetcherCheckpoint:    {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
+	SupplyCheckpoints:             {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", "", layoutNumber},
+	LastSupplyCheckpointNumber:    {"last supply checkpoint number", "kaiax/supply", MiscDB, "lastSupplyCheckpointNumber", "", layoutFixed},
+	SupplyBlobFeeFixupDone:        {"supply blob fee fixup done", "kaiax/supply", MiscDB, "supplyBlobFeeFixupDone", "", layoutFixed},
+	StakingInfos:                  {"staking info", "kaiax/staking", MiscDB, "stakingInfo", "", layoutRaw},
+	VrankCheckpoints:              {"vrank checkpoint", "kaiax/vrank", MiscDB, "vrankCheckpoint", "", layoutNumber},
+	VrankLastCheckpoint:           {"vrank last checkpoint", "kaiax/vrank", MiscDB, "vrankLastCheckpoint", "", layoutFixed},
+	ValsetVoteBlockNums:           {"validator vote block numbers", "kaiax/valset", MiscDB, "validatorVoteBlockNums", "", layoutFixed},
+	LowestScannedValidatorVoteNum: {"lowest scanned validator vote number", "kaiax/valset", MiscDB, "lowestScannedValidatorVoteNum", "", layoutFixed},
+	Councils:                      {"council", "kaiax/valset", MiscDB, "council", "", layoutRaw},
+	IstanbulSnapshots:             {"istanbul snapshot (legacy)", "kaiax/valset", MiscDB, "snapshot", "", layoutHash},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
@@ -225,8 +231,10 @@ var knownOverlaps = [][2]TableID{
 	{codes, childChainTxHashes},
 	{codes, childOperatorFeePayer},
 	{codes, ChaindatafetcherCheckpoint},
+	{codes, Councils},
 	{txLookups, lastPrunedBlock},
 	{txLookups, LastSupplyCheckpointNumber},
+	{txLookups, LowestScannedValidatorVoteNum},
 	{governances, governanceIdxHistory},
 	{governances, governanceState},
 }

@@ -72,21 +72,21 @@ func (v *ValsetModule) getCouncilDB(num uint64) (*valset.AddressSet, bool, error
 		// Return false to indicate that the data is not yet available.
 		return nil, false, nil
 	} else {
-		council := valset.NewAddressSet(ReadCouncil(v.ChainKv, voteNum))
+		council := valset.NewAddressSet(ReadCouncil(v.councils, voteNum))
 		return council, true, nil
 	}
 }
 
 func (v *ValsetModule) readLowestScannedVoteNumCached() *uint64 {
 	if v.lowestScannedVoteNumCache == nil {
-		v.lowestScannedVoteNumCache = ReadLowestScannedVoteNum(v.ChainKv)
+		v.lowestScannedVoteNumCache = ReadLowestScannedVoteNum(v.lowestScanned)
 	}
 	return v.lowestScannedVoteNumCache
 }
 
 func (v *ValsetModule) readValidatorVoteBlockNumsCached() []uint64 {
 	if v.validatorVoteBlockNumsCache == nil {
-		v.validatorVoteBlockNumsCache = ReadValidatorVoteBlockNums(v.ChainKv)
+		v.validatorVoteBlockNumsCache = ReadValidatorVoteBlockNums(v.voteNums)
 		if v.validatorVoteBlockNumsCache == nil {
 			return nil
 		}
@@ -209,7 +209,7 @@ func (v *ValsetModule) getValidIstanbulSnapshotBefore(snapshotNum uint64) (*vals
 		return nil, errNoHeader
 	}
 
-	council := valset.NewAddressSet(ReadIstanbulSnapshot(v.ChainKv, header.Hash()))
+	council := valset.NewAddressSet(ReadIstanbulSnapshot(v.istanbulSnapshots, header.Hash()))
 	if council.Len() == 0 {
 		return nil, ErrNoIstanbulSnapshot(snapshotNum)
 	}
@@ -223,8 +223,8 @@ func (v *ValsetModule) applyBlock(council *valset.AddressSet, num uint64, write 
 	}
 	governingNode := v.GovModule.GetParamSet(num).GoverningNode
 	if applyVote(header, council, governingNode) && write {
-		insertValidatorVoteBlockNums(v.ChainKv, num)
-		writeCouncil(v.ChainKv, num, council.List())
+		insertValidatorVoteBlockNums(v.voteNums, num)
+		writeCouncil(v.councils, num, council.List())
 		v.validatorVoteBlockNumsCache = nil
 	}
 	return nil

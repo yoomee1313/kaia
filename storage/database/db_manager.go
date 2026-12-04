@@ -141,8 +141,6 @@ type DBManager interface {
 
 	FindCommonAncestor(a, b *types.Header) *types.Header
 
-	DeleteIstanbulSnapshot(hash common.Hash)
-
 	WriteMerkleProof(key, value []byte)
 
 	// Bytecodes related operations
@@ -1757,12 +1755,6 @@ func (dbm *databaseManager) FindCommonAncestor(a, b *types.Header) *types.Header
 		}
 	}
 	return a
-}
-
-func (dbm *databaseManager) DeleteIstanbulSnapshot(hash common.Hash) {
-	if err := dbm.del(istanbulSnapshots, hash.Bytes()); err != nil {
-		logger.Crit("Failed to delete snpahost", "err", err)
-	}
 }
 
 // Merkle Proof operation.

@@ -96,13 +96,13 @@ func TestGetCommittee(t *testing.T) {
 		rVoteCache, _ = lru.New(128)
 		v             = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
 				Chain:         mockChain,
 				GovModule:     mockGov,
 				StakingModule: mockStaking,
 			},
 			proposerListCache: pListCache,
 			removeVotesCache:  rVoteCache,
+			tables:            openTables(database.NewMemoryDBManager()),
 		}
 	)
 	v.validatorVoteBlockNumsCache = []uint64{}
@@ -111,8 +111,8 @@ func TestGetCommittee(t *testing.T) {
 
 	// calcBaseProposers derives the base list from the qualified set at updateNum+1, so the council DB,
 	// gov params and chain config must be available. Council@(updateNum+1) resolves to `qualified`.
-	writeLowestScannedVoteNum(v.ChainKv, 0)
-	writeCouncil(v.ChainKv, 0, qualified)
+	writeLowestScannedVoteNum(v.lowestScanned, 0)
+	writeCouncil(v.councils, 0, qualified)
 	mockGov.EXPECT().GetParamSet(gomock.Any()).Return(gov.ParamSet{
 		ProposerPolicy: uint64(istanbul.WeightedRandom),
 		MinimumStake:   big.NewInt(0),
@@ -250,13 +250,13 @@ func TestGetProposer(t *testing.T) {
 		rVoteCache, _ = lru.New(128)
 		v             = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
 				Chain:         mockChain,
 				GovModule:     mockGov,
 				StakingModule: mockStaking,
 			},
 			proposerListCache: pListCache,
 			removeVotesCache:  rVoteCache,
+			tables:            openTables(database.NewMemoryDBManager()),
 		}
 	)
 	v.validatorVoteBlockNumsCache = []uint64{}
@@ -265,8 +265,8 @@ func TestGetProposer(t *testing.T) {
 
 	// calcBaseProposers derives the base list from the qualified set at updateNum+1, so the council DB,
 	// gov params and chain config must be available. Council@(updateNum+1) resolves to `qualified`.
-	writeLowestScannedVoteNum(v.ChainKv, 0)
-	writeCouncil(v.ChainKv, 0, qualified)
+	writeLowestScannedVoteNum(v.lowestScanned, 0)
+	writeCouncil(v.councils, 0, qualified)
 	mockGov.EXPECT().GetParamSet(gomock.Any()).Return(gov.ParamSet{
 		ProposerPolicy: uint64(istanbul.WeightedRandom),
 		MinimumStake:   big.NewInt(0),

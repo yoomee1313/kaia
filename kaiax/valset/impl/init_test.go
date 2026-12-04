@@ -47,7 +47,7 @@ func TestStartStop(t *testing.T) {
 
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl) // not used in GetCouncil() stage.
@@ -63,12 +63,12 @@ func TestStartStop(t *testing.T) {
 		header := &types.Header{Number: big.NewInt(int64(i))}
 		mockChain.EXPECT().GetHeaderByNumber(i).Return(header).AnyTimes()
 		if i%1024 == 0 {
-			db.Put(istanbulSnapshotKey(header.Hash()), snap)
+			openTables(db).istanbulSnapshots.Put(istanbulSnapshotKey(header.Hash()), snap)
 		}
 	}
 
 	require.NoError(t, v.Init(&InitOpts{
-		ChainKv:       db,
+		ChainDB:       db,
 		Chain:         mockChain,
 		GovModule:     mockGov,
 		StakingModule: mockStaking,
@@ -143,7 +143,7 @@ func TestMigration(t *testing.T) {
 	// 1. Setup DB and Headers
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl) // not used in GetCouncil() stage.
@@ -159,22 +159,22 @@ func TestMigration(t *testing.T) {
 		mockChain.EXPECT().GetHeaderByNumber(i).Return(header).AnyTimes()
 	}
 
-	db.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(0).Hash()), snap0)
-	db.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(1024).Hash()), snap1024)
-	db.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(2048).Hash()), snap2048)
+	openTables(db).istanbulSnapshots.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(0).Hash()), snap0)
+	openTables(db).istanbulSnapshots.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(1024).Hash()), snap1024)
+	openTables(db).istanbulSnapshots.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(2048).Hash()), snap2048)
 
 	// 2. Run Init() and check resulting initial schema
 	require.NoError(t, v.Init(&InitOpts{
-		ChainKv:       db,
+		ChainDB:       db,
 		Chain:         mockChain,
 		GovModule:     mockGov,
 		StakingModule: mockStaking,
 	}))
 	// After initSchema: DB has mandatory schema + last istanbul snapshot interval (2048..2050)
-	assert.Equal(t, []uint64{0, 2049}, ReadValidatorVoteBlockNums(db))
-	assert.Equal(t, uint64(2049), *ReadLowestScannedVoteNum(db))
-	assert.Equal(t, numsToAddrs(2, 3, 5), ReadCouncil(db, 0))
-	assert.Equal(t, numsToAddrs(1, 2, 3, 4, 5), ReadCouncil(db, 2049))
+	assert.Equal(t, []uint64{0, 2049}, ReadValidatorVoteBlockNums(openTables(db).voteNums))
+	assert.Equal(t, uint64(2049), *ReadLowestScannedVoteNum(openTables(db).lowestScanned))
+	assert.Equal(t, numsToAddrs(2, 3, 5), ReadCouncil(openTables(db).councils, 0))
+	assert.Equal(t, numsToAddrs(1, 2, 3, 4, 5), ReadCouncil(openTables(db).councils, 2049))
 
 	// 3. Before migration, check GetCouncil() results
 	for _, tc := range expectedCouncils {
@@ -187,13 +187,13 @@ func TestMigration(t *testing.T) {
 	// 4. Run migrate() and check resulting migrated schema
 	v.wg.Add(1)
 	v.migrate()
-	assert.Equal(t, []uint64{0, 1024, 1025, 1027, 2049}, ReadValidatorVoteBlockNums(db)) // valid votes
-	assert.Equal(t, uint64(0), *ReadLowestScannedVoteNum(db))
-	assert.Equal(t, numsToAddrs(2, 3, 5), ReadCouncil(db, 0))          // genesis council
-	assert.Equal(t, numsToAddrs(1, 2, 3, 5), ReadCouncil(db, 1024))    // after vote at 1024 (+1)
-	assert.Equal(t, numsToAddrs(1, 3, 5), ReadCouncil(db, 1025))       // after vote at 1025 (-2)
-	assert.Equal(t, numsToAddrs(1, 3, 4, 5), ReadCouncil(db, 1027))    // after vote at 1027 (+4)
-	assert.Equal(t, numsToAddrs(1, 2, 3, 4, 5), ReadCouncil(db, 2049)) // after vote at 2049 (+2)
+	assert.Equal(t, []uint64{0, 1024, 1025, 1027, 2049}, ReadValidatorVoteBlockNums(openTables(db).voteNums)) // valid votes
+	assert.Equal(t, uint64(0), *ReadLowestScannedVoteNum(openTables(db).lowestScanned))
+	assert.Equal(t, numsToAddrs(2, 3, 5), ReadCouncil(openTables(db).councils, 0))          // genesis council
+	assert.Equal(t, numsToAddrs(1, 2, 3, 5), ReadCouncil(openTables(db).councils, 1024))    // after vote at 1024 (+1)
+	assert.Equal(t, numsToAddrs(1, 3, 5), ReadCouncil(openTables(db).councils, 1025))       // after vote at 1025 (-2)
+	assert.Equal(t, numsToAddrs(1, 3, 4, 5), ReadCouncil(openTables(db).councils, 1027))    // after vote at 1027 (+4)
+	assert.Equal(t, numsToAddrs(1, 2, 3, 4, 5), ReadCouncil(openTables(db).councils, 2049)) // after vote at 2049 (+2)
 
 	// 5. After migration, check GetCouncil() results
 	for _, tc := range expectedCouncils {

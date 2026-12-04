@@ -155,7 +155,7 @@ func NewBCDataWithConfigs(maxAccounts, numValidators int, chainCfg *params.Chain
 		}),
 		mValset.Init(&valset_impl.InitOpts{
 			Chain:         bc,
-			ChainKv:       chainDb.GetMiscDB(),
+			ChainDB:       chainDb,
 			GovModule:     mGov,
 			StakingModule: mStaking,
 		}),

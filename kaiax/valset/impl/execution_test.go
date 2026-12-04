@@ -52,20 +52,20 @@ func TestPostInsertBlock(t *testing.T) {
 
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl)
 		v           = &ValsetModule{InitOpts: InitOpts{
-			ChainKv:       db,
+			ChainDB:       db,
 			Chain:         mockChain,
 			GovModule:     mockGov,
 			StakingModule: mockStaking,
-		}}
+		}, tables: openTables(db)}
 	)
-	writeCouncil(db, 0, genesisCouncil)
-	writeValidatorVoteBlockNums(db, []uint64{0})
-	writeLowestScannedVoteNum(db, 0)
+	writeCouncil(openTables(db).councils, 0, genesisCouncil)
+	writeValidatorVoteBlockNums(openTables(db).voteNums, []uint64{0})
+	writeLowestScannedVoteNum(openTables(db).lowestScanned, 0)
 	mockChain.EXPECT().Config().Return(&params.ChainConfig{}).AnyTimes()
 	mockChain.EXPECT().GetHeaderByNumber(uint64(0)).Return(makeGenesisBlock(genesisCouncil).Header()).AnyTimes()
 	mockGov.EXPECT().GetParamSet(uint64(1)).Return(pset).AnyTimes()
@@ -78,8 +78,8 @@ func TestPostInsertBlock(t *testing.T) {
 	assert.NoError(t, v.PostInsertBlock(block2))
 
 	// Check the DB
-	assert.Equal(t, []uint64{0, 2}, ReadValidatorVoteBlockNums(db))
-	assert.Equal(t, numsToAddrs(1, 2, 3, 6), ReadCouncil(db, 2))
+	assert.Equal(t, []uint64{0, 2}, ReadValidatorVoteBlockNums(openTables(db).voteNums))
+	assert.Equal(t, numsToAddrs(1, 2, 3, 6), ReadCouncil(openTables(db).councils, 2))
 }
 
 func TestPostInsertBlock_PermissionlessIgnoresVote(t *testing.T) {
@@ -94,22 +94,22 @@ func TestPostInsertBlock_PermissionlessIgnoresVote(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	mockChain := chain_mock.NewMockBlockChain(ctrl)
 	mockChain.EXPECT().Config().Return(testPermissionlessConfig(0, 10)).AnyTimes()
 	mockChain.EXPECT().StateAt(gomock.Any()).Return(nil, nil)
 
 	v := NewValsetModule()
-	v.ChainKv = db
+	v.tables = openTables(db)
 	v.Chain = mockChain
 	v.transitionResultCache.Add(uint64(2), &TransitionResult{
 		Nodes: NodeMap{numToAddr(1): {State: ValActive}},
 	})
 
-	writeValidatorVoteBlockNums(db, []uint64{0})
+	writeValidatorVoteBlockNums(openTables(db).voteNums, []uint64{0})
 	assert.NoError(t, v.PostInsertBlock(block1))
-	assert.Equal(t, []uint64{0}, ReadValidatorVoteBlockNums(db))
-	assert.Nil(t, ReadCouncil(db, 1))
+	assert.Equal(t, []uint64{0}, ReadValidatorVoteBlockNums(openTables(db).voteNums))
+	assert.Nil(t, ReadCouncil(openTables(db).councils, 1))
 }
 
 func Test_AddRemove(t *testing.T) {
@@ -141,19 +141,19 @@ func Test_AddRemove(t *testing.T) {
 
 	for _, tc := range testcases {
 		ctrl := gomock.NewController(t)
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		mockChain := chain_mock.NewMockBlockChain(ctrl)
 		mockGov := gov_mock.NewMockGovModule(ctrl)
 		mockStaking := staking_mock.NewMockStakingModule(ctrl)
 		v := &ValsetModule{InitOpts: InitOpts{
-			ChainKv:       db,
+			ChainDB:       db,
 			Chain:         mockChain,
 			GovModule:     mockGov,
 			StakingModule: mockStaking,
-		}}
-		writeCouncil(db, 0, genesisCouncil)
-		writeValidatorVoteBlockNums(db, []uint64{0})
-		writeLowestScannedVoteNum(db, 0)
+		}, tables: openTables(db)}
+		writeCouncil(openTables(db).councils, 0, genesisCouncil)
+		writeValidatorVoteBlockNums(openTables(db).voteNums, []uint64{0})
+		writeLowestScannedVoteNum(openTables(db).lowestScanned, 0)
 		mockChain.EXPECT().Config().Return(&params.ChainConfig{}).AnyTimes()
 		mockGov.EXPECT().GetParamSet(gomock.Any()).Return(gov.ParamSet{GoverningNode: governingNode}).AnyTimes()
 
@@ -186,7 +186,7 @@ func Test_AddRemove(t *testing.T) {
 // the same numbers belong to the blocks that replace the rewound ones.
 func TestRewindToPurgesTransitionResults(t *testing.T) {
 	v := NewValsetModule()
-	v.ChainKv = database.NewMemDB()
+	v.tables = openTables(database.NewMemoryDBManager())
 	v.transitionResultCache.Add(uint64(10), &TransitionResult{Nodes: NodeMap{}})
 
 	v.RewindTo(types.NewBlockWithHeader(&types.Header{Number: big.NewInt(5)}))
