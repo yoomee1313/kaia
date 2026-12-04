@@ -575,7 +575,7 @@ func (db *Database) NodeFromOld(hash common.ExtHash) ([]byte, error) {
 		return node.rlp(), nil
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := readTrieNode(db.diskDB.MigrationSourceTable(database.TrieNodes), hash)
+	enc, err := readTrieNode(db.diskDB.Table(database.TrieNodes), hash) // the current table has all the nodes
 	if err == nil && enc != nil {
 		db.setCachedNode(hash, enc)
 		recordTrieCacheMiss()

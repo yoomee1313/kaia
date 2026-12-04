@@ -25,9 +25,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/erigontech/erigon-lib/kaiatrie"
-	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
 	"github.com/pkg/errors"
 )
@@ -50,6 +50,18 @@ type Tables interface {
 	// on the first call. Owners keep state shared by the users of one
 	// database, such as caches, in it.
 	Attach(key any, init func() any) any
+
+	// Replace makes each table of olds hold the data of the matching table of
+	// news at once, and drops the old data; news become empty. olds must be
+	// the tables of one directory and news those of another with the same
+	// keys: only the state trie migration directory replaces the state trie
+	// directory. The channel closes when the old data is removed.
+	Replace(olds, news []TableID) (chan struct{}, error)
+
+	// Truncate drops the data of the tables, which must be those of one
+	// directory: only the state trie migration directory is truncated. The
+	// channel closes when the data is removed.
+	Truncate(ids ...TableID) (chan struct{}, error)
 }
 
 // TablesBatch writes several tables of one directory at once.
@@ -66,24 +78,14 @@ type TablesBatch interface {
 
 type DBManager interface {
 	IsSingle() bool
-	InMigration() bool
-	MigrationBlockNumber() uint64
-	MigrationOldDBPath() string
 
 	Close()
 
 	Tables
-	RemoveOldDB(dbPath string, endCheck chan struct{})
 	GetMemDB() *MemDB
 	GetDBConfig() *DBConfig
-	CreateMigrationDBAndSetStatus(blockNum uint64) error
-	FinishStateMigration(succeed bool) chan struct{}
 	GetMiscDB() Database
 	GetDomainsManager() *kaiatrie.DomainsManager
-
-	// MigrationSourceTable returns table id of the state trie directory as in
-	// the database being migrated from.
-	MigrationSourceTable(id TableID) Database
 
 	// DB migration related function
 	StartDBMigration(DBManager) error
@@ -196,10 +198,9 @@ type databaseManager struct {
 
 	// TODO-Kaia need to refine below.
 	// -merge status variable
-	lockInMigration      sync.RWMutex
-	inMigration          bool
-	migrationBlockNumber uint64
-	migrationOldDBPath   string
+	// lockDirs guards the engines of the state trie directories, which
+	// Replace and Truncate change.
+	lockDirs sync.RWMutex
 
 	// lockClose guards closed against the background RemoveOldDB writing to a closed MiscDB.
 	lockClose sync.RWMutex
@@ -380,16 +381,10 @@ func NewDBManager(dbc *DBConfig) DBManager {
 		if err != nil {
 			logger.Crit("Failed to create databases", "DBType", dbc.DBType, "err", err)
 		}
-		if migrationBlockNum := dbm.getStateTrieMigrationInfo(); migrationBlockNum > 0 {
-			mdb := dbm.getDatabase(StateTrieMigrationDB)
-			if mdb == nil {
-				logger.Error("Failed to load StateTrieMigrationDB database", "migrationBlockNumber", migrationBlockNum)
-			} else {
-				dbm.inMigration = true
-				dbm.migrationBlockNumber = migrationBlockNum
-			}
+		// Remove the data left by an earlier Replace or Truncate.
+		if path := dbm.getMigrationOldDBPath(); path != "" {
+			go dbm.removeOldDB(path, nil)
 		}
-		dbm.migrationOldDBPath = dbm.getMigrationOldDBPath()
 		return dbm
 	}
 	logger.Crit("Must not reach here!")
@@ -400,105 +395,8 @@ func (dbm *databaseManager) IsSingle() bool {
 	return dbm.config.SingleDB
 }
 
-func (dbm *databaseManager) InMigration() bool {
-	dbm.lockInMigration.RLock()
-	defer dbm.lockInMigration.RUnlock()
-
-	return dbm.inMigration
-}
-
-func (dbm *databaseManager) MigrationBlockNumber() uint64 {
-	return dbm.migrationBlockNumber
-}
-
-func (dbm *databaseManager) MigrationOldDBPath() string {
-	return dbm.migrationOldDBPath
-}
-
 func (dbm *databaseManager) NewBatch(dbEntryType DBEntryType) Batch {
-	if dbEntryType == StateTrieDB {
-		dbm.lockInMigration.RLock()
-		defer dbm.lockInMigration.RUnlock()
-
-		if dbm.inMigration {
-			newDBBatch := dbm.getDatabase(StateTrieMigrationDB).NewBatch()
-			oldDBBatch := dbm.getDatabase(StateTrieDB).NewBatch()
-			return NewStateTrieDBBatch([]Batch{oldDBBatch, newDBBatch})
-		}
-	} else if dbEntryType == StateTrieMigrationDB {
-		return dbm.getStateTrieMigrationDB().NewBatch()
-	}
 	return dbm.getDatabase(dbEntryType).NewBatch()
-}
-
-func NewStateTrieDBBatch(batches []Batch) Batch {
-	return &stateTrieDBBatch{batches: batches}
-}
-
-type stateTrieDBBatch struct {
-	batches []Batch
-}
-
-func (stdBatch *stateTrieDBBatch) Put(key []byte, value []byte) error {
-	var errResult error
-	for _, batch := range stdBatch.batches {
-		if err := batch.Put(key, value); err != nil {
-			errResult = err
-		}
-	}
-	return errResult
-}
-
-func (stdBatch *stateTrieDBBatch) Delete(key []byte) error {
-	var errResult error
-	for _, batch := range stdBatch.batches {
-		if err := batch.Delete(key); err != nil {
-			errResult = err
-		}
-	}
-	return errResult
-}
-
-// ValueSize is called to determine whether to write batches when it exceeds
-// certain limit. stdBatch returns the largest size of its batches to
-// write all batches at once when one of batch exceeds the limit.
-func (stdBatch *stateTrieDBBatch) ValueSize() int {
-	maxSize := 0
-	for _, batch := range stdBatch.batches {
-		if batch.ValueSize() > maxSize {
-			maxSize = batch.ValueSize()
-		}
-	}
-
-	return maxSize
-}
-
-// Write passes the list of batch to WriteBatchesParallel for writing batches.
-func (stdBatch *stateTrieDBBatch) Write() error {
-	_, err := WriteBatchesParallel(stdBatch.batches...)
-	return err
-}
-
-func (stdBatch *stateTrieDBBatch) Reset() {
-	for _, batch := range stdBatch.batches {
-		batch.Reset()
-	}
-}
-
-func (stdBatch *stateTrieDBBatch) Release() {
-	for _, batch := range stdBatch.batches {
-		batch.Release()
-	}
-}
-
-func (stdBatch *stateTrieDBBatch) Replay(w KeyValueWriter) error {
-	var errResult error
-	for _, batch := range stdBatch.batches {
-		if err := batch.Replay(w); err != nil {
-			errResult = err
-		}
-	}
-	return errResult
 }
 
 func (dbm *databaseManager) getDBDir(dbEntry DBEntryType) string {
@@ -526,27 +424,16 @@ func (dbm *databaseManager) setMigrationOldDBPath(dbDir string) {
 	}
 }
 
-func (dbm *databaseManager) getStateTrieMigrationInfo() uint64 {
-	blockNum, _, _ := read(dbm, migrationStatus, nil, decodeUint64BE)
-	return blockNum
-}
-
-func (dbm *databaseManager) setStateTrieMigrationStatus(blockNum uint64) {
-	if err := dbm.put(migrationStatus, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
-		logger.Crit("Failed to set state trie migration status", "err", err)
-	}
-
-	if blockNum == 0 {
-		dbm.inMigration = false
+// openMigrationDB opens a new engine for the state trie migration directory if
+// none is open.
+func (dbm *databaseManager) openMigrationDB() {
+	dbm.lockDirs.Lock()
+	defer dbm.lockDirs.Unlock()
+	if dbm.dbs[StateTrieMigrationDB] != nil {
 		return
 	}
-
-	dbm.inMigration, dbm.migrationBlockNumber = true, blockNum
-}
-
-func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (kvStore, string) {
-	dbDir := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatUint(blockNum, 10)
-	newDBConfig := getDBEntryConfig(dbc, StateTrieMigrationDB, dbDir)
+	dbDir := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	newDBConfig := getDBEntryConfig(dbm.config, StateTrieMigrationDB, dbDir)
 	var newDB kvStore
 	var err error
 	if newDBConfig.NumStateTrieShards > 1 {
@@ -557,88 +444,115 @@ func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (kvStore, string) {
 	if err != nil {
 		logger.Crit("Failed to create a new database for state trie migration", "err", err)
 	}
-
 	newDB.Meter(dbMetricPrefix + dbBaseDirs[StateTrieMigrationDB] + "/") // Each database collects metrics independently.
 	logger.Info("Created a new database for state trie migration", "newStateTrieDB", newDBConfig.Dir)
 
-	return newDB, dbDir
-}
-
-// CreateMigrationDBAndSetStatus create migrationDB and set migration status.
-func (dbm *databaseManager) CreateMigrationDBAndSetStatus(blockNum uint64) error {
-	if dbm.InMigration() {
-		logger.Warn("Failed to set a new state trie migration db. Already in migration")
-		return errors.New("already in migration")
-	}
-	if dbm.config.SingleDB {
-		logger.Warn("Setting a new database for state trie migration is allowed for non-single database only")
-		return errors.New("singleDB does not support state trie migration")
-	}
-
-	logger.Info("Start setting a new database for state trie migration", "blockNum", blockNum)
-
-	// Create a new database for migration process.
-	newDB, newDBDir := newStateTrieMigrationDB(dbm.config, blockNum)
-
-	// lock to prevent from a conflict of reading state DB and changing state DB
-	dbm.lockInMigration.Lock()
-	defer dbm.lockInMigration.Unlock()
-
-	// Store migration db path in misc db
-	dbm.setDBDir(StateTrieMigrationDB, newDBDir)
-
-	// Set migration db
+	dbm.setDBDir(StateTrieMigrationDB, dbDir)
 	dbm.dbs[StateTrieMigrationDB] = newDB
-
-	// Store the migration status
-	dbm.setStateTrieMigrationStatus(blockNum)
-
-	return nil
 }
 
-// FinishStateMigration updates stateTrieDB and removes the old one.
-// The function should be called only after when state trie migration is finished.
-// It returns a channel that closes when removeOldDB is finished.
-func (dbm *databaseManager) FinishStateMigration(succeed bool) chan struct{} {
-	// lock to prevent from a conflict of reading state DB and changing state DB
-	dbm.lockInMigration.Lock()
-	defer dbm.lockInMigration.Unlock()
+// dirOf returns the directory of all the tables of ids, and false if they are
+// not all the tables of one directory.
+func dirOf(ids []TableID) (DBEntryType, bool) {
+	if len(ids) == 0 {
+		return 0, false
+	}
+	dir := tables[ids[0]].db
+	n := 0
+	for _, id := range ids {
+		if tables[id].db != dir {
+			return 0, false
+		}
+	}
+	for _, t := range tables {
+		if t.db == dir {
+			n++
+		}
+	}
+	return dir, n == len(ids)
+}
 
-	dbRemoved := StateTrieDB
-	dbUsed := StateTrieMigrationDB
+// migrationSupported reports an error if the state trie directories cannot be
+// told apart, and true if they share one engine (a memory database), where the
+// migration has nothing to move.
+func (dbm *databaseManager) migrationSupported() (shared bool, err error) {
+	if dbm.config.SingleDB {
+		return false, errors.New("singleDB does not support state trie migration")
+	}
+	return dbm.config.DBType == MemoryDB, nil
+}
 
-	if !succeed {
-		dbRemoved, dbUsed = dbUsed, dbRemoved
+func closedChan() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+func (dbm *databaseManager) Replace(olds, news []TableID) (chan struct{}, error) {
+	from, ok1 := dirOf(olds)
+	to, ok2 := dirOf(news)
+	if !ok1 || !ok2 || from != StateTrieDB || to != StateTrieMigrationDB || len(olds) != len(news) {
+		return nil, errors.New("storage: only the state trie migration directory replaces the state trie directory")
+	}
+	for i := range olds {
+		a, b := tables[olds[i]], tables[news[i]]
+		if a.prefix != b.prefix || a.suffix != b.suffix || a.layout != b.layout {
+			return nil, fmt.Errorf("storage: %s does not match %s", a.name, b.name)
+		}
+	}
+	shared, err := dbm.migrationSupported()
+	if err != nil || shared {
+		return closedChan(), err
 	}
 
-	dbToBeRemoved := dbm.dbs[dbRemoved]
-	dbToBeUsed := dbm.dbs[dbUsed]
-	dbDirToBeRemoved := dbm.getDBDir(dbRemoved)
-	dbDirToBeUsed := dbm.getDBDir(dbUsed)
+	dbm.lockDirs.Lock()
+	defer dbm.lockDirs.Unlock()
+	if dbm.dbs[StateTrieMigrationDB] == nil {
+		return nil, errors.New("storage: no state trie migration directory to replace with")
+	}
+	oldPath := filepath.Join(dbm.config.Dir, dbm.getDBDir(StateTrieDB))
+	dbm.dbs[StateTrieDB].Close()
 
-	dbPathToBeRemoved := filepath.Join(dbm.config.Dir, dbDirToBeRemoved)
-	dbToBeRemoved.Close()
-
-	// Replace StateTrieDB with new one
-	dbm.setDBDir(StateTrieDB, dbDirToBeUsed)
-	dbm.dbs[StateTrieDB] = dbToBeUsed
-
-	// Set the completion mark.
-	// If the old database is not removed, it will be removed when the node is restarted.
-	dbm.setStateTrieMigrationStatus(0)
-	dbm.setMigrationOldDBPath(dbPathToBeRemoved)
-
+	dbm.setDBDir(StateTrieDB, dbm.getDBDir(StateTrieMigrationDB))
+	dbm.dbs[StateTrieDB] = dbm.dbs[StateTrieMigrationDB]
 	dbm.setDBDir(StateTrieMigrationDB, "")
 	dbm.dbs[StateTrieMigrationDB] = nil
 
-	endCheck := make(chan struct{})
-	go dbm.RemoveOldDB(dbPathToBeRemoved, endCheck)
-
-	// Used only for testing. Closing it takes time due to the large size of the database
-	return endCheck
+	// If the old database is not removed, it is removed when the node starts.
+	dbm.setMigrationOldDBPath(oldPath)
+	done := make(chan struct{})
+	go dbm.removeOldDB(oldPath, done)
+	return done, nil
 }
 
-func (dbm *databaseManager) RemoveOldDB(dbPath string, endCheck chan struct{}) {
+func (dbm *databaseManager) Truncate(ids ...TableID) (chan struct{}, error) {
+	if dir, ok := dirOf(ids); !ok || dir != StateTrieMigrationDB {
+		return nil, errors.New("storage: only the state trie migration directory is truncated")
+	}
+	shared, err := dbm.migrationSupported()
+	if err != nil || shared {
+		return closedChan(), err
+	}
+
+	dbm.lockDirs.Lock()
+	defer dbm.lockDirs.Unlock()
+	if dbm.dbs[StateTrieMigrationDB] == nil {
+		return closedChan(), nil
+	}
+	path := filepath.Join(dbm.config.Dir, dbm.getDBDir(StateTrieMigrationDB))
+	dbm.dbs[StateTrieMigrationDB].Close()
+	dbm.setDBDir(StateTrieMigrationDB, "")
+	dbm.dbs[StateTrieMigrationDB] = nil
+
+	dbm.setMigrationOldDBPath(path)
+	done := make(chan struct{})
+	go dbm.removeOldDB(path, done)
+	return done, nil
+}
+
+// removeOldDB removes the directory of a replaced or truncated database, and
+// closes done, if not nil, when finished.
+func (dbm *databaseManager) removeOldDB(dbPath string, done chan struct{}) {
 	defer func() {
 		// The DB manager can be closed while the old DB is being removed.
 		// Then the path stays in MiscDB and the removal is retried on the next start.
@@ -649,8 +563,8 @@ func (dbm *databaseManager) RemoveOldDB(dbPath string, endCheck chan struct{}) {
 			dbm.setMigrationOldDBPath("")
 		}
 		dbm.lockClose.RUnlock()
-		if endCheck != nil {
-			close(endCheck)
+		if done != nil {
+			close(done)
 		}
 	}()
 	if _, err := os.Stat(dbPath); err != nil {
@@ -661,11 +575,6 @@ func (dbm *databaseManager) RemoveOldDB(dbPath string, endCheck chan struct{}) {
 		logger.Error("Failed to remove the database due to an error", "err", err, "dir", dbPath)
 		return
 	}
-	dbm.removeOldDB(dbPath)
-}
-
-// Remove old database. This is called once migration(copy) is done.
-func (dbm *databaseManager) removeOldDB(dbPath string) {
 	if err := os.RemoveAll(dbPath); err != nil {
 		logger.Error("Failed to remove the database due to an error", "err", err, "dir", dbPath)
 		return
@@ -675,10 +584,6 @@ func (dbm *databaseManager) removeOldDB(dbPath string) {
 
 func (dbm *databaseManager) GetMiscDB() Database {
 	return dbm.dbs[MiscDB]
-}
-
-func (dbm *databaseManager) getStateTrieMigrationDB() Database {
-	return dbm.dbs[StateTrieMigrationDB]
 }
 
 func (dbm *databaseManager) GetDomainsManager() *kaiatrie.DomainsManager {
@@ -782,36 +687,25 @@ func (dbm *databaseManager) dirDB(id TableID) kvStore {
 }
 
 // tableIO returns the database to read and write table id in, and the function
-// to call when done with it. During the state trie migration, the tables of
-// the state trie directory are in the database being migrated from and the one
-// being migrated to: writes go to both and reads try the new one first. The
-// migration does not start or finish until done is called.
+// to call when done with it. The engines of the state trie directories do not
+// change until done is called; the state trie migration directory is opened on
+// its first use.
 func (dbm *databaseManager) tableIO(id TableID) (Database, func()) {
-	if tables[id].db != StateTrieDB {
+	dir := tables[id].db
+	if dir != StateTrieDB && dir != StateTrieMigrationDB {
 		return dbm.dirDB(id), func() {}
 	}
-	dbm.lockInMigration.RLock()
-	if dbm.inMigration {
-		return &migrationDB{old: dbm.getDatabase(StateTrieDB), new: dbm.getDatabase(StateTrieMigrationDB)}, dbm.lockInMigration.RUnlock
+	dbm.lockDirs.RLock()
+	if dbm.getDatabase(dir) == nil {
+		dbm.lockDirs.RUnlock()
+		dbm.openMigrationDB()
+		dbm.lockDirs.RLock()
 	}
-	return dbm.dirDB(id), dbm.lockInMigration.RUnlock
-}
-
-// sourceIO is tableIO for the database being migrated from only.
-func (dbm *databaseManager) sourceIO(id TableID) (Database, func()) {
-	dbm.lockInMigration.RLock()
-	return dbm.dirDB(id), dbm.lockInMigration.RUnlock
+	return dbm.dirDB(id), dbm.lockDirs.RUnlock
 }
 
 func (dbm *databaseManager) Table(id TableID) Database {
 	return &tableDB{dbm: dbm, id: id, io: dbm.tableIO}
-}
-
-// MigrationSourceTable returns table id of the state trie directory as in the
-// database being migrated from, without the database being migrated to. Out
-// of the migration, it is the same as Table.
-func (dbm *databaseManager) MigrationSourceTable(id TableID) Database {
-	return &tableDB{dbm: dbm, id: id, io: dbm.sourceIO}
 }
 
 func (dbm *databaseManager) Attach(key any, init func() any) any {
@@ -832,7 +726,9 @@ func (dbm *databaseManager) NewTablesBatch(ids ...TableID) TablesBatch {
 			panic(fmt.Sprintf("storage: tables batch of %s and %s in different directories", tables[ids[0]].name, tables[id].name))
 		}
 	}
-	return &tablesBatch{Batch: dbm.NewBatch(dir), dir: dir}
+	db, done := dbm.tableIO(ids[0])
+	defer done()
+	return &tablesBatch{Batch: db.NewBatch(), dir: dir}
 }
 
 // get and put read and write table id like its Table, with ok false for a

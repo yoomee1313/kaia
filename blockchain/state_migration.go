@@ -97,7 +97,7 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		if returnErr != ErrQuitBySignal {
 			// lock to prevent from a conflict of state DB close and state DB write
 			bc.mu.Lock()
-			bc.db.FinishStateMigration(returnErr == nil)
+			statedb.FinishMigration(bc.db, returnErr == nil)
 			bc.mu.Unlock()
 		}
 	}()
@@ -291,9 +291,7 @@ func (bc *BlockChain) checkTrieContents(oldDB, newDB *statedb.Database, root com
 
 // restartStateMigration is called when a server is restarted while migration. The migration continues.
 func (bc *BlockChain) restartStateMigration() {
-	if bc.db.InMigration() {
-		number := bc.db.MigrationBlockNumber()
-
+	if number, ok := statedb.MigrationStatus(bc.db); ok {
 		block := bc.GetBlockByNumber(number)
 		if block == nil {
 			logger.Error("failed to get migration block number", "blockNumber", number)
@@ -306,10 +304,6 @@ func (bc *BlockChain) restartStateMigration() {
 		bc.wg.Go(func() {
 			bc.migrateState(root)
 		})
-	} else if dbPath := bc.db.MigrationOldDBPath(); dbPath != "" {
-		// Remove the old database if it exists.
-		// This can happen when the node is stopped while removing the old database.
-		go bc.db.RemoveOldDB(dbPath, nil)
 	}
 }
 
@@ -319,7 +313,7 @@ func (bc *BlockChain) PrepareStateMigration() error {
 		return errors.New("state migration not supported with live pruning enabled")
 	}
 
-	if bc.db.InMigration() || bc.prepareStateMigration {
+	if inMigration(bc.db) || bc.prepareStateMigration {
 		return errors.New("migration already started")
 	}
 
@@ -364,7 +358,7 @@ func ClearMigrationPrerequisites() {
 
 // StartStateMigration checks prerequisites, configures DB and starts migration.
 func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error {
-	if bc.db.InMigration() {
+	if inMigration(bc.db) {
 		return errors.New("migration already started")
 	}
 
@@ -374,7 +368,7 @@ func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error
 		}
 	}
 
-	if err := bc.db.CreateMigrationDBAndSetStatus(number); err != nil {
+	if err := statedb.StartMigration(bc.db, number); err != nil {
 		return err
 	}
 
@@ -386,7 +380,7 @@ func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error
 }
 
 func (bc *BlockChain) StopStateMigration() error {
-	if !bc.db.InMigration() {
+	if !inMigration(bc.db) {
 		return errors.New("not in migration")
 	}
 
@@ -398,7 +392,8 @@ func (bc *BlockChain) StopStateMigration() error {
 // StateMigrationStatus returns if it is in migration, the block number of in migration,
 // number of committed blocks and number of pending blocks
 func (bc *BlockChain) StateMigrationStatus() (bool, uint64, int, int, int, float64, error) {
-	return bc.db.InMigration(), bc.db.MigrationBlockNumber(), bc.readCnt, bc.committedCnt, bc.pendingCnt, bc.progress, bc.migrationErr
+	number, inMigration := statedb.MigrationStatus(bc.db)
+	return inMigration, number, bc.readCnt, bc.committedCnt, bc.pendingCnt, bc.progress, bc.migrationErr
 }
 
 // trieWarmUp runs state.Iterator, generated from the given state or storage trie node hash,
@@ -739,4 +734,9 @@ func (bc *BlockChain) StartContractWarmUp(contractAddr common.Address, minLoad u
 		"blockNum", block.NumberU64(), "root", block.Root().String(), "contractAddr", contractAddr.String(),
 		"contractStorageRoot", storageTrieRoot.String(), "len(children)", len(children))
 	return nil
+}
+
+func inMigration(db database.Tables) bool {
+	_, ok := statedb.MigrationStatus(db)
+	return ok
 }

@@ -467,7 +467,7 @@ func (st *StackTrie) hash() {
 	h.sha.Write(h.tmp)
 	h.sha.Read(st.val)
 	if st.db != nil {
-		writeTrieNode(st.db.Table(database.TrieNodes), common.BytesToExtHash(st.val), h.tmp)
+		writeTrieNode(stateTable(st.db, database.TrieNodes), common.BytesToExtHash(st.val), h.tmp)
 	}
 }
 
@@ -511,7 +511,7 @@ func (st *StackTrie) Commit() (common.Hash, error) {
 		h.sha.Reset()
 		h.sha.Write(st.val)
 		h.sha.Read(ret)
-		writeTrieNode(st.db.Table(database.TrieNodes), common.BytesToExtHash(ret), st.val)
+		writeTrieNode(stateTable(st.db, database.TrieNodes), common.BytesToExtHash(ret), st.val)
 		return common.BytesToHash(ret), nil
 	}
 	return common.BytesToHash(st.val), nil

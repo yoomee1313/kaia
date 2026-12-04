@@ -61,10 +61,10 @@ type stateTables struct {
 
 func openTables(db database.Tables) stateTables {
 	return stateTables{
-		nodes:          db.Table(database.TrieNodes),
-		codes:          db.Table(database.Codes),
-		legacyCodes:    db.Table(database.LegacyCodes),
-		preimages:      db.Table(database.Preimages),
+		nodes:          stateTable(db, database.TrieNodes),
+		codes:          stateTable(db, database.Codes),
+		legacyCodes:    stateTable(db, database.LegacyCodes),
+		preimages:      stateTable(db, database.Preimages),
 		pruningEnabled: db.Table(database.PruningEnabled),
 		pruningMarks:   db.Table(database.PruningMarks),
 		lastPruned:     db.Table(database.LastPrunedBlock),
@@ -144,7 +144,7 @@ func writeMerkleProof(w database.KeyValueWriter, key, value []byte) {
 //
 // TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
 func ReadCode(db database.Tables, hash common.Hash) []byte {
-	if data := getValue(db.Table(database.LegacyCodes), hash.Bytes()); data != nil {
+	if data := getValue(stateTable(db, database.LegacyCodes), hash.Bytes()); data != nil {
 		return data
 	}
 	return ReadCodeWithPrefix(db, hash)
@@ -153,13 +153,13 @@ func ReadCode(db database.Tables, hash common.Hash) []byte {
 // ReadCodeWithPrefix returns the contract code of the code hash, with the
 // current key only.
 func ReadCodeWithPrefix(db database.Tables, hash common.Hash) []byte {
-	return getValue(db.Table(database.Codes), hash.Bytes())
+	return getValue(stateTable(db, database.Codes), hash.Bytes())
 }
 
 // HasCodeWithPrefix reports whether the contract code of the code hash is
 // stored with the current key.
 func HasCodeWithPrefix(db database.Tables, hash common.Hash) bool {
-	return hasCodeWithPrefix(db.Table(database.Codes), hash)
+	return hasCodeWithPrefix(stateTable(db, database.Codes), hash)
 }
 
 func hasCodeWithPrefix(db database.Database, hash common.Hash) bool {
@@ -168,7 +168,7 @@ func hasCodeWithPrefix(db database.Database, hash common.Hash) bool {
 }
 
 func WriteCode(db database.Tables, hash common.Hash, code []byte) {
-	writeCode(db.Table(database.Codes), hash, code)
+	writeCode(stateTable(db, database.Codes), hash, code)
 }
 
 func writeCode(w database.KeyValueWriter, hash common.Hash, code []byte) {
@@ -178,25 +178,25 @@ func writeCode(w database.KeyValueWriter, hash common.Hash, code []byte) {
 }
 
 func DeleteCode(db database.Tables, hash common.Hash) {
-	if err := db.Table(database.Codes).Delete(hash.Bytes()); err != nil {
+	if err := stateTable(db, database.Codes).Delete(hash.Bytes()); err != nil {
 		logger.Crit("Failed to delete contract code", "err", err)
 	}
 }
 
 // HasTrieNode reports whether the trie node is stored.
 func HasTrieNode(db database.Tables, hash common.ExtHash) (bool, error) {
-	return hasTrieNode(db.Table(database.TrieNodes), hash)
+	return hasTrieNode(stateTable(db, database.TrieNodes), hash)
 }
 
 // ReadPreimage returns the preimage of the hash.
 func ReadPreimage(db database.Tables, hash common.Hash) []byte {
-	return getValue(db.Table(database.Preimages), hash.Bytes())
+	return getValue(stateTable(db, database.Preimages), hash.Bytes())
 }
 
 // WritePreimages writes the preimages. number is the current block number, for
 // the log only.
 func WritePreimages(db database.Tables, number uint64, entries map[common.Hash][]byte) {
-	writePreimages(db.Table(database.Preimages), number, entries)
+	writePreimages(stateTable(db, database.Preimages), number, entries)
 }
 
 func writePreimages(db database.Database, number uint64, entries map[common.Hash][]byte) {
@@ -287,7 +287,7 @@ func DeletePruningMarks(db database.Tables, marks []PruningMark) {
 
 // PruneTrieNodes deletes the trie nodes of the pruning marks.
 func PruneTrieNodes(db database.Tables, marks []PruningMark) {
-	batch := db.Table(database.TrieNodes).NewBatch()
+	batch := stateTable(db, database.TrieNodes).NewBatch()
 	defer batch.Release()
 	for _, mark := range marks {
 		if err := batch.Delete(TrieNodeKey(mark.Hash)); err != nil {
@@ -322,7 +322,7 @@ func ReadLastPrunedBlockNumber(db database.Tables) (uint64, error) {
 // NewBatch returns a batch of the state trie tables, for the trie nodes and
 // codes written at once.
 func NewBatch(db database.Tables) database.TablesBatch {
-	return db.NewTablesBatch(database.TrieNodes, database.Codes)
+	return stateTablesBatch(db, database.TrieNodes, database.Codes)
 }
 
 // PutCodeToBatch puts the contract code into a batch of NewBatch.
@@ -339,7 +339,7 @@ type ProofDB struct {
 // proof nodes and read as trie nodes, which are the same keys in a memory
 // database.
 func NewProofDB(db database.Tables) *ProofDB {
-	return &ProofDB{nodes: db.Table(database.TrieNodes), proofs: db.Table(database.MerkleProofNodes)}
+	return &ProofDB{nodes: stateTable(db, database.TrieNodes), proofs: db.Table(database.MerkleProofNodes)}
 }
 
 func (p *ProofDB) WriteMerkleProof(key, value []byte) { writeMerkleProof(p.proofs, key, value) }
@@ -351,18 +351,18 @@ func (p *ProofDB) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
 // ReadTrieNode returns the trie node of the hash, or the not-found error of
 // the database if there is none.
 func ReadTrieNode(db database.Tables, hash common.ExtHash) ([]byte, error) {
-	return readTrieNode(db.Table(database.TrieNodes), hash)
+	return readTrieNode(stateTable(db, database.TrieNodes), hash)
 }
 
 // WriteTrieNode stores the trie node of the hash.
 func WriteTrieNode(db database.Tables, hash common.ExtHash, node []byte) {
-	writeTrieNode(db.Table(database.TrieNodes), hash, node)
+	writeTrieNode(stateTable(db, database.TrieNodes), hash, node)
 }
 
 // DeleteTrieNode deletes the trie node of the hash. It is used only for
 // testing.
 func DeleteTrieNode(db database.Tables, hash common.ExtHash) {
-	if err := db.Table(database.TrieNodes).Delete(TrieNodeKey(hash)); err != nil {
+	if err := stateTable(db, database.TrieNodes).Delete(TrieNodeKey(hash)); err != nil {
 		logger.Crit("Failed to delete trie node", "err", err)
 	}
 }

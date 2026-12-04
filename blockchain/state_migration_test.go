@@ -80,7 +80,7 @@ func TestBlockChain_migrateState(t *testing.T) {
 	codeHash := common.BytesToHash(expectedCode)
 	statedb.WriteCode(chain.stateCache.TrieDB().DiskDB(), codeHash, expectedCode)
 
-	for chain.db.InMigration() {
+	for inMigration(chain.db) {
 		t.Log("It is in migration, sleeping 1 second")
 		time.Sleep(1 * time.Second)
 	}

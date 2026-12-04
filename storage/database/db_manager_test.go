@@ -24,7 +24,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -143,24 +142,8 @@ func TestDBManager_TrieNode(t *testing.T) {
 		assert.Equal(t, node1, get(nodes, key1))
 		assert.True(t, has(key1))
 
-		if dbm.IsSingle() {
-			continue
-		}
-		require.NoError(t, dbm.CreateMigrationDBAndSetStatus(123))
-
-		// during the migration, writes go to both databases
-		assert.Equal(t, node1, get(nodes, key1))
-		assert.Equal(t, node1, get(dbm.MigrationSourceTable(TrieNodes), key1))
-		assert.True(t, has(key1))
-
-		batch = dbm.NewTablesBatch(TrieNodes)
-		require.NoError(t, batch.Table(TrieNodes).Put(key2, node2))
-		require.NoError(t, batch.Write())
+		require.NoError(t, nodes.Put(key2, node2))
 		assert.Equal(t, node2, get(nodes, key2))
-		assert.Equal(t, node2, get(dbm.MigrationSourceTable(TrieNodes), key2))
-		assert.True(t, has(key2))
-
-		dbm.FinishStateMigration(true)
 	}
 }
 
@@ -170,239 +153,76 @@ func TestDBManager_Governance(t *testing.T) {
 	// TODO-Kaia-Database Implement this!
 }
 
-func TestDatabaseManager_CreateMigrationDBAndSetStatus(t *testing.T) {
+var (
+	stateTrieTables = []TableID{TrieNodes, Codes, LegacyCodes, Preimages}
+	migratingTables = []TableID{MigratingTrieNodes, MigratingCodes, MigratingLegacyCodes, MigratingPreimages}
+)
+
+func TestDatabaseManager_ReplaceAndTruncate(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
+	wait := func(done chan struct{}) {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("takes too long for a DB to be removed")
+		}
+	}
+	dirKey := func(et DBEntryType) []byte {
+		return append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(et))...)
+	}
 	for i, dbm := range dbManagers {
+		if dbm.IsSingle() {
+			_, err := dbm.Truncate(migratingTables...)
+			assert.Error(t, err, "single DB does not migrate")
+			_, err = dbm.Replace(stateTrieTables, migratingTables)
+			assert.Error(t, err, "single DB does not migrate")
+			continue
+		}
 		if dbConfigs[i].DBType == MemoryDB {
 			continue
 		}
+		misc := dbm.(*databaseManager).getDatabase(MiscDB)
+		node := func(id TableID, key []byte) []byte { v, _ := dbm.Table(id).Get(key); return v }
+		initialDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
+		require.Equal(t, 1, len(initialDirNames))
 
-		// check if migration fails on single DB
-		if dbm.IsSingle() {
-			migrationBlockNum := uint64(12345)
+		// tables of other directories are refused
+		_, err := dbm.Truncate(stateTrieTables...)
+		assert.Error(t, err)
+		_, err = dbm.Replace(migratingTables, stateTrieTables)
+		assert.Error(t, err)
+		_, err = dbm.Replace(stateTrieTables[:1], migratingTables[:1])
+		assert.Error(t, err, "not all the tables of the directory")
 
-			// check if not in migration
-			assert.False(t, dbManagers[i].InMigration(), "migration status should be not set before testing")
+		// the migration directory is opened on its first use
+		require.NoError(t, dbm.Table(TrieNodes).Put(hash1[:], []byte{1}))
+		require.NoError(t, dbm.Table(MigratingTrieNodes).Put(hash2[:], []byte{2}))
+		assert.Equal(t, 2, len(getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")))
+		migrationDir, err := misc.Get(dirKey(StateTrieMigrationDB))
+		require.NoError(t, err)
 
-			// check if create migration fails
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum)
-			assert.Error(t, err, "error expected on single DB") // expect error
+		// Truncate drops the migration directory
+		done, err := dbm.Truncate(migratingTables...)
+		require.NoError(t, err)
+		wait(done)
+		assert.Equal(t, initialDirNames, getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie"))
+		assert.Nil(t, node(MigratingTrieNodes, hash2[:]))
+		assert.Equal(t, []byte{1}, node(TrieNodes, hash1[:]))
 
-			continue
-		}
-
-		// check if migration fails when in migration
-		{
-			migrationBlockNum := uint64(34567)
-
-			// check if not in migration
-			assert.False(t, dbManagers[i].InMigration(), "migration status should be not set before testing")
-
-			// set migration status
-			dbm.(*databaseManager).setStateTrieMigrationStatus(migrationBlockNum)
-			assert.True(t, dbManagers[i].InMigration())
-
-			// check if create migration fails
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum)
-			assert.Error(t, err, "error expected when in migration state") // expect error
-
-			// reset migration status for next test
-			dbm.(*databaseManager).setStateTrieMigrationStatus(0)
-		}
-
-		// check if CreateMigrationDBAndSetStatus works as expected
-		{
-			migrationBlockNum := uint64(56789)
-
-			// check if not in migration state
-			assert.False(t, dbManagers[i].InMigration(), "migration status should be not set before testing")
-
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum)
-			assert.NoError(t, err)
-
-			// check if in migration state
-			assert.True(t, dbm.InMigration())
-
-			// check migration DB path in MiscDB
-			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
-			fetchedMigrationPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(migrationDBPathKey)
-			assert.NoError(t, err)
-			expectedMigrationPath := "statetrie_migrated_" + strconv.FormatUint(migrationBlockNum, 10)
-			assert.Equal(t, expectedMigrationPath, string(fetchedMigrationPath))
-
-			// check block number in MiscDB
-			fetchedBlockNum, err := dbm.(*databaseManager).getDatabase(MiscDB).Get([]byte("migrationStatus"))
-			assert.NoError(t, err)
-			assert.Equal(t, common.Int64ToByteBigEndian(migrationBlockNum), fetchedBlockNum)
-
-			// reset migration status for next test
-			dbm.FinishStateMigration(false) // migration fail
-		}
-	}
-}
-
-func TestDatabaseManager_FinishStateMigration(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for i, dbm := range dbManagers {
-		if dbm.IsSingle() || dbConfigs[i].DBType == MemoryDB {
-			continue
-		}
-
-		migrationBlockNum := uint64(12345)
-		migrationBlockNum2 := uint64(23456)
-
-		// check status in miscDB on state migration failure
-		{
-			// check if not in migration state
-			assert.False(t, dbManagers[i].InMigration(), "migration status should be not set before testing")
-			// fetch state trie db name before migration
-			initialDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 1, len(initialDirNames), "migration status should be not set before testing")
-
-			// finish migration with failure
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum)
-			assert.NoError(t, err)
-			endCheck := dbm.FinishStateMigration(false) // migration fail
-			select {
-			case <-endCheck: // wait for removing DB
-			case <-time.After(1 * time.Second):
-				t.Log("Take too long for a DB to be removed")
-				t.FailNow()
-			}
-
-			// check if in migration state
-			assert.False(t, dbm.InMigration())
-
-			// check if state DB Path is set to old DB in MiscDB
-			statDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
-			fetchedStateDBPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(statDBPathKey)
-			assert.NoError(t, err)
-			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 1, len(dirNames)) // check if DB is removed
-			assert.Equal(t, initialDirNames[0], string(fetchedStateDBPath), "old DB should remain")
-
-			// check if migration DB Path is not set in MiscDB
-			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
-			fetchedMigrationPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(migrationDBPathKey)
-			assert.NoError(t, err)
-			assert.Equal(t, "", string(fetchedMigrationPath))
-
-			// check if block number is not set in MiscDB
-			fetchedBlockNum, err := dbm.(*databaseManager).getDatabase(MiscDB).Get([]byte("migrationStatus"))
-			assert.NoError(t, err)
-			assert.Equal(t, common.Int64ToByteBigEndian(0), fetchedBlockNum)
-		}
-
-		// check status in miscDB on successful state migration
-		{
-			// check if not in migration state
-			assert.False(t, dbManagers[i].InMigration(), "migration status should be not set before testing")
-
-			// finish migration successfully
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum2)
-			assert.NoError(t, err)
-			endCheck := dbm.FinishStateMigration(true) // migration succeed
-			select {
-			case <-endCheck: // wait for removing DB
-			case <-time.After(1 * time.Second):
-				t.Log("Take too long for a DB to be removed")
-				t.FailNow()
-			}
-
-			// check if in migration state
-			assert.False(t, dbm.InMigration())
-
-			// check if state DB Path is set to new DB in MiscDB
-			statDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
-			fetchedStateDBPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(statDBPathKey)
-			assert.NoError(t, err)
-			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 1, len(dirNames))                                                         // check if DB is removed
-			expectedStateDBPath := "statetrie_migrated_" + strconv.FormatUint(migrationBlockNum2, 10) // new DB format
-			assert.Equal(t, expectedStateDBPath, string(fetchedStateDBPath), "new DB should remain")
-
-			// check if migration DB Path is not set in MiscDB
-			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
-			fetchedMigrationPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(migrationDBPathKey)
-			assert.NoError(t, err)
-			assert.Equal(t, "", string(fetchedMigrationPath))
-
-			// check if block number is not set in MiscDB
-			fetchedBlockNum, err := dbm.(*databaseManager).getDatabase(MiscDB).Get([]byte("migrationStatus"))
-			assert.NoError(t, err)
-			assert.Equal(t, common.Int64ToByteBigEndian(0), fetchedBlockNum)
-		}
-	}
-}
-
-// While state trie migration, directory should be created with expected name
-func TestDBManager_StateMigrationDBPath(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for i, dbm := range dbManagers {
-		if dbm.IsSingle() || dbConfigs[i].DBType == MemoryDB {
-			continue
-		}
-
-		// check directory creation on successful migration
-		{
-			migrationBlockNum := uint64(12345)
-			NewMigrationPath := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatUint(migrationBlockNum, 10)
-
-			// check if there is only one state trie db before migration
-			initialDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 1, len(initialDirNames), "migration status should be not set before testing")
-
-			// check if new db is created
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum)
-			assert.NoError(t, err)
-			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 2, len(dirNames))
-			assert.True(t, dirNames[0] == NewMigrationPath || dirNames[1] == NewMigrationPath)
-
-			// check if old db is deleted on migration success
-			endCheck := dbm.FinishStateMigration(true) // migration succeed
-			select {
-			case <-endCheck: // wait for removing DB
-			case <-time.After(1 * time.Second):
-				t.Log("Take too long for a DB to be removed")
-				t.FailNow()
-			}
-
-			newDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 1, len(newDirNames)) // check if DB is removed
-			assert.Equal(t, NewMigrationPath, newDirNames[0], "new DB should remain")
-		}
-
-		// check directory creation on failed migration
-		{
-			migrationBlockNum := uint64(54321)
-			NewMigrationPath := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatUint(migrationBlockNum, 10)
-
-			// check if there is only one state trie db before migration
-			initialDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 1, len(initialDirNames), "migration status should be not set before testing")
-
-			// check if new db is created
-			err := dbm.CreateMigrationDBAndSetStatus(migrationBlockNum)
-			assert.NoError(t, err)
-			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
-			assert.Equal(t, 2, len(dirNames))
-
-			assert.True(t, dirNames[0] == NewMigrationPath || dirNames[1] == NewMigrationPath)
-
-			// check if new db is deleted on migration fail
-			endCheck := dbm.FinishStateMigration(false) // migration fail
-			select {
-			case <-endCheck: // wait for removing DB
-			case <-time.After(1 * time.Second):
-				t.Log("Take too long for a DB to be removed")
-				t.FailNow()
-			}
-
-			newDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, dbm.(*databaseManager).getDBDir(StateTrieDB))
-			assert.Equal(t, 1, len(newDirNames)) // check if DB is removed
-			assert.Equal(t, initialDirNames[0], newDirNames[0], "old DB should remain")
-		}
+		// Replace makes the migration directory the state trie directory
+		require.NoError(t, dbm.Table(MigratingTrieNodes).Put(hash2[:], []byte{2}))
+		migrationDir, err = misc.Get(dirKey(StateTrieMigrationDB))
+		require.NoError(t, err)
+		done, err = dbm.Replace(stateTrieTables, migratingTables)
+		require.NoError(t, err)
+		wait(done)
+		assert.Equal(t, []string{string(migrationDir)}, getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie"))
+		stateDir, err := misc.Get(dirKey(StateTrieDB))
+		require.NoError(t, err)
+		assert.Equal(t, migrationDir, stateDir)
+		assert.Equal(t, []byte{2}, node(TrieNodes, hash2[:]))
+		assert.Nil(t, node(TrieNodes, hash1[:]), "the old data is dropped")
+		assert.Nil(t, node(MigratingTrieNodes, hash2[:]), "the migrating tables are empty")
 	}
 }
 
@@ -421,46 +241,6 @@ func getFilesInDir(t *testing.T, dirPath string, substr string) []string {
 	return dirNames
 }
 
-func TestDBManager_WriteCode(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for i, dbm := range dbManagers {
-		if dbm.IsSingle() || dbConfigs[i].DBType == MemoryDB {
-			continue
-		}
-		codes := dbm.Table(Codes)
-		get := func(hash common.Hash) []byte { v, _ := codes.Get(hash[:]); return v }
-
-		// write code before statedb migration
-		hash1, data1 := genRandomData()
-		require.NoError(t, codes.Put(hash1[:], data1))
-		assert.Equal(t, data1, get(hash1))
-
-		// start migration
-		assert.NoError(t, dbm.CreateMigrationDBAndSetStatus(uint64(i+100)))
-
-		// write code while statedb migration
-		hash2, data2 := genRandomData()
-		require.NoError(t, codes.Put(hash2[:], data2))
-		assert.Equal(t, data1, get(hash1))
-		assert.Equal(t, data2, get(hash2))
-
-		// finished migration
-		errCh := dbm.FinishStateMigration(true)
-		select {
-		case <-errCh:
-		case <-time.NewTicker(1 * time.Second).C:
-			t.Fatalf("takes too much time to delete original db")
-		}
-
-		// write code after statedb migration
-		hash3, data3 := genRandomData()
-		require.NoError(t, codes.Put(hash3[:], data3))
-		assert.Nil(t, get(hash1)) // returns nil after removing original db
-		assert.Equal(t, data2, get(hash2))
-		assert.Equal(t, data3, get(hash3))
-	}
-}
-
 // RemoveOldDB runs in the background, so the DB manager can be closed before it finishes.
 // It must not crash the process in that case.
 func TestDatabaseManager_RemoveOldDBAfterClose(t *testing.T) {
@@ -474,7 +254,7 @@ func TestDatabaseManager_RemoveOldDBAfterClose(t *testing.T) {
 	dbm.Close()
 
 	endCheck := make(chan struct{})
-	go dbm.RemoveOldDB(oldDBPath, endCheck)
+	go dbm.(*databaseManager).removeOldDB(oldDBPath, endCheck)
 	select {
 	case <-endCheck:
 	case <-time.After(1 * time.Second):

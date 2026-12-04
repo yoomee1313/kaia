@@ -226,7 +226,7 @@ func (it *nodeIterator) AddResolver(resolver database.Tables) {
 		it.resolver = nil
 		return
 	}
-	it.resolver = resolver.Table(database.TrieNodes)
+	it.resolver = stateTable(resolver, database.TrieNodes)
 }
 
 func (it *nodeIterator) Path() []byte {

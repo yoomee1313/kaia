@@ -31,7 +31,6 @@ type TableID uint16
 
 const (
 	databaseDirs TableID = iota
-	migrationStatus
 	migrationOldDBPath
 
 	// Owners outside storage
@@ -75,6 +74,11 @@ const (
 	PruningMarks
 	LastPrunedBlock
 	MerkleProofNodes
+	StateTrieMigration
+	MigratingTrieNodes
+	MigratingCodes
+	MigratingLegacyCodes
+	MigratingPreimages
 	Headers
 	CanonicalHashes
 	TotalBlockScores
@@ -141,7 +145,6 @@ type table struct {
 // used keeps its row so that its keys stay reserved.
 var tables = [tableIDSize]table{
 	databaseDirs:       {"database directory", "storage", MiscDB, "databaseDirectory", "", layoutRaw},
-	migrationStatus:    {"state trie migration", "storage", MiscDB, "migrationStatus", "", layoutFixed},
 	migrationOldDBPath: {"old state trie path", "storage", MiscDB, "migrationOldDBPath", "", layoutFixed},
 
 	ChaindatafetcherCheckpoint:    {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
@@ -184,6 +187,11 @@ var tables = [tableIDSize]table{
 	PruningMarks:                  {"pruning mark", "storage/statedb", MiscDB, "Pruning-", "", layoutRaw},
 	LastPrunedBlock:               {"last pruned block", "storage/statedb", MiscDB, "lastPrunedBlockNumber", "", layoutFixed},
 	MerkleProofNodes:              {"merkle proof node", "storage/statedb", MiscDB, "", "", layoutRaw},
+	StateTrieMigration:            {"state trie migration", "storage/statedb", MiscDB, "migrationStatus", "", layoutFixed},
+	MigratingTrieNodes:            {"trie node (migrating)", "storage/statedb", StateTrieMigrationDB, "", "", layoutRaw},
+	MigratingCodes:                {"contract code (migrating)", "storage/statedb", StateTrieMigrationDB, "c", "", layoutHash},
+	MigratingLegacyCodes:          {"contract code, legacy key (migrating)", "storage/statedb", StateTrieMigrationDB, "", "", layoutHash},
+	MigratingPreimages:            {"preimage (migrating)", "storage/statedb", StateTrieMigrationDB, "secure-key-", "", layoutHash},
 	Headers:                       {"header", "blockchain", headerDB, "h", "", layoutNumberHash},
 	CanonicalHashes:               {"canonical hash", "blockchain", headerDB, "h", "n", layoutNumber},
 	TotalBlockScores:              {"total blockscore", "blockchain", MiscDB, "h", "t", layoutNumberHash},
@@ -208,7 +216,7 @@ var tables = [tableIDSize]table{
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
 // used. They are left out of the overlap check.
-var unprefixed = []TableID{TrieNodes, LegacyCodes, MerkleProofNodes}
+var unprefixed = []TableID{TrieNodes, LegacyCodes, MerkleProofNodes, MigratingTrieNodes, MigratingLegacyCodes}
 
 // knownOverlaps are the pairs of tables whose prefixes are equal or one starts
 // with the other, kept from before the overlap check. Their keys differ in
@@ -267,6 +275,11 @@ func checkTables(rows []table, unprefixed []TableID, overlaps [][2]TableID) erro
 		for j := i + 1; j < len(rows); j++ {
 			b := rows[j]
 			if skip[TableID(i)] || skip[TableID(j)] || allowed[[2]TableID{TableID(i), TableID(j)}] {
+				continue
+			}
+			// The tables of the state trie migration directory mirror those of
+			// the state trie directory, which a single DB does not migrate.
+			if a.db == StateTrieMigrationDB || b.db == StateTrieMigrationDB {
 				continue
 			}
 			if strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix) {
@@ -388,8 +401,9 @@ func (t *tableDB) NewBatch() Batch {
 // does not fit the unprefixed tables and the raw ones with an overlap.
 func (t *tableDB) NewIterator(prefix, start []byte) Iterator {
 	p := append([]byte(tables[t.id].prefix), prefix...)
-	// The database being migrated from has all the keys.
-	return &tableIterator{Iterator: t.dbm.dirDB(t.id).NewIterator(p, start), id: t.id}
+	db, done := t.io(t.id)
+	defer done()
+	return &tableIterator{Iterator: db.NewIterator(p, start), id: t.id}
 }
 
 // strip returns the variable part of a stored key of table id, and false if
@@ -417,56 +431,6 @@ func (b *tableBatch) Delete(key []byte) error     { return deleteIn(b.Batch, b.i
 // Replay replays the batch with the variable parts of the keys.
 func (b *tableBatch) Replay(w KeyValueWriter) error {
 	return b.Batch.Replay(&tableReplayer{w, b.id})
-}
-
-// migrationDB is the state trie directory during the state trie migration:
-// writes go to the database being migrated from and the one being migrated to,
-// and reads try the new one first.
-type migrationDB struct {
-	old, new Database
-}
-
-func (m *migrationDB) Get(key []byte) ([]byte, error) {
-	v, err := m.new.Get(key)
-	if err == nil && len(v) > 0 {
-		return v, nil
-	}
-	if err != nil && !errors.Is(err, dataNotFoundErr) {
-		// TODO-Kaia-Database Need to be properly handled
-		logger.Error("Unexpected error while reading from the state migration database", "err", err)
-	}
-	return m.old.Get(key)
-}
-
-func (m *migrationDB) Has(key []byte) (bool, error) {
-	if ok, _ := m.new.Has(key); ok {
-		return true, nil
-	}
-	return m.old.Has(key)
-}
-
-func (m *migrationDB) Put(key, value []byte) error {
-	if err := m.new.Put(key, value); err != nil {
-		return err
-	}
-	return m.old.Put(key, value)
-}
-
-func (m *migrationDB) Delete(key []byte) error {
-	if err := m.new.Delete(key); err != nil {
-		return err
-	}
-	return m.old.Delete(key)
-}
-
-func (m *migrationDB) NewBatch() Batch {
-	return NewStateTrieDBBatch([]Batch{m.old.NewBatch(), m.new.NewBatch()})
-}
-
-// NewIterator iterates over the database being migrated from, which has all
-// the keys.
-func (m *migrationDB) NewIterator(prefix, start []byte) Iterator {
-	return m.old.NewIterator(prefix, start)
 }
 
 // tablesBatch is the TablesBatch of the tables of directory dir.

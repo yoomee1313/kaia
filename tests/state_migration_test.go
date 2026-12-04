@@ -55,7 +55,7 @@ func TestMigration_ContinuousRestartAndMigration(t *testing.T) {
 		startMigration(t, node)
 		waitNextBlock(t, node, 5*time.Second)
 
-		t.Log("migration state before restart", node.ChainDB().InMigration())
+		t.Log("migration state before restart", inMigration(node.ChainDB()))
 		fullNode, node = restartNode(t, fullNode, node, workspace, validator)
 
 		waitMigrationEnds(t, node)
@@ -164,15 +164,15 @@ func TestMigration_StartMigrationByMiscDBOnRestart(t *testing.T) {
 	assert.NoError(t, err)
 
 	// check migration Status in cache before restart
-	assert.False(t, node.ChainDB().InMigration(), "migration has not started yet")
-	assert.NotEqual(t, migrationBlockNum, node.ChainDB().MigrationBlockNumber(), "migration has not started yet")
+	assert.False(t, inMigration(node.ChainDB()), "migration has not started yet")
+	assert.NotEqual(t, migrationBlockNum, migrationBlockNumber(node.ChainDB()), "migration has not started yet")
 
 	fullNode, node = restartNode(t, fullNode, node, workspace, validator)
 	miscDB = node.ChainDB().GetMiscDB()
 
 	// check migration Status in cache after restart
-	if node.ChainDB().InMigration() {
-		assert.Equal(t, migrationBlockNum, node.ChainDB().MigrationBlockNumber(), "migration block number should match")
+	if inMigration(node.ChainDB()) {
+		assert.Equal(t, migrationBlockNum, migrationBlockNumber(node.ChainDB()), "migration block number should match")
 		t.Log("Checked migration status while migration in on process")
 	}
 
@@ -261,7 +261,7 @@ func stopNode(t *testing.T, fullNode *node.Node) {
 
 func waitMigrationEnds(t *testing.T, node *cn.CN) {
 	waitUntil(t, 30*time.Second, 200*time.Millisecond, func() bool {
-		return !node.ChainDB().InMigration()
+		return !inMigration(node.ChainDB())
 	}, "state trie migration did not complete within timeout")
 }
 
@@ -316,4 +316,14 @@ func waitUntil(t *testing.T, timeout, interval time.Duration, condition func() b
 		}
 		time.Sleep(interval)
 	}
+}
+
+func inMigration(db database.DBManager) bool {
+	_, ok := statedb.MigrationStatus(db)
+	return ok
+}
+
+func migrationBlockNumber(db database.DBManager) uint64 {
+	n, _ := statedb.MigrationStatus(db)
+	return n
 }

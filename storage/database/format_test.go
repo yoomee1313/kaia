@@ -35,6 +35,7 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -146,7 +147,7 @@ func writeFormatFixture(t *testing.T, dbm database.DBManager) {
 	}
 	blockchain.WriteFastTrieProgress(dbm, 300)
 	blockchain.WriteDatabaseVersion(dbm, 3)
-	require.NoError(t, dbm.CreateMigrationDBAndSetStatus(n))
+	require.NoError(t, statedb.StartMigration(dbm, n))
 	blockchain.WriteChainConfig(dbm, h1, params.TestChainConfig)
 	blockchain.WriteBadBlock(dbm, block)
 	require.NoError(t, dbm.Table(database.IstanbulSnapshots).Put(h1.Bytes(), []byte(`{"number":1}`)))

@@ -97,8 +97,8 @@ func NewSyncBloom(memory uint64, db database.Tables) *SyncBloom {
 func (b *SyncBloom) init(db database.Tables) {
 	start := time.Now()
 	// The trie nodes are unprefixed, so only the keys of the hash length count.
-	b.load(db.Table(database.TrieNodes), start)
-	b.load(db.Table(database.Codes), start)
+	b.load(stateTable(db, database.TrieNodes), start)
+	b.load(stateTable(db, database.Codes), start)
 
 	// Mark the bloom filter inited and return
 	logger.Info("Initialized fast sync bloom", "items", b.bloom.N(), "errorrate", b.errorRate(), "elapsed", common.PrettyDuration(time.Since(start)))

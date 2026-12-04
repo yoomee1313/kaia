@@ -177,8 +177,8 @@ type TrieSync struct {
 // If both bloom and cache are set, only cache is used.
 func NewTrieSync(root common.Hash, db database.Tables, callback LeafCallback, bloom *SyncBloom, lruCache *lru.Cache) *TrieSync {
 	ts := &TrieSync{
-		nodes:            db.Table(database.TrieNodes),
-		codes:            db.Table(database.Codes),
+		nodes:            stateTable(db, database.TrieNodes),
+		codes:            stateTable(db, database.Codes),
 		membatch:         newSyncMemBatch(),
 		nodeReqs:         make(map[common.Hash]*request),
 		codeReqs:         make(map[common.Hash]*request),
