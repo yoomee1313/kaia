@@ -29,7 +29,7 @@ import (
 // the chain data, stored in database.ChaindatafetcherCheckpoint as 8 bytes big
 // endian.
 type CheckpointDB struct {
-	db database.DBManager
+	db database.Tables
 }
 
 func NewCheckpointDB() *CheckpointDB {
@@ -38,8 +38,10 @@ func NewCheckpointDB() *CheckpointDB {
 
 // ReadCheckpoint returns the stored checkpoint, or 0 if there is none.
 func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
-	data, ok, err := db.db.Get(database.ChaindatafetcherCheckpoint, nil)
-	if !ok || err != nil {
+	data, err := db.db.Table(database.ChaindatafetcherCheckpoint).Get(nil)
+	if database.IsNotFound(err) {
+		return 0, nil
+	} else if err != nil {
 		return 0, err
 	}
 	if len(data) != 8 {
@@ -50,7 +52,7 @@ func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
 }
 
 func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
-	if err := db.db.Put(database.ChaindatafetcherCheckpoint, nil, common.Int64ToByteBigEndian(uint64(checkpoint))); err != nil {
+	if err := db.db.Table(database.ChaindatafetcherCheckpoint).Put(nil, common.Int64ToByteBigEndian(uint64(checkpoint))); err != nil {
 		logger.Crit("Failed to write chaindata fetcher checkpoint", "err", err)
 	}
 	return nil

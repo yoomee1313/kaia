@@ -530,7 +530,7 @@ func TestDBManager_PruningMarks(t *testing.T) {
 		assert.False(t, dbm.ReadPruningEnabled())
 		dbm.WritePruningEnabled()
 		assert.True(t, dbm.ReadPruningEnabled())
-		dbm.Delete(pruningEnabled, nil)
+		dbm.Table(pruningEnabled).Delete(nil)
 		assert.False(t, dbm.ReadPruningEnabled())
 
 		var (

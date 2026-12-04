@@ -48,15 +48,13 @@ var (
 	FastBlockQ backupHashQueue
 )
 
-// Tables reads and writes the tables by TableID. key is the variable part of
-// the stored key; storage adds the prefix and suffix of the table. Get reports
-// a missing or empty value with ok false. Owners outside storage take Tables
-// when they need only their own tables.
+// Tables opens the tables by TableID. Owners outside storage take Tables and
+// open their own tables.
 type Tables interface {
-	Get(id TableID, key []byte) (value []byte, ok bool, err error)
-	Has(id TableID, key []byte) (bool, error)
-	Put(id TableID, key, value []byte) error
-	Delete(id TableID, key []byte) error
+	// Table returns the database of table id. Its keys are the variable part
+	// of the stored keys; it adds and strips the prefix and suffix of the
+	// table.
+	Table(id TableID) Database
 }
 
 type DBManager interface {
@@ -727,7 +725,7 @@ func (dbm *databaseManager) getDBDir(dbEntry DBEntryType) string {
 }
 
 func (dbm *databaseManager) setDBDir(dbEntry DBEntryType, newDBDir string) {
-	if err := dbm.Put(databaseDirs, numberKey(uint64(dbEntry)), []byte(newDBDir)); err != nil {
+	if err := dbm.put(databaseDirs, numberKey(uint64(dbEntry)), []byte(newDBDir)); err != nil {
 		logger.Crit("Failed to put DB dir", "err", err)
 	}
 }
@@ -738,7 +736,7 @@ func (dbm *databaseManager) getMigrationOldDBPath() string {
 }
 
 func (dbm *databaseManager) setMigrationOldDBPath(dbDir string) {
-	if err := dbm.Put(migrationOldDBPath, nil, []byte(dbDir)); err != nil {
+	if err := dbm.put(migrationOldDBPath, nil, []byte(dbDir)); err != nil {
 		logger.Crit("Failed to put migration cleanup dir", "err", err)
 	}
 }
@@ -749,7 +747,7 @@ func (dbm *databaseManager) getStateTrieMigrationInfo() uint64 {
 }
 
 func (dbm *databaseManager) setStateTrieMigrationStatus(blockNum uint64) {
-	if err := dbm.Put(migrationStatus, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
+	if err := dbm.put(migrationStatus, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
 		logger.Crit("Failed to set state trie migration status", "err", err)
 	}
 
@@ -1017,32 +1015,39 @@ func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) kvStore {
 	}
 }
 
-// tableDB returns the database of the directory of table id.
-func (dbm *databaseManager) tableDB(id TableID) Database {
+// dirDB returns the database of the directory of table id.
+func (dbm *databaseManager) dirDB(id TableID) kvStore {
 	return dbm.getDatabase(tables[id].db)
 }
 
-func (dbm *databaseManager) Get(id TableID, key []byte) ([]byte, bool, error) {
-	return getIn(dbm.tableDB(id), id, key)
+func (dbm *databaseManager) Table(id TableID) Database {
+	return &tableDB{dbm: dbm, id: id}
 }
 
-func (dbm *databaseManager) Has(id TableID, key []byte) (bool, error) {
-	return hasIn(dbm.tableDB(id), id, key)
+// get, has, put and del read and write table id like its Table, with ok false
+// for a missing or empty value.
+
+func (dbm *databaseManager) get(id TableID, key []byte) ([]byte, bool, error) {
+	return getIn(dbm.dirDB(id), id, key)
 }
 
-func (dbm *databaseManager) Put(id TableID, key, value []byte) error {
-	return putIn(dbm.tableDB(id), id, key, value)
+func (dbm *databaseManager) has(id TableID, key []byte) (bool, error) {
+	return hasIn(dbm.dirDB(id), id, key)
 }
 
-func (dbm *databaseManager) Delete(id TableID, key []byte) error {
-	return deleteIn(dbm.tableDB(id), id, key)
+func (dbm *databaseManager) put(id TableID, key, value []byte) error {
+	return putIn(dbm.dirDB(id), id, key, value)
+}
+
+func (dbm *databaseManager) del(id TableID, key []byte) error {
+	return deleteIn(dbm.dirDB(id), id, key)
 }
 
 // read gets the value under key in table id and decodes it. ok is false if
 // there is none. Stored bytes that do not decode give an error for which
 // isDecodeError is true.
 func read[V any](dbm *databaseManager, id TableID, key []byte, decode func([]byte) (V, error)) (v V, ok bool, err error) {
-	raw, ok, err := dbm.Get(id, key)
+	raw, ok, err := dbm.get(id, key)
 	if !ok || err != nil {
 		return v, false, err
 	}
@@ -1094,7 +1099,7 @@ func (dbm *databaseManager) ReadCanonicalHash(number uint64) common.Hash {
 
 // WriteCanonicalHash stores the hash assigned to a canonical block number.
 func (dbm *databaseManager) WriteCanonicalHash(hash common.Hash, number uint64) {
-	if err := dbm.Put(canonicalHashes, numberKey(number), hash.Bytes()); err != nil {
+	if err := dbm.put(canonicalHashes, numberKey(number), hash.Bytes()); err != nil {
 		logger.Crit("Failed to store number to hash mapping", "err", err)
 	}
 	dbm.cm.writeCanonicalHashCache(number, hash)
@@ -1102,7 +1107,7 @@ func (dbm *databaseManager) WriteCanonicalHash(hash common.Hash, number uint64) 
 
 // DeleteCanonicalHash removes the number to hash canonical mapping.
 func (dbm *databaseManager) DeleteCanonicalHash(number uint64) {
-	if err := dbm.Delete(canonicalHashes, numberKey(number)); err != nil {
+	if err := dbm.del(canonicalHashes, numberKey(number)); err != nil {
 		logger.Crit("Failed to delete number to hash mapping", "err", err)
 	}
 	dbm.cm.writeCanonicalHashCache(number, common.Hash{})
@@ -1117,7 +1122,7 @@ func (dbm *databaseManager) ReadHeadHeaderHash() common.Hash {
 
 // WriteHeadHeaderHash stores the hash of the current canonical head header.
 func (dbm *databaseManager) WriteHeadHeaderHash(hash common.Hash) {
-	if err := dbm.Put(headHeaderHash, nil, hash.Bytes()); err != nil {
+	if err := dbm.put(headHeaderHash, nil, hash.Bytes()); err != nil {
 		logger.Crit("Failed to store last header's hash", "err", err)
 	}
 }
@@ -1138,7 +1143,7 @@ func (dbm *databaseManager) ReadHeadBlockBackupHash() common.Hash {
 func (dbm *databaseManager) WriteHeadBlockHash(hash common.Hash) {
 	HeadBlockQ.push(hash)
 
-	if err := dbm.Put(headBlockHash, nil, hash.Bytes()); err != nil {
+	if err := dbm.put(headBlockHash, nil, hash.Bytes()); err != nil {
 		logger.Crit("Failed to store last block's hash", "err", err)
 	}
 
@@ -1146,7 +1151,7 @@ func (dbm *databaseManager) WriteHeadBlockHash(hash common.Hash) {
 	if backupHash == (common.Hash{}) {
 		return
 	}
-	if err := dbm.Put(headBlockBackupHash, nil, backupHash.Bytes()); err != nil {
+	if err := dbm.put(headBlockBackupHash, nil, backupHash.Bytes()); err != nil {
 		logger.Crit("Failed to store last block's backup hash", "err", err)
 	}
 }
@@ -1169,7 +1174,7 @@ func (dbm *databaseManager) ReadHeadFastBlockBackupHash() common.Hash {
 func (dbm *databaseManager) WriteHeadFastBlockHash(hash common.Hash) {
 	FastBlockQ.push(hash)
 
-	if err := dbm.Put(headFastBlockHash, nil, hash.Bytes()); err != nil {
+	if err := dbm.put(headFastBlockHash, nil, hash.Bytes()); err != nil {
 		logger.Crit("Failed to store last fast block's hash", "err", err)
 	}
 
@@ -1177,7 +1182,7 @@ func (dbm *databaseManager) WriteHeadFastBlockHash(hash common.Hash) {
 	if backupHash == (common.Hash{}) {
 		return
 	}
-	if err := dbm.Put(headFastBlockBackupHash, nil, backupHash.Bytes()); err != nil {
+	if err := dbm.put(headFastBlockBackupHash, nil, backupHash.Bytes()); err != nil {
 		logger.Crit("Failed to store last fast block's backup hash", "err", err)
 	}
 }
@@ -1193,7 +1198,7 @@ func (dbm *databaseManager) ReadFastTrieProgress() uint64 {
 // WriteFastTrieProgress stores the fast sync trie process counter to support
 // retrieving it across restarts.
 func (dbm *databaseManager) WriteFastTrieProgress(count uint64) {
-	if err := dbm.Put(fastTrieProgress, nil, new(big.Int).SetUint64(count).Bytes()); err != nil {
+	if err := dbm.put(fastTrieProgress, nil, new(big.Int).SetUint64(count).Bytes()); err != nil {
 		logger.Crit("Failed to store fast sync trie progress", "err", err)
 	}
 }
@@ -1205,7 +1210,7 @@ func (dbm *databaseManager) HasHeader(hash common.Hash, number uint64) bool {
 		return true
 	}
 
-	if ok, err := dbm.Has(headers, numHashKey(number, hash)); !ok || err != nil {
+	if ok, err := dbm.has(headers, numHashKey(number, hash)); !ok || err != nil {
 		return false
 	}
 	return true
@@ -1234,7 +1239,7 @@ func (dbm *databaseManager) ReadHeader(hash common.Hash, number uint64) *types.H
 
 // readHeaderRLP retrieves a block header in its raw RLP database encoding.
 func (dbm *databaseManager) readHeaderRLP(hash common.Hash, number uint64) rlp.RawValue {
-	data, _, _ := dbm.Get(headers, numHashKey(number, hash))
+	data, _, _ := dbm.get(headers, numHashKey(number, hash))
 	return data
 }
 
@@ -1246,7 +1251,7 @@ func (dbm *databaseManager) WriteHeader(header *types.Header) {
 		hash   = header.Hash()
 		number = header.Number.Uint64()
 	)
-	if err := dbm.Put(headerNumbers, hash.Bytes(), common.Int64ToByteBigEndian(number)); err != nil {
+	if err := dbm.put(headerNumbers, hash.Bytes(), common.Int64ToByteBigEndian(number)); err != nil {
 		logger.Crit("Failed to store hash to number mapping", "err", err)
 	}
 	// Write the encoded header
@@ -1254,7 +1259,7 @@ func (dbm *databaseManager) WriteHeader(header *types.Header) {
 	if err != nil {
 		logger.Crit("Failed to RLP encode header", "err", err)
 	}
-	if err := dbm.Put(headers, numHashKey(number, hash), data); err != nil {
+	if err := dbm.put(headers, numHashKey(number, hash), data); err != nil {
 		logger.Crit("Failed to store header", "err", err)
 	}
 
@@ -1265,10 +1270,10 @@ func (dbm *databaseManager) WriteHeader(header *types.Header) {
 
 // DeleteHeader removes all block header data associated with a hash.
 func (dbm *databaseManager) DeleteHeader(hash common.Hash, number uint64) {
-	if err := dbm.Delete(headers, numHashKey(number, hash)); err != nil {
+	if err := dbm.del(headers, numHashKey(number, hash)); err != nil {
 		logger.Crit("Failed to delete header", "err", err)
 	}
-	if err := dbm.Delete(headerNumbers, hash.Bytes()); err != nil {
+	if err := dbm.del(headerNumbers, hash.Bytes()); err != nil {
 		logger.Crit("Failed to delete hash to number mapping", "err", err)
 	}
 
@@ -1297,7 +1302,7 @@ func (dbm *databaseManager) ReadHeaderNumber(hash common.Hash) *uint64 {
 // (Block)Body operations.
 // hasBody verifies the existence of a block body corresponding to the hash.
 func (dbm *databaseManager) hasBody(hash common.Hash, number uint64) bool {
-	if ok, err := dbm.Has(bodies, numHashKey(number, hash)); !ok || err != nil {
+	if ok, err := dbm.has(bodies, numHashKey(number, hash)); !ok || err != nil {
 		return false
 	}
 	return true
@@ -1346,7 +1351,7 @@ func (dbm *databaseManager) readBodyRLP(hash common.Hash, number uint64) rlp.Raw
 	}
 
 	// not found in cache, find body in database
-	data, _, _ := dbm.Get(bodies, numHashKey(number, hash))
+	data, _, _ := dbm.get(bodies, numHashKey(number, hash))
 
 	// Write to cache at the end of successful read.
 	dbm.cm.writeBodyRLPCache(hash, data)
@@ -1374,7 +1379,7 @@ func (dbm *databaseManager) ReadBodyRLPByHash(hash common.Hash) rlp.RawValue {
 		return nil
 	}
 
-	data, _, _ := dbm.Get(bodies, numHashKey(*number, hash))
+	data, _, _ := dbm.get(bodies, numHashKey(*number, hash))
 
 	// Write to cache at the end of successful read.
 	dbm.cm.writeBodyRLPCache(hash, data)
@@ -1410,14 +1415,14 @@ func (dbm *databaseManager) PutBodyToBatch(batch Batch, hash common.Hash, number
 func (dbm *databaseManager) writeBodyRLP(hash common.Hash, number uint64, rlp rlp.RawValue) {
 	dbm.cm.writeBodyRLPCache(hash, rlp)
 
-	if err := dbm.Put(bodies, numHashKey(number, hash), rlp); err != nil {
+	if err := dbm.put(bodies, numHashKey(number, hash), rlp); err != nil {
 		logger.Crit("Failed to store block body", "err", err)
 	}
 }
 
 // DeleteBody removes all block body data associated with a hash.
 func (dbm *databaseManager) DeleteBody(hash common.Hash, number uint64) {
-	if err := dbm.Delete(bodies, numHashKey(number, hash)); err != nil {
+	if err := dbm.del(bodies, numHashKey(number, hash)); err != nil {
 		logger.Crit("Failed to delete block body", "err", err)
 	}
 	dbm.cm.deleteBodyCache(hash)
@@ -1450,7 +1455,7 @@ func (dbm *databaseManager) WriteTd(hash common.Hash, number uint64, td *big.Int
 	if err != nil {
 		logger.Crit("Failed to RLP encode block total blockscore", "err", err)
 	}
-	if err := dbm.Put(totalBlockScores, numHashKey(number, hash), data); err != nil {
+	if err := dbm.put(totalBlockScores, numHashKey(number, hash), data); err != nil {
 		logger.Crit("Failed to store block total blockscore", "err", err)
 	}
 
@@ -1460,7 +1465,7 @@ func (dbm *databaseManager) WriteTd(hash common.Hash, number uint64, td *big.Int
 
 // DeleteTd removes all block total blockscore data associated with a hash.
 func (dbm *databaseManager) DeleteTd(hash common.Hash, number uint64) {
-	if err := dbm.Delete(totalBlockScores, numHashKey(number, hash)); err != nil {
+	if err := dbm.del(totalBlockScores, numHashKey(number, hash)); err != nil {
 		logger.Crit("Failed to delete block total blockscore", "err", err)
 	}
 	// Delete cache at the end of successful delete.
@@ -1540,7 +1545,7 @@ func (dbm *databaseManager) putReceipts(w KeyValueWriter, hash common.Hash, numb
 func (dbm *databaseManager) DeleteReceipts(hash common.Hash, number uint64) {
 	rs := dbm.ReadReceipts(hash, number)
 
-	if err := dbm.Delete(receipts, numHashKey(number, hash)); err != nil {
+	if err := dbm.del(receipts, numHashKey(number, hash)); err != nil {
 		logger.Crit("Failed to delete block receipts", "err", err)
 	}
 
@@ -1651,7 +1656,7 @@ func (s badBlockList) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
 
 // ReadBadBlock retrieves the bad block with the corresponding block hash.
 func (dbm *databaseManager) ReadBadBlock(hash common.Hash) *types.Block {
-	blob, err := found(dbm.Get(badBlocks, nil))
+	blob, err := found(dbm.get(badBlocks, nil))
 	if err != nil {
 		return nil
 	}
@@ -1671,7 +1676,7 @@ func (dbm *databaseManager) ReadBadBlock(hash common.Hash) *types.Block {
 // All returned blocks are sorted in reverse order by number.
 func (dbm *databaseManager) ReadAllBadBlocks() ([]*types.Block, error) {
 	var list badBlockList
-	blob, err := found(dbm.Get(badBlocks, nil))
+	blob, err := found(dbm.get(badBlocks, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -1688,7 +1693,7 @@ func (dbm *databaseManager) ReadAllBadBlocks() ([]*types.Block, error) {
 // WriteBadBlock serializes the bad block into the database. If the cumulated
 // bad blocks exceed the capacity, the oldest will be dropped.
 func (dbm *databaseManager) WriteBadBlock(block *types.Block) {
-	blob, err := found(dbm.Get(badBlocks, nil))
+	blob, err := found(dbm.get(badBlocks, nil))
 	if err != nil {
 		logger.Warn("Failed to load old bad blocks", "error", err)
 	}
@@ -1720,7 +1725,7 @@ func (dbm *databaseManager) WriteBadBlock(block *types.Block) {
 		logger.Crit("Failed to encode bad blocks", "err", err)
 		return
 	}
-	if err := dbm.Put(badBlocks, nil, data); err != nil {
+	if err := dbm.put(badBlocks, nil, data); err != nil {
 		logger.Crit("Failed to write bad blocks", "err", err)
 		return
 	}
@@ -1755,14 +1760,14 @@ func (dbm *databaseManager) FindCommonAncestor(a, b *types.Header) *types.Header
 }
 
 func (dbm *databaseManager) DeleteIstanbulSnapshot(hash common.Hash) {
-	if err := dbm.Delete(istanbulSnapshots, hash.Bytes()); err != nil {
+	if err := dbm.del(istanbulSnapshots, hash.Bytes()); err != nil {
 		logger.Crit("Failed to delete snpahost", "err", err)
 	}
 }
 
 // Merkle Proof operation.
 func (dbm *databaseManager) WriteMerkleProof(key, value []byte) {
-	if err := dbm.Put(merkleProofNodes, key, value); err != nil {
+	if err := dbm.put(merkleProofNodes, key, value); err != nil {
 		logger.Crit("Failed to write merkle proof", "err", err)
 	}
 }
@@ -1773,7 +1778,7 @@ func (dbm *databaseManager) ReadCode(hash common.Hash) []byte {
 	// scheme. Since most of the code will be found with legacy scheme.
 	//
 	// TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
-	if data, ok, _ := dbm.Get(legacyCodes, hash.Bytes()); ok {
+	if data, ok, _ := dbm.get(legacyCodes, hash.Bytes()); ok {
 		return data
 	}
 
@@ -1784,7 +1789,7 @@ func (dbm *databaseManager) ReadCode(hash common.Hash) []byte {
 // The main difference between this function and ReadCode is this function
 // will only check the existence with latest scheme(with prefix).
 func (dbm *databaseManager) ReadCodeWithPrefix(hash common.Hash) []byte {
-	data, _, _ := dbm.Get(codes, hash.Bytes())
+	data, _, _ := dbm.get(codes, hash.Bytes())
 	return data
 }
 
@@ -1792,7 +1797,7 @@ func (dbm *databaseManager) ReadCodeWithPrefix(hash common.Hash) []byte {
 // provided code hash is present in the db. This function will only check
 // presence using the prefix-scheme.
 func (dbm *databaseManager) HasCodeWithPrefix(hash common.Hash) bool {
-	ok, _ := dbm.Has(codes, hash.Bytes())
+	ok, _ := dbm.has(codes, hash.Bytes())
 	return ok
 }
 
@@ -1821,7 +1826,7 @@ func (dbm *databaseManager) PutCodeToBatch(batch Batch, hash common.Hash, code [
 
 // DeleteCode deletes the specified contract code from the database.
 func (dbm *databaseManager) DeleteCode(hash common.Hash) {
-	if err := dbm.Delete(codes, hash.Bytes()); err != nil {
+	if err := dbm.del(codes, hash.Bytes()); err != nil {
 		logger.Crit("Failed to delete contract code", "err", err)
 	}
 }
@@ -1873,12 +1878,12 @@ func (dbm *databaseManager) readTrieNodeFromNew(hash common.ExtHash) ([]byte, er
 }
 
 func (dbm *databaseManager) ReadTrieNodeFromOld(hash common.ExtHash) ([]byte, error) {
-	return found(dbm.Get(trieNodes, TrieNodeKey(hash)))
+	return found(dbm.get(trieNodes, TrieNodeKey(hash)))
 }
 
 // ReadPreimage retrieves a single preimage of the provided hash.
 func (dbm *databaseManager) readPreimageFromOld(hash common.Hash) []byte {
-	data, _, _ := dbm.Get(preimages, hash.Bytes())
+	data, _, _ := dbm.get(preimages, hash.Bytes())
 	return data
 }
 
@@ -1891,7 +1896,7 @@ func (dbm *databaseManager) WriteTrieNode(hash common.ExtHash, node []byte) {
 			logger.Crit("Failed to store trie node", "err", err)
 		}
 	}
-	if err := dbm.Put(trieNodes, TrieNodeKey(hash), node); err != nil {
+	if err := dbm.put(trieNodes, TrieNodeKey(hash), node); err != nil {
 		logger.Crit("Failed to store trie node", "err", err)
 	}
 }
@@ -1904,7 +1909,7 @@ func (dbm *databaseManager) PutTrieNodeToBatch(batch Batch, hash common.ExtHash,
 
 // DeleteTrieNode deletes a trie node having a specific hash. It is used only for testing.
 func (dbm *databaseManager) DeleteTrieNode(hash common.ExtHash) {
-	if err := dbm.Delete(trieNodes, TrieNodeKey(hash)); err != nil {
+	if err := dbm.del(trieNodes, TrieNodeKey(hash)); err != nil {
 		logger.Crit("Failed to delete trie node", "err", err)
 	}
 }
@@ -1931,13 +1936,13 @@ func (dbm *databaseManager) WritePreimages(number uint64, entries map[common.Has
 
 // ReadPruningEnabled reads if the live pruning flag is stored in database.
 func (dbm *databaseManager) ReadPruningEnabled() bool {
-	ok, _ := dbm.Has(pruningEnabled, nil)
+	ok, _ := dbm.has(pruningEnabled, nil)
 	return ok
 }
 
 // WritePruningEnabled writes the live pruning flag to the database.
 func (dbm *databaseManager) WritePruningEnabled() {
-	if err := dbm.Put(pruningEnabled, nil, pruningEnabledValue); err != nil {
+	if err := dbm.put(pruningEnabled, nil, pruningEnabledValue); err != nil {
 		logger.Crit("Failed to store pruning enabled flag", "err", err)
 	}
 }
@@ -2013,14 +2018,14 @@ func (dbm *databaseManager) PruneTrieNodes(marks []PruningMark) {
 
 // WriteLastPrunedBlockNumber records a block number of the most recent pruning block
 func (dbm *databaseManager) WriteLastPrunedBlockNumber(blockNumber uint64) {
-	if err := dbm.Put(lastPrunedBlock, nil, common.Int64ToByteLittleEndian(blockNumber)); err != nil {
+	if err := dbm.put(lastPrunedBlock, nil, common.Int64ToByteLittleEndian(blockNumber)); err != nil {
 		logger.Crit("Failed to store the last pruned block number", "err", err)
 	}
 }
 
 // ReadLastPrunedBlockNumber reads a block number of the most recent pruning block
 func (dbm *databaseManager) ReadLastPrunedBlockNumber() (uint64, error) {
-	lastPruned, err := found(dbm.Get(lastPrunedBlock, nil))
+	lastPruned, err := found(dbm.get(lastPrunedBlock, nil))
 	if err != nil {
 		return 0, err
 	}
@@ -2044,7 +2049,7 @@ func (dbm *databaseManager) readTxLookupEntry(hash common.Hash) (common.Hash, ui
 // WriteTxLookupEntries stores a positional metadata for every transaction from
 // a block, enabling hash based transaction and receipt lookups.
 func (dbm *databaseManager) WriteTxLookupEntries(block *types.Block) {
-	putTxLookupEntries(dbm.tableDB(txLookups), block, nil)
+	putTxLookupEntries(dbm.dirDB(txLookups), block, nil)
 }
 
 func (dbm *databaseManager) WriteAndCacheTxLookupEntries(block *types.Block) error {
@@ -2089,7 +2094,7 @@ func putTxLookupEntries(w KeyValueWriter, block *types.Block, written func(*type
 
 // DeleteTxLookupEntry removes all transaction data associated with a hash.
 func (dbm *databaseManager) DeleteTxLookupEntry(hash common.Hash) {
-	if err := dbm.Delete(txLookups, hash.Bytes()); err != nil {
+	if err := dbm.del(txLookups, hash.Bytes()); err != nil {
 		logger.Crit("Failed to delete tx lookup key", "err", err)
 	}
 }
@@ -2149,23 +2154,23 @@ func (dbm *databaseManager) ReadTxHashFromSenderTxHash(senderTxHash common.Hash)
 // ReadBloomBits retrieves the compressed bloom bit vector belonging to the given
 // section and bit index from the.
 func (dbm *databaseManager) ReadBloomBits(bit uint, section uint64, head common.Hash) ([]byte, error) {
-	return found(dbm.Get(bloomBits, bitSectionHashKey(bit, section, head)))
+	return found(dbm.get(bloomBits, bitSectionHashKey(bit, section, head)))
 }
 
 // ValidSections operation.
 func (dbm *databaseManager) ReadValidSections() ([]byte, error) {
-	return found(dbm.Get(validSections, nil))
+	return found(dbm.get(validSections, nil))
 }
 
 func (dbm *databaseManager) WriteValidSections(encodedSections []byte) {
-	if err := dbm.Put(validSections, nil, encodedSections); err != nil {
+	if err := dbm.put(validSections, nil, encodedSections); err != nil {
 		logger.Crit("Failed to write section data", "err", err)
 	}
 }
 
 // SectionHead operation.
 func (dbm *databaseManager) ReadSectionHead(encodedSection []byte) ([]byte, error) {
-	data, err := found(dbm.Get(sectionHeads, encodedSection))
+	data, err := found(dbm.get(sectionHeads, encodedSection))
 	if err != nil {
 		return nil, err
 	}
@@ -2173,13 +2178,13 @@ func (dbm *databaseManager) ReadSectionHead(encodedSection []byte) ([]byte, erro
 }
 
 func (dbm *databaseManager) WriteSectionHead(encodedSection []byte, hash common.Hash) {
-	if err := dbm.Put(sectionHeads, encodedSection, hash.Bytes()); err != nil {
+	if err := dbm.put(sectionHeads, encodedSection, hash.Bytes()); err != nil {
 		logger.Crit("Failed to write section head", "err", err)
 	}
 }
 
 func (dbm *databaseManager) DeleteSectionHead(encodedSection []byte) {
-	if err := dbm.Delete(sectionHeads, encodedSection); err != nil {
+	if err := dbm.del(sectionHeads, encodedSection); err != nil {
 		logger.Crit("Failed to delete section head", "err", err)
 	}
 }
@@ -2203,7 +2208,7 @@ func (dbm *databaseManager) WriteDatabaseVersion(version uint64) {
 	if err != nil {
 		logger.Crit("Failed to encode the database version", "err", err)
 	}
-	if err := dbm.Put(databaseVersion, nil, data); err != nil {
+	if err := dbm.put(databaseVersion, nil, data); err != nil {
 		logger.Crit("Failed to store the database version", "err", err)
 	}
 }
@@ -2225,7 +2230,7 @@ func (dbm *databaseManager) WriteChainConfig(hash common.Hash, cfg *params.Chain
 	if err != nil {
 		logger.Crit("Failed to JSON encode chain config", "err", err)
 	}
-	if err := dbm.Put(chainConfigs, hash.Bytes(), data); err != nil {
+	if err := dbm.put(chainConfigs, hash.Bytes(), data); err != nil {
 		logger.Crit("Failed to store chain config", "err", err)
 	}
 }
@@ -2233,14 +2238,14 @@ func (dbm *databaseManager) WriteChainConfig(hash common.Hash, cfg *params.Chain
 // ReadSnapshotJournal retrieves the serialized in-memory diff layers saved at
 // the last shutdown. The blob is expected to be max a few 10s of megabytes.
 func (dbm *databaseManager) ReadSnapshotJournal() []byte {
-	data, _, _ := dbm.Get(snapshotJournal, nil)
+	data, _, _ := dbm.get(snapshotJournal, nil)
 	return data
 }
 
 // WriteSnapshotJournal stores the serialized in-memory diff layers to save at
 // shutdown. The blob is expected to be max a few 10s of megabytes.
 func (dbm *databaseManager) WriteSnapshotJournal(journal []byte) {
-	if err := dbm.Put(snapshotJournal, nil, journal); err != nil {
+	if err := dbm.put(snapshotJournal, nil, journal); err != nil {
 		logger.Crit("Failed to store snapshot journal", "err", err)
 	}
 }
@@ -2248,7 +2253,7 @@ func (dbm *databaseManager) WriteSnapshotJournal(journal []byte) {
 // DeleteSnapshotJournal deletes the serialized in-memory diff layers saved at
 // the last shutdown
 func (dbm *databaseManager) DeleteSnapshotJournal() {
-	if err := dbm.Delete(snapshotJournal, nil); err != nil {
+	if err := dbm.del(snapshotJournal, nil); err != nil {
 		logger.Crit("Failed to remove snapshot journal", "err", err)
 	}
 }
@@ -2256,34 +2261,34 @@ func (dbm *databaseManager) DeleteSnapshotJournal() {
 // ReadSnapshotGenerator retrieves the serialized snapshot generator saved at
 // the last shutdown.
 func (dbm *databaseManager) ReadSnapshotGenerator() []byte {
-	data, _, _ := dbm.Get(snapshotGenerator, nil)
+	data, _, _ := dbm.get(snapshotGenerator, nil)
 	return data
 }
 
 // DeleteSnapshotGenerator deletes the serialized snapshot generator saved at
 // the last shutdown
 func (dbm *databaseManager) DeleteSnapshotGenerator() {
-	if err := dbm.Delete(snapshotGenerator, nil); err != nil {
+	if err := dbm.del(snapshotGenerator, nil); err != nil {
 		logger.Crit("Failed to remove snapshot generator", "err", err)
 	}
 }
 
 // ReadSnapshotDisabled retrieves if the snapshot maintenance is disabled.
 func (dbm *databaseManager) ReadSnapshotDisabled() bool {
-	disabled, _ := dbm.Has(snapshotDisabled, nil)
+	disabled, _ := dbm.has(snapshotDisabled, nil)
 	return disabled
 }
 
 // WriteSnapshotDisabled stores the snapshot pause flag.
 func (dbm *databaseManager) WriteSnapshotDisabled() {
-	if err := dbm.Put(snapshotDisabled, nil, snapshotDisabledValue); err != nil {
+	if err := dbm.put(snapshotDisabled, nil, snapshotDisabledValue); err != nil {
 		logger.Crit("Failed to store snapshot disabled flag", "err", err)
 	}
 }
 
 // DeleteSnapshotDisabled deletes the flag keeping the snapshot maintenance disabled.
 func (dbm *databaseManager) DeleteSnapshotDisabled() {
-	if err := dbm.Delete(snapshotDisabled, nil); err != nil {
+	if err := dbm.del(snapshotDisabled, nil); err != nil {
 		logger.Crit("Failed to remove snapshot disabled flag", "err", err)
 	}
 }
@@ -2301,7 +2306,7 @@ func (dbm *databaseManager) ReadSnapshotRecoveryNumber() *uint64 {
 // WriteSnapshotRecoveryNumber stores the block number of the last persisted
 // snapshot layer.
 func (dbm *databaseManager) WriteSnapshotRecoveryNumber(number uint64) {
-	if err := dbm.Put(snapshotRecovery, nil, common.Int64ToByteBigEndian(number)); err != nil {
+	if err := dbm.put(snapshotRecovery, nil, common.Int64ToByteBigEndian(number)); err != nil {
 		logger.Crit("Failed to store snapshot recovery number", "err", err)
 	}
 }
@@ -2309,20 +2314,20 @@ func (dbm *databaseManager) WriteSnapshotRecoveryNumber(number uint64) {
 // DeleteSnapshotRecoveryNumber deletes the block number of the last persisted
 // snapshot layer.
 func (dbm *databaseManager) DeleteSnapshotRecoveryNumber() {
-	if err := dbm.Delete(snapshotRecovery, nil); err != nil {
+	if err := dbm.del(snapshotRecovery, nil); err != nil {
 		logger.Crit("Failed to remove snapshot recovery number", "err", err)
 	}
 }
 
 // ReadSnapshotSyncStatus retrieves the serialized sync status saved at shutdown.
 func (dbm *databaseManager) ReadSnapshotSyncStatus() []byte {
-	data, _, _ := dbm.Get(snapshotSyncStatus, nil)
+	data, _, _ := dbm.get(snapshotSyncStatus, nil)
 	return data
 }
 
 // WriteSnapshotSyncStatus stores the serialized sync status to save at shutdown.
 func (dbm *databaseManager) WriteSnapshotSyncStatus(status []byte) {
-	if err := dbm.Put(snapshotSyncStatus, nil, status); err != nil {
+	if err := dbm.put(snapshotSyncStatus, nil, status); err != nil {
 		logger.Crit("Failed to store snapshot sync status", "err", err)
 	}
 }
@@ -2337,7 +2342,7 @@ func (dbm *databaseManager) ReadSnapshotRoot() common.Hash {
 // WriteSnapshotRoot stores the root of the block whose state is contained in
 // the persisted snapshot.
 func (dbm *databaseManager) WriteSnapshotRoot(root common.Hash) {
-	if err := dbm.Put(snapshotRoot, nil, root.Bytes()); err != nil {
+	if err := dbm.put(snapshotRoot, nil, root.Bytes()); err != nil {
 		logger.Crit("Failed to store snapshot root", "err", err)
 	}
 }
@@ -2347,14 +2352,14 @@ func (dbm *databaseManager) WriteSnapshotRoot(root common.Hash) {
 // be used during updates, so a crash or failure will mark the entire snapshot
 // invalid.
 func (dbm *databaseManager) DeleteSnapshotRoot() {
-	if err := dbm.Delete(snapshotRoot, nil); err != nil {
+	if err := dbm.del(snapshotRoot, nil); err != nil {
 		logger.Crit("Failed to remove snapshot root", "err", err)
 	}
 }
 
 // ReadAccountSnapshot retrieves the snapshot entry of an account trie leaf.
 func (dbm *databaseManager) ReadAccountSnapshot(hash common.Hash) []byte {
-	data, _, _ := dbm.Get(accountSnapshots, hash.Bytes())
+	data, _, _ := dbm.get(accountSnapshots, hash.Bytes())
 	return data
 }
 
@@ -2370,7 +2375,7 @@ func (dbm *databaseManager) DeleteAccountSnapshot(hash common.Hash) {
 
 // ReadStorageSnapshot retrieves the snapshot entry of an storage trie leaf.
 func (dbm *databaseManager) ReadStorageSnapshot(accountHash, storageHash common.Hash) []byte {
-	data, _, _ := dbm.Get(storageSnapshots, hashPairKey(accountHash, storageHash))
+	data, _, _ := dbm.get(storageSnapshots, hashPairKey(accountHash, storageHash))
 	return data
 }
 
@@ -2392,7 +2397,7 @@ func (dbm *databaseManager) NewSnapshotDBIterator(prefix []byte, start []byte) I
 // WriteChildChainTxHash writes stores a transaction hash of a transaction which contains
 // AnchoringData, with the key made with given child chain block hash.
 func (dbm *databaseManager) WriteChildChainTxHash(ccBlockHash common.Hash, ccTxHash common.Hash) {
-	if err := dbm.Put(childChainTxHashes, ccBlockHash.Bytes(), ccTxHash.Bytes()); err != nil {
+	if err := dbm.put(childChainTxHashes, ccBlockHash.Bytes(), ccTxHash.Bytes()); err != nil {
 		logger.Crit("Failed to store ChildChainTxHash", "ccBlockHash", ccBlockHash.String(), "ccTxHash", ccTxHash.String(), "err", err)
 	}
 }
@@ -2406,7 +2411,7 @@ func (dbm *databaseManager) ConvertChildChainBlockHashToParentChainTxHash(scBloc
 
 // WriteLastIndexedBlockNumber writes the block number which is indexed lastly.
 func (dbm *databaseManager) WriteLastIndexedBlockNumber(blockNum uint64) {
-	if err := dbm.Put(lastIndexedBlock, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
+	if err := dbm.put(lastIndexedBlock, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
 		logger.Crit("Failed to store LastIndexedBlockNumber", "blockNumber", blockNum, "err", err)
 	}
 }
@@ -2419,7 +2424,7 @@ func (dbm *databaseManager) GetLastIndexedBlockNumber() uint64 {
 
 // WriteAnchoredBlockNumber writes the block number whose data has been anchored to the parent chain.
 func (dbm *databaseManager) WriteAnchoredBlockNumber(blockNum uint64) {
-	if err := dbm.Put(anchoredBlock, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
+	if err := dbm.put(anchoredBlock, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
 		logger.Crit("Failed to store LatestServiceChainBlockNum", "blockNumber", blockNum, "err", err)
 	}
 }
@@ -2433,7 +2438,7 @@ func (dbm *databaseManager) ReadAnchoredBlockNumber() uint64 {
 // WriteHandleTxHashFromRequestTxHash writes handle value transfer tx hash
 // with corresponding request value transfer tx hash.
 func (dbm *databaseManager) WriteHandleTxHashFromRequestTxHash(rTx, hTx common.Hash) {
-	if err := dbm.Put(handleTxHashes, rTx.Bytes(), hTx.Bytes()); err != nil {
+	if err := dbm.put(handleTxHashes, rTx.Bytes(), hTx.Bytes()); err != nil {
 		logger.Crit("Failed to store handle value transfer tx hash", "request tx hash", rTx.String(), "handle tx hash", hTx.String(), "err", err)
 	}
 }
@@ -2452,7 +2457,7 @@ func (dbm *databaseManager) WriteReceiptFromParentChain(blockHash common.Hash, r
 	if err != nil {
 		logger.Crit("Failed to encode receipt from parent chain", "err", err)
 	}
-	if err := dbm.Put(receiptsFromParentChain, blockHash.Bytes(), data); err != nil {
+	if err := dbm.put(receiptsFromParentChain, blockHash.Bytes(), data); err != nil {
 		logger.Crit("Failed to store receipt received from parent chain", "receipt.TxHash", receipt.TxHash, "err", err)
 	}
 }
@@ -2473,7 +2478,7 @@ func (dbm *databaseManager) ReadReceiptFromParentChain(blockHash common.Hash) *t
 
 // WriteParentOperatorFeePayer writes a fee payer of parent operator.
 func (dbm *databaseManager) WriteParentOperatorFeePayer(feePayer common.Address) {
-	if err := dbm.Put(parentOperatorFeePayer, nil, feePayer.Bytes()); err != nil {
+	if err := dbm.put(parentOperatorFeePayer, nil, feePayer.Bytes()); err != nil {
 		logger.Crit("Failed to store parent operator fee payer", "feePayer", feePayer.String(), "err", err)
 	}
 }
@@ -2486,7 +2491,7 @@ func (dbm *databaseManager) ReadParentOperatorFeePayer() common.Address {
 
 // WriteChildOperatorFeePayer writes a fee payer of child operator.
 func (dbm *databaseManager) WriteChildOperatorFeePayer(feePayer common.Address) {
-	if err := dbm.Put(childOperatorFeePayer, nil, feePayer.Bytes()); err != nil {
+	if err := dbm.put(childOperatorFeePayer, nil, feePayer.Bytes()); err != nil {
 		logger.Crit("Failed to store parent operator fee payer", "feePayer", feePayer.String(), "err", err)
 	}
 }
@@ -2523,7 +2528,7 @@ func (dbm *databaseManager) DeleteGovernance(num uint64) {
 	if err := dbm.deleteLastGovernance(num); err != nil {
 		logger.Crit("Failed to delete Governance index", "err", err)
 	}
-	if err := dbm.Delete(governances, common.Int64ToByteLittleEndian(num)); err != nil {
+	if err := dbm.del(governances, common.Int64ToByteLittleEndian(num)); err != nil {
 		logger.Crit("Failed to delete Governance", "err", err)
 	}
 }
@@ -2542,12 +2547,12 @@ func (dbm *databaseManager) deleteLastGovernance(num uint64) error {
 	if err != nil {
 		return err
 	}
-	return dbm.Put(governanceIdxHistory, nil, data)
+	return dbm.put(governanceIdxHistory, nil, data)
 }
 
 // readRecentGovernanceIdx returns latest `count` number of indices. If `count` is 0, it returns all indices.
 func (dbm *databaseManager) readRecentGovernanceIdx(count int) ([]uint64, error) {
-	if history, err := found(dbm.Get(governanceIdxHistory, nil)); err != nil {
+	if history, err := found(dbm.get(governanceIdxHistory, nil)); err != nil {
 		return nil, err
 	} else {
 		idxHistory := make([]uint64, 0)

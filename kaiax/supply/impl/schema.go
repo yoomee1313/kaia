@@ -41,8 +41,8 @@ type accRewardStorage struct {
 }
 
 func ReadLastAccRewardNumber(db database.Tables) uint64 {
-	b, ok, err := db.Get(database.LastSupplyCheckpointNumber, nil)
-	if !ok || err != nil {
+	b, err := db.Table(database.LastSupplyCheckpointNumber).Get(nil)
+	if err != nil {
 		return 0
 	}
 	return binary.BigEndian.Uint64(b)
@@ -50,14 +50,14 @@ func ReadLastAccRewardNumber(db database.Tables) uint64 {
 
 func WriteLastAccRewardNumber(db database.Tables, num uint64) {
 	data := common.Int64ToByteBigEndian(num)
-	if err := db.Put(database.LastSupplyCheckpointNumber, nil, data); err != nil {
+	if err := db.Table(database.LastSupplyCheckpointNumber).Put(nil, data); err != nil {
 		logger.Crit("Failed to write highest acc reward number", "err", err)
 	}
 }
 
 func ReadAccReward(db database.Tables, num uint64) *supply.AccReward {
-	b, ok, err := db.Get(database.SupplyCheckpoints, common.Int64ToByteBigEndian(num))
-	if !ok || err != nil {
+	b, err := db.Table(database.SupplyCheckpoints).Get(common.Int64ToByteBigEndian(num))
+	if err != nil {
 		return nil
 	}
 	stored := &accRewardStorage{}
@@ -79,24 +79,24 @@ func WriteAccReward(db database.Tables, num uint64, accReward *supply.AccReward)
 	if err != nil {
 		logger.Crit("Failed to serialize acc reward", "err", err)
 	}
-	if err := db.Put(database.SupplyCheckpoints, common.Int64ToByteBigEndian(num), b); err != nil {
+	if err := db.Table(database.SupplyCheckpoints).Put(common.Int64ToByteBigEndian(num), b); err != nil {
 		logger.Crit("Failed to write acc reward", "err", err)
 	}
 }
 
 func DeleteAccReward(db database.Tables, num uint64) {
-	if err := db.Delete(database.SupplyCheckpoints, common.Int64ToByteBigEndian(num)); err != nil {
+	if err := db.Table(database.SupplyCheckpoints).Delete(common.Int64ToByteBigEndian(num)); err != nil {
 		logger.Crit("Failed to delete acc reward", "err", err)
 	}
 }
 
 func ReadSupplyBlobFeeFixupDone(db database.Tables) bool {
-	_, ok, err := db.Get(database.SupplyBlobFeeFixupDone, nil)
-	return ok && err == nil
+	_, err := db.Table(database.SupplyBlobFeeFixupDone).Get(nil)
+	return err == nil
 }
 
 func WriteSupplyBlobFeeFixupDone(db database.Tables) {
-	if err := db.Put(database.SupplyBlobFeeFixupDone, nil, []byte{1}); err != nil {
+	if err := db.Table(database.SupplyBlobFeeFixupDone).Put(nil, []byte{1}); err != nil {
 		logger.Crit("Failed to write supply blob fee fixup done", "err", err)
 	}
 }

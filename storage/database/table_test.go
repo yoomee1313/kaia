@@ -19,22 +19,22 @@ package database
 import (
 	"testing"
 
+	"github.com/kaiachain/kaia/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestTables(t *testing.T) {
 	dbm := NewMemoryDBManager()
+	db := dbm.Table(canonicalHashes)
 	n := numberKey(1)
 
-	_, ok, err := dbm.Get(canonicalHashes, n)
-	require.NoError(t, err)
-	assert.False(t, ok)
+	_, err := db.Get(n)
+	assert.ErrorIs(t, err, dataNotFoundErr)
 
-	require.NoError(t, dbm.Put(canonicalHashes, n, []byte{7}))
-	v, ok, err := dbm.Get(canonicalHashes, n)
+	require.NoError(t, db.Put(n, []byte{7}))
+	v, err := db.Get(n)
 	require.NoError(t, err)
-	assert.True(t, ok)
 	assert.Equal(t, []byte{7}, v)
 
 	// stored under prefix || key || suffix, in the directory of the table
@@ -43,20 +43,69 @@ func TestTables(t *testing.T) {
 	assert.Equal(t, []byte{7}, raw)
 
 	// an empty value counts as none
-	require.NoError(t, dbm.Put(canonicalHashes, n, []byte{}))
-	_, ok, err = dbm.Get(canonicalHashes, n)
-	require.NoError(t, err)
-	assert.False(t, ok)
+	require.NoError(t, db.Put(n, []byte{}))
+	_, err = db.Get(n)
+	assert.ErrorIs(t, err, dataNotFoundErr)
 
-	require.NoError(t, dbm.Delete(canonicalHashes, n))
-	ok, err = dbm.Has(canonicalHashes, n)
+	require.NoError(t, db.Delete(n))
+	ok, err := db.Has(n)
 	require.NoError(t, err)
 	assert.False(t, ok)
 
 	// a key that does not fit the layout
-	assert.Error(t, dbm.Put(canonicalHashes, []byte{1}, []byte{7}))
-	_, _, err = dbm.Get(headHeaderHash, []byte{1})
+	assert.Error(t, db.Put([]byte{1}, []byte{7}))
+	_, err = dbm.Table(headHeaderHash).Get([]byte{1})
 	assert.Error(t, err)
+}
+
+func TestTableBatch(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	db := dbm.Table(canonicalHashes)
+
+	batch := db.NewBatch()
+	require.NoError(t, batch.Put(numberKey(1), []byte{1}))
+	require.NoError(t, batch.Put(numberKey(2), []byte{2}))
+	require.NoError(t, batch.Delete(numberKey(2)))
+	_, err := db.Get(numberKey(1))
+	assert.ErrorIs(t, err, dataNotFoundErr, "not written before Write")
+	require.NoError(t, batch.Write())
+
+	v, err := db.Get(numberKey(1))
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1}, v)
+	_, err = db.Get(numberKey(2))
+	assert.ErrorIs(t, err, dataNotFoundErr)
+
+	// Replay gives the variable parts of the keys
+	mem := NewMemDB()
+	require.NoError(t, batch.Replay(mem))
+	v, err = mem.Get(numberKey(1))
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1}, v)
+}
+
+func TestTableIterator(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	var hash common.Hash
+
+	// headers, canonical hashes and total block scores share the prefix "h"
+	for i := uint64(1); i <= 3; i++ {
+		require.NoError(t, dbm.Table(canonicalHashes).Put(numberKey(i), []byte{byte(i)}))
+		require.NoError(t, dbm.Table(headers).Put(numHashKey(i, hash), []byte{0xff}))
+		require.NoError(t, dbm.Table(totalBlockScores).Put(numHashKey(i, hash), []byte{0xfe}))
+	}
+
+	it := dbm.Table(canonicalHashes).NewIterator(nil, numberKey(2))
+	defer it.Release()
+	var keys [][]byte
+	var values []byte
+	for it.Next() {
+		keys = append(keys, append([]byte{}, it.Key()...))
+		values = append(values, it.Value()...)
+	}
+	require.NoError(t, it.Error())
+	assert.Equal(t, [][]byte{numberKey(2), numberKey(3)}, keys)
+	assert.Equal(t, []byte{2, 3}, values)
 }
 
 func TestCheckTables(t *testing.T) {

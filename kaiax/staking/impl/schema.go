@@ -31,8 +31,8 @@ func stakingInfoKey(num uint64) []byte {
 }
 
 func ReadStakingInfo(db database.Tables, num uint64) *staking.StakingInfo {
-	b, ok, err := db.Get(database.StakingInfos, stakingInfoKey(num))
-	if !ok || err != nil {
+	b, err := db.Table(database.StakingInfos).Get(stakingInfoKey(num))
+	if err != nil {
 		return nil
 	}
 
@@ -51,13 +51,13 @@ func WriteStakingInfo(db database.Tables, num uint64, si *staking.StakingInfo) {
 		return
 	}
 
-	if err := db.Put(database.StakingInfos, stakingInfoKey(num), b); err != nil {
+	if err := db.Table(database.StakingInfos).Put(stakingInfoKey(num), b); err != nil {
 		logger.Crit("Failed to write StakingInfo", "num", num, "err", err)
 	}
 }
 
 func DeleteStakingInfo(db database.Tables, num uint64) {
-	if err := db.Delete(database.StakingInfos, stakingInfoKey(num)); err != nil {
+	if err := db.Table(database.StakingInfos).Delete(stakingInfoKey(num)); err != nil {
 		logger.Crit("Failed to delete StakingInfo", "num", num, "err", err)
 	}
 }

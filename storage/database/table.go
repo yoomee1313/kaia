@@ -17,6 +17,7 @@
 package database
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -333,6 +334,96 @@ func found(v []byte, ok bool, err error) ([]byte, error) {
 	}
 	return v, err
 }
+
+// tableDB is the Database of one table, given by DBManager.Table. It looks up
+// the directory of the table on each use.
+type tableDB struct {
+	dbm *databaseManager
+	id  TableID
+}
+
+// Get returns the not-found error for a missing or empty value.
+func (t *tableDB) Get(key []byte) ([]byte, error) {
+	return found(t.dbm.get(t.id, key))
+}
+
+func (t *tableDB) Has(key []byte) (bool, error) { return t.dbm.has(t.id, key) }
+func (t *tableDB) Put(key, value []byte) error  { return t.dbm.put(t.id, key, value) }
+func (t *tableDB) Delete(key []byte) error      { return t.dbm.del(t.id, key) }
+func (t *tableDB) NewBatch() Batch              { return &tableBatch{t.dbm.dirDB(t.id).NewBatch(), t.id} }
+
+// NewIterator iterates over the keys of the table that start with prefix,
+// from prefix+start. Keys of other tables under the same prefix are skipped
+// by key length and suffix; keys of the same length are not told apart, so it
+// does not fit the unprefixed tables and the raw ones with an overlap.
+func (t *tableDB) NewIterator(prefix, start []byte) Iterator {
+	p := append([]byte(tables[t.id].prefix), prefix...)
+	return &tableIterator{Iterator: t.dbm.dirDB(t.id).NewIterator(p, start), id: t.id}
+}
+
+// strip returns the variable part of a stored key of table id, and false if
+// the key does not belong to the table.
+func (id TableID) strip(key []byte) ([]byte, bool) {
+	t := &tables[id]
+	if !bytes.HasPrefix(key, []byte(t.prefix)) || !bytes.HasSuffix(key, []byte(t.suffix)) {
+		return nil, false
+	}
+	k := key[len(t.prefix) : len(key)-len(t.suffix)]
+	if n := t.layout.size(); n >= 0 && len(k) != n {
+		return nil, false
+	}
+	return k, true
+}
+
+type tableBatch struct {
+	Batch
+	id TableID
+}
+
+func (b *tableBatch) Put(key, value []byte) error { return putIn(b.Batch, b.id, key, value) }
+func (b *tableBatch) Delete(key []byte) error     { return deleteIn(b.Batch, b.id, key) }
+
+// Replay replays the batch with the variable parts of the keys.
+func (b *tableBatch) Replay(w KeyValueWriter) error {
+	return b.Batch.Replay(&tableReplayer{w, b.id})
+}
+
+type tableReplayer struct {
+	w  KeyValueWriter
+	id TableID
+}
+
+func (r *tableReplayer) Put(key, value []byte) error {
+	k, _ := r.id.strip(key)
+	return r.w.Put(k, value)
+}
+
+func (r *tableReplayer) Delete(key []byte) error {
+	k, _ := r.id.strip(key)
+	return r.w.Delete(k)
+}
+
+type tableIterator struct {
+	Iterator
+	id  TableID
+	key []byte
+}
+
+func (it *tableIterator) Next() bool {
+	for it.Iterator.Next() {
+		if k, ok := it.id.strip(it.Iterator.Key()); ok {
+			it.key = k
+			return true
+		}
+	}
+	it.key = nil
+	return false
+}
+
+func (it *tableIterator) Key() []byte { return it.key }
+
+// IsNotFound reports whether err is the error of a Get that found no value.
+func IsNotFound(err error) bool { return errors.Is(err, dataNotFoundErr) }
 
 // errDecode marks the errors of read for stored bytes that do not decode.
 var errDecode = errors.New("stored value does not decode")
