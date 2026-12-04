@@ -516,7 +516,7 @@ func (s *CN) InitGovModule(mStaking *staking_impl.StakingModule, mGov *gov_impl.
 		}),
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: s.chainConfig,
-			ChainKv:     s.chainDB.GetMiscDB(),
+			ChainDB:     s.chainDB,
 			Chain:       s.blockchain,
 			Valset:      mValset,
 			NodeAddress: s.nodeAddress,

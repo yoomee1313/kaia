@@ -11,6 +11,7 @@ func (h *headerGovModule) RewindTo(newBlock *types.Block) {
 }
 
 func (h *headerGovModule) RewindDelete(hash common.Hash, num uint64) {
+	deleteLegacyGovernance(h.legacyIdxHistory, h.legacyGovs, num)
 	h.RemoveVotesAfter(num)
 	h.RemoveGovAfter(num)
 }
@@ -34,7 +35,7 @@ func (h *headerGovModule) RemoveVotesAfter(blockNum uint64) {
 	}
 
 	if dirty {
-		WriteVoteDataBlockNums(h.ChainKv, h.VoteBlockNums())
+		WriteVoteDataBlockNums(h.voteNums, h.VoteBlockNums())
 	}
 }
 
@@ -50,7 +51,7 @@ func (h *headerGovModule) RemoveGovAfter(blockNum uint64) {
 	}
 
 	if dirty {
-		WriteGovDataBlockNums(h.ChainKv, h.GovBlockNums())
+		WriteGovDataBlockNums(h.govNums, h.GovBlockNums())
 		h.mu.Lock()
 		h.history = headergov.GovsToHistory(h.governances)
 		h.mu.Unlock()

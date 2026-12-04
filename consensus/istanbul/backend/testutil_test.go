@@ -210,7 +210,7 @@ func newTestContext(numNodes int, config *params.ChainConfig, overrides *testOve
 	if err = errors.Join(
 		mGov.Init(&gov_impl.InitOpts{
 			Chain:       chain,
-			ChainKv:     dbm.GetMiscDB(),
+			ChainDB:     dbm,
 			ChainConfig: config,
 			NodeAddress: engine.Address(),
 		}),

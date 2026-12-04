@@ -45,7 +45,7 @@ func (h *headerGovModule) HandleVote(blockNum uint64, vote headergov.VoteData) e
 	// if governance vote (i.e., not validator vote), add to vote
 	if _, ok := gov.Params[vote.Name()]; ok {
 		h.AddVote(blockNum, vote)
-		InsertVoteDataBlockNum(h.ChainKv, blockNum)
+		InsertVoteDataBlockNum(h.voteNums, blockNum)
 	}
 
 	// if the vote was mine, remove it.
@@ -58,7 +58,7 @@ func (h *headerGovModule) HandleGov(blockNum uint64, gov headergov.GovData) erro
 	h.AddGov(blockNum, gov)
 
 	data := h.GovBlockNums()
-	WriteGovDataBlockNums(h.ChainKv, data)
+	WriteGovDataBlockNums(h.govNums, data)
 	return nil
 }
 

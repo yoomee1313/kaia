@@ -124,10 +124,6 @@ var (
 
 	senderTxHashToTxHashPrefix = []byte("SenderTxHash")
 
-	governancePrefix     = []byte("governance")
-	governanceHistoryKey = []byte("governanceIdxHistory")
-	governanceStateKey   = []byte("governanceState")
-
 	databaseDirPrefix  = []byte("databaseDirectory")
 	migrationStatusKey = []byte("migrationStatus")
 

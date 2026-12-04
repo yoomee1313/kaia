@@ -76,9 +76,6 @@ const (
 	migrationOldDBPath
 	chainConfigs
 	badBlocks
-	governances
-	governanceIdxHistory
-	governanceState
 
 	// Service chain
 	childChainTxHashes
@@ -101,6 +98,12 @@ const (
 	LowestScannedValidatorVoteNum
 	Councils
 	IstanbulSnapshots
+	GovVoteDataBlockNums
+	GovDataBlockNums
+	LowestVoteScannedEpochIdx
+	Governances
+	GovernanceIdxHistory
+	GovernanceState
 
 	tableIDSize // the number of tables; keep last
 )
@@ -188,9 +191,6 @@ var tables = [tableIDSize]table{
 	migrationOldDBPath:      {"old state trie path", "storage", MiscDB, string(migrationOldDBPathKey), "", layoutFixed},
 	chainConfigs:            {"chain config", "storage", MiscDB, string(configPrefix), "", layoutHash},
 	badBlocks:               {"bad blocks", "storage", MiscDB, string(badBlockKey), "", layoutFixed},
-	governances:             {"governance (legacy)", "storage", MiscDB, string(governancePrefix), "", layoutRaw},
-	governanceIdxHistory:    {"governance index (legacy)", "storage", MiscDB, string(governanceHistoryKey), "", layoutFixed},
-	governanceState:         {"governance state (legacy)", "storage", MiscDB, string(governanceStateKey), "", layoutFixed},
 
 	childChainTxHashes:      {"anchoring tx", "storage", bridgeServiceDB, string(childChainTxHashPrefix), "", layoutHash},
 	lastIndexedBlock:        {"last indexed block", "storage", bridgeServiceDB, string(lastIndexedBlockKey), "", layoutFixed},
@@ -211,6 +211,12 @@ var tables = [tableIDSize]table{
 	LowestScannedValidatorVoteNum: {"lowest scanned validator vote number", "kaiax/valset", MiscDB, "lowestScannedValidatorVoteNum", "", layoutFixed},
 	Councils:                      {"council", "kaiax/valset", MiscDB, "council", "", layoutRaw},
 	IstanbulSnapshots:             {"istanbul snapshot (legacy)", "kaiax/valset", MiscDB, "snapshot", "", layoutHash},
+	GovVoteDataBlockNums:          {"governance vote block numbers", "kaiax/gov/headergov", MiscDB, "governanceVoteDataBlockNums", "", layoutFixed},
+	GovDataBlockNums:              {"governance data block numbers", "kaiax/gov/headergov", MiscDB, "governanceDataBlockNums", "", layoutFixed},
+	LowestVoteScannedEpochIdx:     {"lowest vote scanned epoch index", "kaiax/gov/headergov", MiscDB, "governanceLowestVoteScannedEpochIdx", "", layoutFixed},
+	Governances:                   {"governance (legacy)", "kaiax/gov/headergov", MiscDB, "governance", "", layoutRaw},
+	GovernanceIdxHistory:          {"governance index (legacy)", "kaiax/gov/headergov", MiscDB, "governanceIdxHistory", "", layoutFixed},
+	GovernanceState:               {"governance state (legacy)", "kaiax/gov/headergov", MiscDB, "governanceState", "", layoutFixed},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
@@ -235,8 +241,11 @@ var knownOverlaps = [][2]TableID{
 	{txLookups, lastPrunedBlock},
 	{txLookups, LastSupplyCheckpointNumber},
 	{txLookups, LowestScannedValidatorVoteNum},
-	{governances, governanceIdxHistory},
-	{governances, governanceState},
+	{Governances, GovernanceIdxHistory},
+	{Governances, GovernanceState},
+	{Governances, GovVoteDataBlockNums},
+	{Governances, GovDataBlockNums},
+	{Governances, LowestVoteScannedEpochIdx},
 }
 
 func init() {

@@ -254,11 +254,11 @@ func TestGetVotesInEpochSingleflight(t *testing.T) {
 			return &types.Header{Number: new(big.Int).SetUint64(num)}
 		}).AnyTimes()
 
-	db := database.NewMemDB()
-	WriteLowestVoteScannedEpochIdx(db, 5) // border > queriedEpoch => slow path
+	tb := openTables(database.NewMemoryDBManager())
+	WriteLowestVoteScannedEpochIdx(tb.lowestScanned, 5) // border > queriedEpoch => slow path
 
 	h := &headerGovModule{
-		ChainKv:      db,
+		tables:       tb,
 		Chain:        chain,
 		epoch:        epoch,
 		mu:           &sync.RWMutex{},

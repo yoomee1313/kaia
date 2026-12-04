@@ -379,7 +379,7 @@ func newBlockChain(t *testing.T, n int, items ...interface{}) (*blockchain.Block
 	if err = errors.Join(
 		mGov.Init(&gov_impl.InitOpts{
 			Chain:       bc,
-			ChainKv:     bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+			ChainDB:     bc.StateCache().TrieDB().DiskDB(),
 			ChainConfig: genesis.Config,
 			Valset:      mValset,
 			NodeAddress: b.address,

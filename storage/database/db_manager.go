@@ -26,7 +26,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -267,10 +266,6 @@ type DBManager interface {
 	ReadTxAndLookupInfoInCache(hash common.Hash) (*types.Transaction, common.Hash, uint64, uint64)
 	ReadBlockReceiptsInCache(blockHash common.Hash) types.Receipts
 	ReadTxReceiptInCache(txHash common.Hash) *types.Receipt
-
-	// Governance related functions
-	DeleteGovernance(num uint64)
-	// TODO-Kaia implement governance DB deletion methods.
 
 	// DB migration related function
 	StartDBMigration(DBManager) error
@@ -2514,59 +2509,6 @@ func (dbm *databaseManager) ReadBlockReceiptsInCache(blockHash common.Hash) type
 
 func (dbm *databaseManager) ReadTxReceiptInCache(txHash common.Hash) *types.Receipt {
 	return dbm.cm.readTxReceiptInCache(txHash)
-}
-
-func (dbm *databaseManager) DeleteGovernance(num uint64) {
-	if err := dbm.deleteLastGovernance(num); err != nil {
-		logger.Crit("Failed to delete Governance index", "err", err)
-	}
-	if err := dbm.del(governances, common.Int64ToByteLittleEndian(num)); err != nil {
-		logger.Crit("Failed to delete Governance", "err", err)
-	}
-}
-
-// deleteLastGovernance deletes the last governanceIdx only if it is equal to `num`
-func (dbm *databaseManager) deleteLastGovernance(num uint64) error {
-	idxHistory, err := dbm.readRecentGovernanceIdx(0)
-	if err != nil {
-		return nil // Do nothing and return nil if no recent index found
-	}
-	end := len(idxHistory)
-	if idxHistory[end-1] != num {
-		return nil // Do nothing and return nil if the target number does not match the tip number
-	}
-	data, err := json.Marshal(idxHistory[0 : end-1])
-	if err != nil {
-		return err
-	}
-	return dbm.put(governanceIdxHistory, nil, data)
-}
-
-// readRecentGovernanceIdx returns latest `count` number of indices. If `count` is 0, it returns all indices.
-func (dbm *databaseManager) readRecentGovernanceIdx(count int) ([]uint64, error) {
-	if history, err := found(dbm.get(governanceIdxHistory, nil)); err != nil {
-		return nil, err
-	} else {
-		idxHistory := make([]uint64, 0)
-		if e := json.Unmarshal(history, &idxHistory); e != nil {
-			return nil, e
-		}
-
-		// Make sure idxHistory should be in ascending order
-		slices.Sort(idxHistory)
-
-		max := 0
-		leng := len(idxHistory)
-		if leng < count || count == 0 {
-			max = leng
-		} else {
-			max = count
-		}
-		if count > 0 {
-			return idxHistory[leng-max:], nil
-		}
-		return idxHistory, nil
-	}
 }
 
 func (dbm *databaseManager) NewSnapshotDBBatch() SnapshotDBBatch {

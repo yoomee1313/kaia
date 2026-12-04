@@ -118,7 +118,7 @@ func TestHardForkBlock(t *testing.T) {
 	err = errors.Join(
 		govModule.Init(&gov_impl.InitOpts{
 			ChainConfig: chainConfig,
-			ChainKv:     chainDb.GetMiscDB(),
+			ChainDB:     chainDb,
 			Chain:       chain,
 			Valset:      mValset,
 		}),

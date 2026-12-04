@@ -49,12 +49,12 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 		chain  = mocks.NewMockBlockChain(gomock.NewController(t))
 		valSet = mock_valset.NewMockValsetModule(gomock.NewController(t))
 		dbm    = database.NewMemoryDBManager()
-		db     = dbm.GetMemDB()
+		tb     = openTables(dbm)
 		b      = GetGenesisGovBytes(config)
 	)
 
-	WriteVoteDataBlockNums(db, StoredUint64Array{})
-	WriteGovDataBlockNums(db, StoredUint64Array{0})
+	WriteVoteDataBlockNums(tb.voteNums, StoredUint64Array{})
+	WriteGovDataBlockNums(tb.govNums, StoredUint64Array{0})
 	genesisHeader := &types.Header{
 		Number:     big.NewInt(0),
 		Governance: b,
@@ -81,12 +81,12 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 	err := h.Init(&InitOpts{
 		Chain:       chain,
 		ValSet:      valSet,
-		ChainKv:     db,
+		ChainDB:     dbm,
 		ChainConfig: config,
 		NodeAddress: config.Governance.GoverningNode,
 	})
 	require.NoError(t, err)
-	WriteLowestVoteScannedEpochIdx(db, 0)
+	WriteLowestVoteScannedEpochIdx(tb.lowestScanned, 0)
 	h.Start()
 
 	return h
@@ -182,10 +182,10 @@ func TestInitialDB(t *testing.T) {
 	h := newHeaderGovModule(t, config)
 	require.NotNil(t, h)
 
-	assert.Nil(t, ReadLegacyIdxHistory(h.ChainKv))
-	assert.Equal(t, StoredUint64Array{0}, ReadGovDataBlockNums(h.ChainKv))
-	assert.Equal(t, StoredUint64Array{}, ReadVoteDataBlockNums(h.ChainKv))
-	assert.Equal(t, uint64(0), *ReadLowestVoteScannedEpochIdx(h.ChainKv))
+	assert.Nil(t, ReadLegacyIdxHistory(h.legacyIdxHistory))
+	assert.Equal(t, StoredUint64Array{0}, ReadGovDataBlockNums(h.govNums))
+	assert.Equal(t, StoredUint64Array{}, ReadVoteDataBlockNums(h.voteNums))
+	assert.Equal(t, uint64(0), *ReadLowestVoteScannedEpochIdx(h.lowestScanned))
 }
 
 func TestGetGenesisParamNames(t *testing.T) {
@@ -322,7 +322,7 @@ func TestAccumulateVotesInEpoch(t *testing.T) {
 		config    = getTestChainConfigKore()
 		mockChain = mocks.NewMockBlockChain(gomock.NewController(t))
 		dbm       = database.NewMemoryDBManager()
-		db        = dbm.GetMemDB()
+		tb        = openTables(dbm)
 	)
 
 	for i := uint64(0); i <= 222; i++ {
@@ -330,24 +330,24 @@ func TestAccumulateVotesInEpoch(t *testing.T) {
 		mockChain.EXPECT().GetHeaderByNumber(i).Return(header).AnyTimes()
 	}
 	mockChain.EXPECT().CurrentBlock().Return(makeEmptyBlock(222)).AnyTimes()
-	assert.Nil(t, ReadLowestVoteScannedEpochIdx(db))
+	assert.Nil(t, ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
 
 	h := NewHeaderGovModule()
 	err := h.Init(&InitOpts{
 		ChainConfig: config,
-		ChainKv:     db,
+		ChainDB:     dbm,
 		Chain:       mockChain,
 		NodeAddress: config.Governance.GoverningNode,
 	})
 	require.Nil(t, err)
 	// Init calls h.accumulateVotesInEpoch(2)
-	assert.Equal(t, uint64(2), *ReadLowestVoteScannedEpochIdx(db))
+	assert.Equal(t, uint64(2), *ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
 
 	h.accumulateVotesInEpoch(1)
-	assert.Equal(t, uint64(1), *ReadLowestVoteScannedEpochIdx(db))
+	assert.Equal(t, uint64(1), *ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
 
 	h.accumulateVotesInEpoch(0)
-	assert.Equal(t, uint64(0), *ReadLowestVoteScannedEpochIdx(db))
+	assert.Equal(t, uint64(0), *ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
 }
 
 func TestMigration(t *testing.T) {
@@ -356,7 +356,7 @@ func TestMigration(t *testing.T) {
 		config        = getTestChainConfigKore()
 		mockChain     = mocks.NewMockBlockChain(gomock.NewController(t))
 		dbm           = database.NewMemoryDBManager()
-		db            = dbm.GetMemDB()
+		tb            = openTables(dbm)
 		governingNode = config.Governance.GoverningNode
 		vote50, _     = headergov.NewVoteData(governingNode, string(gov.GovernanceUnitPrice), uint64(100)).ToVoteBytes()
 		vote150, _    = headergov.NewVoteData(governingNode, string(gov.GovernanceUnitPrice), uint64(200)).ToVoteBytes()
@@ -372,7 +372,7 @@ func TestMigration(t *testing.T) {
 
 	// 1. Setup DB and Headers
 	legacyIdxHistory, _ := json.Marshal([]uint64{0, 100, 200})
-	db.Put(legacyIdxHistoryKey, legacyIdxHistory)
+	tb.legacyIdxHistory.Put(nil, legacyIdxHistory)
 
 	for i := uint64(0); i <= 222; i++ {
 		header := &types.Header{Number: big.NewInt(int64(i)), Vote: votes[i], Governance: govs[i]}
@@ -380,25 +380,25 @@ func TestMigration(t *testing.T) {
 	}
 	mockChain.EXPECT().CurrentBlock().Return(makeEmptyBlock(222)).AnyTimes()
 
-	assert.Nil(t, ReadLowestVoteScannedEpochIdx(db))
-	assert.Nil(t, ReadVoteDataBlockNums(db))
-	assert.Nil(t, ReadGovDataBlockNums(db))
-	assert.Equal(t, StoredUint64Array{0, 100, 200}, ReadLegacyIdxHistory(db))
+	assert.Nil(t, ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
+	assert.Nil(t, ReadVoteDataBlockNums(tb.voteNums))
+	assert.Nil(t, ReadGovDataBlockNums(tb.govNums))
+	assert.Equal(t, StoredUint64Array{0, 100, 200}, ReadLegacyIdxHistory(tb.legacyIdxHistory))
 
 	// 2. Run Init() and check resulting initial schema
 	h := NewHeaderGovModule()
 	err := h.Init(&InitOpts{
 		ChainConfig: config,
-		ChainKv:     db,
+		ChainDB:     dbm,
 		Chain:       mockChain,
 		NodeAddress: config.Governance.GoverningNode,
 	})
 	require.Nil(t, err)
 
-	assert.Equal(t, uint64(2), *ReadLowestVoteScannedEpochIdx(db))
-	assert.Equal(t, StoredUint64Array{200, 222}, ReadVoteDataBlockNums(db))
+	assert.Equal(t, uint64(2), *ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
+	assert.Equal(t, StoredUint64Array{200, 222}, ReadVoteDataBlockNums(tb.voteNums))
 	assert.Equal(t, []uint64{200, 222}, h.VoteBlockNums())
-	assert.Equal(t, StoredUint64Array{0, 100, 200}, ReadGovDataBlockNums(db))
+	assert.Equal(t, StoredUint64Array{0, 100, 200}, ReadGovDataBlockNums(tb.govNums))
 	assert.Equal(t, []uint64{0, 100, 200}, h.GovBlockNums())
 
 	// 3. Before migration, check GetParamSet() results
@@ -411,10 +411,10 @@ func TestMigration(t *testing.T) {
 	h.wg.Add(1)
 	h.migrate()
 
-	assert.Equal(t, uint64(0), *ReadLowestVoteScannedEpochIdx(db))
-	assert.Equal(t, StoredUint64Array{50, 150, 200, 222}, ReadVoteDataBlockNums(db))
+	assert.Equal(t, uint64(0), *ReadLowestVoteScannedEpochIdx(tb.lowestScanned))
+	assert.Equal(t, StoredUint64Array{50, 150, 200, 222}, ReadVoteDataBlockNums(tb.voteNums))
 	assert.Equal(t, []uint64{50, 150, 200, 222}, h.VoteBlockNums())
-	assert.Equal(t, StoredUint64Array{0, 100, 200}, ReadGovDataBlockNums(db))
+	assert.Equal(t, StoredUint64Array{0, 100, 200}, ReadGovDataBlockNums(tb.govNums))
 	assert.Equal(t, []uint64{0, 100, 200}, h.GovBlockNums())
 
 	for num, expectedValue := range expected {

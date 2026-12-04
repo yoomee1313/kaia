@@ -34,7 +34,7 @@ func TestMainnetGenesisGovernance(t *testing.T) {
 	err := govModule.Init(&gov_impl.InitOpts{
 		Chain:       chain,
 		ChainConfig: config,
-		ChainKv:     dbm.GetMemDB(),
+		ChainDB:     dbm,
 	})
 	require.NoError(t, err)
 

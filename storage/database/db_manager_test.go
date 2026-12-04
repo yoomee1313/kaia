@@ -20,7 +20,6 @@ package database
 
 import (
 	"crypto/ecdsa"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -1026,50 +1025,6 @@ func TestDBManager_StateMigrationDBPath(t *testing.T) {
 			assert.Equal(t, 1, len(newDirNames)) // check if DB is removed
 			assert.Equal(t, initialDirNames[0], newDirNames[0], "old DB should remain")
 		}
-	}
-}
-
-func TestDBManager_ReadRecentGovernanceIdx(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	testIdxes := []uint64{100, 200, 300}
-
-	for _, dbm := range dbManagers {
-		// check empty
-		idxes, err := dbm.(*databaseManager).readRecentGovernanceIdx(0)
-		assert.Nil(t, idxes)
-		assert.NotNil(t, err)
-
-		// normal case
-		{
-			// write indexes on the database
-			data, err := json.Marshal(testIdxes)
-			assert.Nil(t, err)
-			assert.Nil(t, dbm.GetMiscDB().Put(governanceHistoryKey, data))
-
-			// read and check the indexes from the database
-			idxes, err = dbm.(*databaseManager).readRecentGovernanceIdx(0)
-			assert.Equal(t, testIdxes, idxes)
-			assert.Nil(t, err)
-		}
-
-		// unexpected case: the governance indexes in the database is not in ascending order
-		{
-			invalidTestIdxes := append(testIdxes, testIdxes[0])
-			expectedIdxes := append([]uint64{testIdxes[0]}, testIdxes...)
-
-			// write invalid indexes on the database
-			data, err := json.Marshal(invalidTestIdxes)
-			assert.Nil(t, err)
-			assert.Nil(t, dbm.GetMiscDB().Put(governanceHistoryKey, data))
-
-			// read and check the indexes from the database
-			idxes, err = dbm.(*databaseManager).readRecentGovernanceIdx(0)
-			assert.Nil(t, err)
-			assert.Equal(t, expectedIdxes, idxes)
-		}
-
-		// remove test data from database
-		_ = dbm.GetMiscDB().Delete(governanceHistoryKey)
 	}
 }
 

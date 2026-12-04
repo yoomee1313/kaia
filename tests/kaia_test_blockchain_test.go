@@ -142,7 +142,7 @@ func NewBCDataWithConfigs(maxAccounts, numValidators int, chainCfg *params.Chain
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: genesis.Config,
 			Chain:       bc,
-			ChainKv:     chainDb.GetMiscDB(),
+			ChainDB:     chainDb,
 			Valset:      mValset,
 			NodeAddress: nodeAddr,
 		}),
@@ -394,7 +394,7 @@ func (bcdata *BCData) GenABlockWithTxpool(accountMap *AccountMap, txpool *blockc
 	err = errors.Join(
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: bcdata.bc.Config(),
-			ChainKv:     bcdata.db.GetMiscDB(),
+			ChainDB:     bcdata.db,
 			Chain:       bcdata.bc,
 		}),
 		mReward.Init(&reward_impl.InitOpts{
@@ -512,7 +512,7 @@ func (bcdata *BCData) genABlockWithTransactionsWithBundle(accountMap *AccountMap
 	err = errors.Join(
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: bcdata.bc.Config(),
-			ChainKv:     bcdata.db.GetMiscDB(),
+			ChainDB:     bcdata.db,
 			Chain:       bcdata.bc,
 		}),
 		mReward.Init(&reward_impl.InitOpts{

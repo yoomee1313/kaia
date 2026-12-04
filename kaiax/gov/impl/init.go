@@ -41,7 +41,7 @@ type GovModule struct {
 
 type InitOpts struct {
 	ChainConfig *params.ChainConfig
-	ChainKv     database.Database
+	ChainDB     database.Tables
 	Chain       BlockChain
 	Valset      valset.ValsetModule
 	NodeAddress common.Address
@@ -63,7 +63,7 @@ func (m *GovModule) Init(opts *InitOpts) error {
 
 	err := errors.Join(
 		hgm.Init(&headergov_impl.InitOpts{
-			ChainKv:     opts.ChainKv,
+			ChainDB:     opts.ChainDB,
 			ChainConfig: opts.ChainConfig,
 			Chain:       opts.Chain,
 			ValSet:      opts.Valset,
