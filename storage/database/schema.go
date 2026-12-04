@@ -109,16 +109,6 @@ var (
 	preimageCounter    = metrics.NewRegisteredCounter("db/preimage/total", nil)
 	preimageHitCounter = metrics.NewRegisteredCounter("db/preimage/hits", nil)
 
-	childChainTxHashPrefix          = []byte("ccTxHash")
-	lastServiceChainTxReceiptKey    = []byte("LastServiceChainTxReceipt")
-	lastIndexedBlockKey             = []byte("LastIndexedBlockKey")
-	receiptFromParentChainKeyPrefix = []byte("receiptFromParentChain")
-
-	parentOperatorFeePayerPrefix = []byte("parentOperatorFeePayer")
-	childOperatorFeePayerPrefix  = []byte("childOperatorFeePayer")
-
-	valueTransferTxHashPrefix = []byte("vt-tx-hash-key-") // Prefix + hash -> hash
-
 	// bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash -> bloom bits
 	bloomBitsPrefix = []byte("B")
 

@@ -573,7 +573,7 @@ func (scpm *SubBridgeHandler) SyncNonceAndGasPrice() {
 
 // GetLatestAnchoredBlockNumber returns the latest block number whose data has been anchored to the parent chain.
 func (sbh *SubBridgeHandler) GetLatestAnchoredBlockNumber() uint64 {
-	return sbh.subbridge.ChainDB().ReadAnchoredBlockNumber()
+	return readBlockNumber(sbh.subbridge.tables().anchoredBlock)
 }
 
 // UpdateLatestTxCountAddedBlockNumber sets the latestTxCountAddedBlockNumber to the block number of the last anchoring tx which was added into bridge txPool.
@@ -586,7 +586,7 @@ func (sbh *SubBridgeHandler) UpdateLatestTxCountAddedBlockNumber(newLatestAnchor
 // WriteAnchoredBlockNumber writes the block number whose data has been anchored to the parent chain.
 func (sbh *SubBridgeHandler) WriteAnchoredBlockNumber(blockNum uint64) {
 	if sbh.GetLatestAnchoredBlockNumber() < blockNum {
-		sbh.subbridge.chainDB.WriteAnchoredBlockNumber(blockNum)
+		writeBlockNumber(sbh.subbridge.tables().anchoredBlock, blockNum)
 		lastAnchoredBlockNumGauge.Update(int64(blockNum))
 	}
 }
@@ -594,11 +594,11 @@ func (sbh *SubBridgeHandler) WriteAnchoredBlockNumber(blockNum uint64) {
 // WriteReceiptFromParentChain writes a receipt received from parent chain to child chain
 // with corresponding block hash. It assumes that a child chain has only one parent chain.
 func (sbh *SubBridgeHandler) WriteReceiptFromParentChain(blockHash common.Hash, receipt *types.Receipt) {
-	sbh.subbridge.chainDB.WriteReceiptFromParentChain(blockHash, receipt)
+	writeReceiptFromParentChain(sbh.subbridge.tables().receiptsFromParentChain, blockHash, receipt)
 }
 
 // GetReceiptFromParentChain returns a receipt received from parent chain to child chain
 // with corresponding block hash. It assumes that a child chain has only one parent chain.
 func (sbh *SubBridgeHandler) GetReceiptFromParentChain(blockHash common.Hash) *types.Receipt {
-	return sbh.subbridge.chainDB.ReadReceiptFromParentChain(blockHash)
+	return readReceiptFromParentChain(sbh.subbridge.tables().receiptsFromParentChain, blockHash)
 }

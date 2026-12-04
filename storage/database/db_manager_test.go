@@ -736,57 +736,6 @@ func TestDBManager_Preimage(t *testing.T) {
 	}
 }
 
-// TestDBManager_ParentChain tests service chain related database operations, used in the parent chain.
-func TestDBManager_ParentChain(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		// 1. Read/Write SerivceChainTxHash
-		assert.Equal(t, common.Hash{}, dbm.ConvertChildChainBlockHashToParentChainTxHash(hash1))
-
-		dbm.WriteChildChainTxHash(hash1, hash1)
-		assert.Equal(t, hash1, dbm.ConvertChildChainBlockHashToParentChainTxHash(hash1))
-
-		dbm.WriteChildChainTxHash(hash1, hash2)
-		assert.Equal(t, hash2, dbm.ConvertChildChainBlockHashToParentChainTxHash(hash1))
-
-		// 2. Read/Write LastIndexedBlockNumber
-		assert.Equal(t, uint64(0), dbm.GetLastIndexedBlockNumber())
-
-		dbm.WriteLastIndexedBlockNumber(num1)
-		assert.Equal(t, num1, dbm.GetLastIndexedBlockNumber())
-
-		dbm.WriteLastIndexedBlockNumber(num2)
-		assert.Equal(t, num2, dbm.GetLastIndexedBlockNumber())
-	}
-}
-
-// TestDBManager_ChildChain tests service chain related database operations, used in the child chain.
-func TestDBManager_ChildChain(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		// 1. Read/Write AnchoredBlockNumber
-		assert.Equal(t, uint64(0), dbm.ReadAnchoredBlockNumber())
-
-		dbm.WriteAnchoredBlockNumber(num1)
-		assert.Equal(t, num1, dbm.ReadAnchoredBlockNumber())
-
-		dbm.WriteAnchoredBlockNumber(num2)
-		assert.Equal(t, num2, dbm.ReadAnchoredBlockNumber())
-
-		// 2. Read/Write ReceiptFromParentChain
-		// TODO-Kaia-Database Implement this!
-
-		// 3. Read/Write HandleTxHashFromRequestTxHash
-		assert.Equal(t, common.Hash{}, dbm.ReadHandleTxHashFromRequestTxHash(hash1))
-
-		dbm.WriteHandleTxHashFromRequestTxHash(hash1, hash1)
-		assert.Equal(t, hash1, dbm.ReadHandleTxHashFromRequestTxHash(hash1))
-
-		dbm.WriteHandleTxHashFromRequestTxHash(hash1, hash2)
-		assert.Equal(t, hash2, dbm.ReadHandleTxHashFromRequestTxHash(hash1))
-	}
-}
-
 func TestDBManager_Governance(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	// TODO-Kaia-Database Implement this!

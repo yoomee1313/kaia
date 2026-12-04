@@ -65,19 +65,19 @@ func (mce *MainChainEventHandler) GetChildChainIndexingEnabled() bool {
 
 // GetLastIndexedBlockNumber returns the last child block number indexed to chain DB.
 func (mce *MainChainEventHandler) GetLastIndexedBlockNumber() uint64 {
-	return mce.mainbridge.chainDB.GetLastIndexedBlockNumber()
+	return readBlockNumber(mce.mainbridge.tables().lastIndexedBlock)
 }
 
 // WriteLastIndexedBlockNumber writes the last child block number indexed to chain DB.
 func (mce *MainChainEventHandler) WriteLastIndexedBlockNumber(blockNum uint64) {
-	mce.mainbridge.chainDB.WriteLastIndexedBlockNumber(blockNum)
+	writeBlockNumber(mce.mainbridge.tables().lastIndexedBlock, blockNum)
 }
 
 // ConvertChildChainBlockHashToParentChainTxHash returns a transaction hash of a transaction which contains
 // AnchoringData, with the key made with given child chain block hash.
 // Index is built when service chain indexing is enabled.
 func (mce *MainChainEventHandler) ConvertChildChainBlockHashToParentChainTxHash(scBlockHash common.Hash) common.Hash {
-	return mce.mainbridge.chainDB.ConvertChildChainBlockHashToParentChainTxHash(scBlockHash)
+	return readHash(mce.mainbridge.tables().childChainTxHashes, scBlockHash)
 }
 
 // decodeAndWriteAnchoringTx decodes and stores a transaction hash of a transaction which contains
@@ -94,7 +94,7 @@ func (mce *MainChainEventHandler) decodeAndWriteAnchoringTx(tx *types.Transactio
 		logger.Warn("failed to decode anchoring tx", "txHash", tx.Hash().String(), "err", err)
 		return
 	}
-	mce.mainbridge.chainDB.WriteChildChainTxHash(decodedData.GetBlockHash(), tx.Hash())
+	writeHash(mce.mainbridge.tables().childChainTxHashes, decodedData.GetBlockHash(), tx.Hash())
 	logger.Trace("Write anchoring data on chainDB", "blockHash", decodedData.GetBlockNumber().String(), "anchoring txHash", tx.Hash().String())
 }
 

@@ -319,9 +319,12 @@ func (sb *SubBridge) APIs() []rpc.API {
 func (sb *SubBridge) AccountManager() *accounts.Manager { return sb.accountManager }
 func (sb *SubBridge) EventMux() *event.TypeMux          { return sb.eventMux }
 func (sb *SubBridge) ChainDB() database.DBManager       { return sb.chainDB }
-func (sb *SubBridge) IsListening() bool                 { return true } // Always listening
-func (sb *SubBridge) ProtocolVersion() int              { return int(sb.SCProtocol().Versions[0]) }
-func (sb *SubBridge) NetVersion() uint64                { return sb.networkId }
+
+// tables opens the bridge tables in the chain database.
+func (sb *SubBridge) tables() bridgeTables { return openBridgeTables(sb.chainDB) }
+func (sb *SubBridge) IsListening() bool    { return true } // Always listening
+func (sb *SubBridge) ProtocolVersion() int { return int(sb.SCProtocol().Versions[0]) }
+func (sb *SubBridge) NetVersion() uint64   { return sb.networkId }
 
 func (sb *SubBridge) Components() []interface{} {
 	return nil
@@ -343,7 +346,7 @@ func (sb *SubBridge) SetComponents(components []interface{}) {
 				AnchorPeriod:   sb.config.KASAnchorPeriod,
 				RequestTimeout: sb.config.KASAnchorRequestTimeout,
 			}
-			sb.kasAnchor = kas.NewKASAnchor(kasConfig, sb.chainDB, v)
+			sb.kasAnchor = kas.NewKASAnchor(kasConfig, anchorDB{sb.tables().anchoredBlock}, v)
 
 			// event from core-service
 			sb.chainSub = sb.blockchain.SubscribeChainEvent(sb.chainCh)

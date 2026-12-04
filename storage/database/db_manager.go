@@ -238,28 +238,6 @@ type DBManager interface {
 
 	NewSnapshotDBBatch() SnapshotDBBatch
 
-	// below operations are used in parent chain side, not child chain side.
-	WriteChildChainTxHash(ccBlockHash common.Hash, ccTxHash common.Hash)
-	ConvertChildChainBlockHashToParentChainTxHash(scBlockHash common.Hash) common.Hash
-
-	WriteLastIndexedBlockNumber(blockNum uint64)
-	GetLastIndexedBlockNumber() uint64
-
-	// below operations are used in child chain side, not parent chain side.
-	WriteAnchoredBlockNumber(blockNum uint64)
-	ReadAnchoredBlockNumber() uint64
-
-	WriteReceiptFromParentChain(blockHash common.Hash, receipt *types.Receipt)
-	ReadReceiptFromParentChain(blockHash common.Hash) *types.Receipt
-
-	WriteHandleTxHashFromRequestTxHash(rTx, hTx common.Hash)
-	ReadHandleTxHashFromRequestTxHash(rTx common.Hash) common.Hash
-
-	WriteParentOperatorFeePayer(feePayer common.Address)
-	WriteChildOperatorFeePayer(feePayer common.Address)
-	ReadParentOperatorFeePayer() common.Address
-	ReadChildOperatorFeePayer() common.Address
-
 	// cacheManager related functions.
 	ClearHeaderChainCache()
 	ClearBlockChainCache()
@@ -269,8 +247,6 @@ type DBManager interface {
 
 	// DB migration related function
 	StartDBMigration(DBManager) error
-
-	// ChainDataFetcher checkpoint function
 
 	TryCatchUpWithPrimary() error
 
@@ -2379,114 +2355,6 @@ func (dbm *databaseManager) DeleteStorageSnapshot(accountHash, storageHash commo
 func (dbm *databaseManager) NewSnapshotDBIterator(prefix []byte, start []byte) Iterator {
 	db := dbm.getDatabase(SnapshotDB)
 	return db.NewIterator(prefix, start)
-}
-
-// WriteChildChainTxHash writes stores a transaction hash of a transaction which contains
-// AnchoringData, with the key made with given child chain block hash.
-func (dbm *databaseManager) WriteChildChainTxHash(ccBlockHash common.Hash, ccTxHash common.Hash) {
-	if err := dbm.put(childChainTxHashes, ccBlockHash.Bytes(), ccTxHash.Bytes()); err != nil {
-		logger.Crit("Failed to store ChildChainTxHash", "ccBlockHash", ccBlockHash.String(), "ccTxHash", ccTxHash.String(), "err", err)
-	}
-}
-
-// ConvertChildChainBlockHashToParentChainTxHash returns a transaction hash of a transaction which contains
-// AnchoringData, with the key made with given child chain block hash.
-func (dbm *databaseManager) ConvertChildChainBlockHashToParentChainTxHash(scBlockHash common.Hash) common.Hash {
-	txHash, _, _ := read(dbm, childChainTxHashes, scBlockHash.Bytes(), decodeHash)
-	return txHash
-}
-
-// WriteLastIndexedBlockNumber writes the block number which is indexed lastly.
-func (dbm *databaseManager) WriteLastIndexedBlockNumber(blockNum uint64) {
-	if err := dbm.put(lastIndexedBlock, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
-		logger.Crit("Failed to store LastIndexedBlockNumber", "blockNumber", blockNum, "err", err)
-	}
-}
-
-// GetLastIndexedBlockNumber returns the last block number which is indexed.
-func (dbm *databaseManager) GetLastIndexedBlockNumber() uint64 {
-	blockNum, _, _ := read(dbm, lastIndexedBlock, nil, decodeUint64BE)
-	return blockNum
-}
-
-// WriteAnchoredBlockNumber writes the block number whose data has been anchored to the parent chain.
-func (dbm *databaseManager) WriteAnchoredBlockNumber(blockNum uint64) {
-	if err := dbm.put(anchoredBlock, nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
-		logger.Crit("Failed to store LatestServiceChainBlockNum", "blockNumber", blockNum, "err", err)
-	}
-}
-
-// ReadAnchoredBlockNumber returns the latest block number whose data has been anchored to the parent chain.
-func (dbm *databaseManager) ReadAnchoredBlockNumber() uint64 {
-	blockNum, _, _ := read(dbm, anchoredBlock, nil, decodeUint64BE)
-	return blockNum
-}
-
-// WriteHandleTxHashFromRequestTxHash writes handle value transfer tx hash
-// with corresponding request value transfer tx hash.
-func (dbm *databaseManager) WriteHandleTxHashFromRequestTxHash(rTx, hTx common.Hash) {
-	if err := dbm.put(handleTxHashes, rTx.Bytes(), hTx.Bytes()); err != nil {
-		logger.Crit("Failed to store handle value transfer tx hash", "request tx hash", rTx.String(), "handle tx hash", hTx.String(), "err", err)
-	}
-}
-
-// ReadHandleTxHashFromRequestTxHash returns handle value transfer tx hash
-// with corresponding the given request value transfer tx hash.
-func (dbm *databaseManager) ReadHandleTxHashFromRequestTxHash(rTx common.Hash) common.Hash {
-	hTx, _, _ := read(dbm, handleTxHashes, rTx.Bytes(), decodeHash)
-	return hTx
-}
-
-// WriteReceiptFromParentChain writes a receipt received from parent chain to child chain
-// with corresponding block hash. It assumes that a child chain has only one parent chain.
-func (dbm *databaseManager) WriteReceiptFromParentChain(blockHash common.Hash, receipt *types.Receipt) {
-	data, err := encodeReceipt(receipt)
-	if err != nil {
-		logger.Crit("Failed to encode receipt from parent chain", "err", err)
-	}
-	if err := dbm.put(receiptsFromParentChain, blockHash.Bytes(), data); err != nil {
-		logger.Crit("Failed to store receipt received from parent chain", "receipt.TxHash", receipt.TxHash, "err", err)
-	}
-}
-
-// ReadReceiptFromParentChain returns a receipt received from parent chain to child chain
-// with corresponding block hash. It assumes that a child chain has only one parent chain.
-func (dbm *databaseManager) ReadReceiptFromParentChain(blockHash common.Hash) *types.Receipt {
-	receipt, ok, err := read(dbm, receiptsFromParentChain, blockHash.Bytes(), decodeReceipt)
-	if isDecodeError(err) {
-		logger.Error("Invalid Receipt RLP received from parent chain", "err", err)
-		return nil
-	}
-	if !ok {
-		return nil
-	}
-	return receipt
-}
-
-// WriteParentOperatorFeePayer writes a fee payer of parent operator.
-func (dbm *databaseManager) WriteParentOperatorFeePayer(feePayer common.Address) {
-	if err := dbm.put(parentOperatorFeePayer, nil, feePayer.Bytes()); err != nil {
-		logger.Crit("Failed to store parent operator fee payer", "feePayer", feePayer.String(), "err", err)
-	}
-}
-
-// ReadParentOperatorFeePayer returns a fee payer of parent operator.
-func (dbm *databaseManager) ReadParentOperatorFeePayer() common.Address {
-	feePayer, _, _ := read(dbm, parentOperatorFeePayer, nil, decodeAddress)
-	return feePayer
-}
-
-// WriteChildOperatorFeePayer writes a fee payer of child operator.
-func (dbm *databaseManager) WriteChildOperatorFeePayer(feePayer common.Address) {
-	if err := dbm.put(childOperatorFeePayer, nil, feePayer.Bytes()); err != nil {
-		logger.Crit("Failed to store parent operator fee payer", "feePayer", feePayer.String(), "err", err)
-	}
-}
-
-// ReadChildOperatorFeePayer returns a fee payer of child operator.
-func (dbm *databaseManager) ReadChildOperatorFeePayer() common.Address {
-	feePayer, _, _ := read(dbm, childOperatorFeePayer, nil, decodeAddress)
-	return feePayer
 }
 
 // ClearHeaderChainCache calls cacheManager.clearHeaderChainCache to flush out caches of HeaderChain.

@@ -34,7 +34,6 @@ import (
 	"github.com/kaiachain/kaia/event"
 	"github.com/kaiachain/kaia/node/sc/bridgepool"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 const (
@@ -88,7 +87,6 @@ type BridgeJournal struct {
 
 type BridgeInfo struct {
 	subBridge *SubBridge
-	bridgeDB  database.DBManager
 
 	counterpartBackend Backend
 	address            common.Address
@@ -127,7 +125,6 @@ func (ev requestEvent) Nonce() uint64 {
 func NewBridgeInfo(sb *SubBridge, addr common.Address, bridge *bridgecontract.Bridge, cpAddr common.Address, cpBridge *bridgecontract.Bridge, account *accountInfo, local, subscribed bool, cpBackend Backend) (*BridgeInfo, error) {
 	bi := &BridgeInfo{
 		subBridge:                   sb,
-		bridgeDB:                    sb.chainDB,
 		counterpartBackend:          cpBackend,
 		address:                     addr,
 		counterpartAddress:          cpAddr,
@@ -355,7 +352,7 @@ func (bi *BridgeInfo) handleRequestValueTransferEvent(ev IRequestValueTransferEv
 
 	bridgeAcc.IncNonce()
 
-	bi.bridgeDB.WriteHandleTxHashFromRequestTxHash(txHash, handleTx.Hash())
+	writeHash(bi.subBridge.tables().handleTxHashes, txHash, handleTx.Hash())
 	return nil
 }
 

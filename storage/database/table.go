@@ -78,13 +78,6 @@ const (
 	badBlocks
 
 	// Service chain
-	childChainTxHashes
-	lastIndexedBlock
-	anchoredBlock
-	receiptsFromParentChain
-	handleTxHashes
-	parentOperatorFeePayer
-	childOperatorFeePayer
 
 	// Owners outside storage
 	ChaindatafetcherCheckpoint
@@ -104,6 +97,13 @@ const (
 	Governances
 	GovernanceIdxHistory
 	GovernanceState
+	ChildChainTxHashes
+	LastIndexedBlock
+	AnchoredBlock
+	ReceiptsFromParentChain
+	HandleTxHashes
+	ParentOperatorFeePayer
+	ChildOperatorFeePayer
 
 	tableIDSize // the number of tables; keep last
 )
@@ -192,14 +192,6 @@ var tables = [tableIDSize]table{
 	chainConfigs:            {"chain config", "storage", MiscDB, string(configPrefix), "", layoutHash},
 	badBlocks:               {"bad blocks", "storage", MiscDB, string(badBlockKey), "", layoutFixed},
 
-	childChainTxHashes:      {"anchoring tx", "storage", bridgeServiceDB, string(childChainTxHashPrefix), "", layoutHash},
-	lastIndexedBlock:        {"last indexed block", "storage", bridgeServiceDB, string(lastIndexedBlockKey), "", layoutFixed},
-	anchoredBlock:           {"last anchored block", "storage", bridgeServiceDB, string(lastServiceChainTxReceiptKey), "", layoutFixed},
-	receiptsFromParentChain: {"receipt from parent chain", "storage", bridgeServiceDB, string(receiptFromParentChainKeyPrefix), "", layoutHash},
-	handleTxHashes:          {"handle value transfer tx", "storage", bridgeServiceDB, string(valueTransferTxHashPrefix), "", layoutHash},
-	parentOperatorFeePayer:  {"parent operator fee payer", "storage", bridgeServiceDB, string(parentOperatorFeePayerPrefix), "", layoutFixed},
-	childOperatorFeePayer:   {"child operator fee payer", "storage", bridgeServiceDB, string(childOperatorFeePayerPrefix), "", layoutFixed},
-
 	ChaindatafetcherCheckpoint:    {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
 	SupplyCheckpoints:             {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", "", layoutNumber},
 	LastSupplyCheckpointNumber:    {"last supply checkpoint number", "kaiax/supply", MiscDB, "lastSupplyCheckpointNumber", "", layoutFixed},
@@ -217,6 +209,13 @@ var tables = [tableIDSize]table{
 	Governances:                   {"governance (legacy)", "kaiax/gov/headergov", MiscDB, "governance", "", layoutRaw},
 	GovernanceIdxHistory:          {"governance index (legacy)", "kaiax/gov/headergov", MiscDB, "governanceIdxHistory", "", layoutFixed},
 	GovernanceState:               {"governance state (legacy)", "kaiax/gov/headergov", MiscDB, "governanceState", "", layoutFixed},
+	ChildChainTxHashes:            {"anchoring tx", "node/sc", bridgeServiceDB, "ccTxHash", "", layoutHash},
+	LastIndexedBlock:              {"last indexed block", "node/sc", bridgeServiceDB, "LastIndexedBlockKey", "", layoutFixed},
+	AnchoredBlock:                 {"last anchored block", "node/sc", bridgeServiceDB, "LastServiceChainTxReceipt", "", layoutFixed},
+	ReceiptsFromParentChain:       {"receipt from parent chain", "node/sc", bridgeServiceDB, "receiptFromParentChain", "", layoutHash},
+	HandleTxHashes:                {"handle value transfer tx", "node/sc", bridgeServiceDB, "vt-tx-hash-key-", "", layoutHash},
+	ParentOperatorFeePayer:        {"parent operator fee payer", "node/sc", bridgeServiceDB, "parentOperatorFeePayer", "", layoutFixed},
+	ChildOperatorFeePayer:         {"child operator fee payer", "node/sc", bridgeServiceDB, "childOperatorFeePayer", "", layoutFixed},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
@@ -232,10 +231,10 @@ var knownOverlaps = [][2]TableID{
 	{canonicalHashes, totalBlockScores},
 	{headBlockHash, headBlockBackupHash},
 	{headFastBlockHash, headFastBlockBackupHash},
-	{receipts, receiptsFromParentChain},
+	{receipts, ReceiptsFromParentChain},
 	{codes, validSections},
-	{codes, childChainTxHashes},
-	{codes, childOperatorFeePayer},
+	{codes, ChildChainTxHashes},
+	{codes, ChildOperatorFeePayer},
 	{codes, ChaindatafetcherCheckpoint},
 	{codes, Councils},
 	{txLookups, lastPrunedBlock},

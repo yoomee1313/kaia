@@ -216,9 +216,12 @@ func (mb *MainBridge) APIs() []rpc.API {
 func (mb *MainBridge) AccountManager() *accounts.Manager { return mb.accountManager }
 func (mb *MainBridge) EventMux() *event.TypeMux          { return mb.eventMux }
 func (mb *MainBridge) ChainDB() database.DBManager       { return mb.chainDB }
-func (mb *MainBridge) IsListening() bool                 { return true } // Always listening
-func (mb *MainBridge) ProtocolVersion() int              { return int(mb.SCProtocol().Versions[0]) }
-func (mb *MainBridge) NetVersion() uint64                { return mb.networkId }
+
+// tables opens the bridge tables in the chain database.
+func (mb *MainBridge) tables() bridgeTables { return openBridgeTables(mb.chainDB) }
+func (mb *MainBridge) IsListening() bool    { return true } // Always listening
+func (mb *MainBridge) ProtocolVersion() int { return int(mb.SCProtocol().Versions[0]) }
+func (mb *MainBridge) NetVersion() uint64   { return mb.networkId }
 
 func (mb *MainBridge) Components() []interface{} {
 	return nil

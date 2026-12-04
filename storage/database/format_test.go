@@ -149,13 +149,16 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	require.NoError(t, d.put(Governances, common.Int64ToByteLittleEndian(n), []byte(`{"governance.unitprice":25}`)))
 	require.NoError(t, d.put(GovernanceIdxHistory, nil, []byte(fmt.Sprintf("[%d]", n))))
 	require.NoError(t, d.put(GovernanceState, nil, []byte("state")))
-	dbm.WriteChildChainTxHash(h1, h2)
-	dbm.WriteLastIndexedBlockNumber(n)
-	dbm.WriteAnchoredBlockNumber(n)
-	dbm.WriteReceiptFromParentChain(h1, rs[0])
-	dbm.WriteHandleTxHashFromRequestTxHash(h1, h2)
-	dbm.WriteParentOperatorFeePayer(addr)
-	dbm.WriteChildOperatorFeePayer(addr)
+	// the bridge tables, as written by node/sc
+	rct, err := encodeReceipt(rs[0])
+	require.NoError(t, err)
+	require.NoError(t, d.put(ChildChainTxHashes, h1.Bytes(), h2.Bytes()))
+	require.NoError(t, d.put(LastIndexedBlock, nil, common.Int64ToByteBigEndian(n)))
+	require.NoError(t, d.put(AnchoredBlock, nil, common.Int64ToByteBigEndian(n)))
+	require.NoError(t, d.put(ReceiptsFromParentChain, h1.Bytes(), rct))
+	require.NoError(t, d.put(HandleTxHashes, h1.Bytes(), h2.Bytes()))
+	require.NoError(t, d.put(ParentOperatorFeePayer, nil, addr.Bytes()))
+	require.NoError(t, d.put(ChildOperatorFeePayer, nil, addr.Bytes()))
 	dbm.Close()
 }
 
