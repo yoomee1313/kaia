@@ -38,7 +38,7 @@ func TestTables(t *testing.T) {
 	assert.Equal(t, []byte{7}, v)
 
 	// stored under prefix || key || suffix, in the directory of the table
-	raw, err := dbm.getDatabase(headerDB).Get([]byte("h\x00\x00\x00\x00\x00\x00\x00\x01n"))
+	raw, err := dbm.(*databaseManager).getDatabase(headerDB).Get([]byte("h\x00\x00\x00\x00\x00\x00\x00\x01n"))
 	require.NoError(t, err)
 	assert.Equal(t, []byte{7}, raw)
 

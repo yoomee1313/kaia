@@ -305,7 +305,7 @@ func iterateTrie(ctx *cli.Context) error {
 		}
 	}()
 
-	it := sdb.Database().TrieDB().DiskDB().GetStateTrieDB().NewIterator(nil, nil)
+	it := sdb.Database().TrieDB().DiskDB().Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
 	defer it.Release()
 	for it.Next() {
 		cnt++

@@ -207,7 +207,7 @@ func TestDatabaseManager_CreateMigrationDBAndSetStatus(t *testing.T) {
 			assert.False(t, dbManagers[i].InMigration(), "migration status should be not set before testing")
 
 			// set migration status
-			dbm.setStateTrieMigrationStatus(migrationBlockNum)
+			dbm.(*databaseManager).setStateTrieMigrationStatus(migrationBlockNum)
 			assert.True(t, dbManagers[i].InMigration())
 
 			// check if create migration fails
@@ -215,7 +215,7 @@ func TestDatabaseManager_CreateMigrationDBAndSetStatus(t *testing.T) {
 			assert.Error(t, err, "error expected when in migration state") // expect error
 
 			// reset migration status for next test
-			dbm.setStateTrieMigrationStatus(0)
+			dbm.(*databaseManager).setStateTrieMigrationStatus(0)
 		}
 
 		// check if CreateMigrationDBAndSetStatus works as expected
@@ -233,13 +233,13 @@ func TestDatabaseManager_CreateMigrationDBAndSetStatus(t *testing.T) {
 
 			// check migration DB path in MiscDB
 			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
-			fetchedMigrationPath, err := dbm.getDatabase(MiscDB).Get(migrationDBPathKey)
+			fetchedMigrationPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(migrationDBPathKey)
 			assert.NoError(t, err)
 			expectedMigrationPath := "statetrie_migrated_" + strconv.FormatUint(migrationBlockNum, 10)
 			assert.Equal(t, expectedMigrationPath, string(fetchedMigrationPath))
 
 			// check block number in MiscDB
-			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get([]byte("migrationStatus"))
+			fetchedBlockNum, err := dbm.(*databaseManager).getDatabase(MiscDB).Get([]byte("migrationStatus"))
 			assert.NoError(t, err)
 			assert.Equal(t, common.Int64ToByteBigEndian(migrationBlockNum), fetchedBlockNum)
 
@@ -283,7 +283,7 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 
 			// check if state DB Path is set to old DB in MiscDB
 			statDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
-			fetchedStateDBPath, err := dbm.getDatabase(MiscDB).Get(statDBPathKey)
+			fetchedStateDBPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(statDBPathKey)
 			assert.NoError(t, err)
 			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
 			assert.Equal(t, 1, len(dirNames)) // check if DB is removed
@@ -291,12 +291,12 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 
 			// check if migration DB Path is not set in MiscDB
 			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
-			fetchedMigrationPath, err := dbm.getDatabase(MiscDB).Get(migrationDBPathKey)
+			fetchedMigrationPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(migrationDBPathKey)
 			assert.NoError(t, err)
 			assert.Equal(t, "", string(fetchedMigrationPath))
 
 			// check if block number is not set in MiscDB
-			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get([]byte("migrationStatus"))
+			fetchedBlockNum, err := dbm.(*databaseManager).getDatabase(MiscDB).Get([]byte("migrationStatus"))
 			assert.NoError(t, err)
 			assert.Equal(t, common.Int64ToByteBigEndian(0), fetchedBlockNum)
 		}
@@ -322,7 +322,7 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 
 			// check if state DB Path is set to new DB in MiscDB
 			statDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieDB))...)
-			fetchedStateDBPath, err := dbm.getDatabase(MiscDB).Get(statDBPathKey)
+			fetchedStateDBPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(statDBPathKey)
 			assert.NoError(t, err)
 			dirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, "statetrie")
 			assert.Equal(t, 1, len(dirNames))                                                         // check if DB is removed
@@ -331,12 +331,12 @@ func TestDatabaseManager_FinishStateMigration(t *testing.T) {
 
 			// check if migration DB Path is not set in MiscDB
 			migrationDBPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(StateTrieMigrationDB))...)
-			fetchedMigrationPath, err := dbm.getDatabase(MiscDB).Get(migrationDBPathKey)
+			fetchedMigrationPath, err := dbm.(*databaseManager).getDatabase(MiscDB).Get(migrationDBPathKey)
 			assert.NoError(t, err)
 			assert.Equal(t, "", string(fetchedMigrationPath))
 
 			// check if block number is not set in MiscDB
-			fetchedBlockNum, err := dbm.getDatabase(MiscDB).Get([]byte("migrationStatus"))
+			fetchedBlockNum, err := dbm.(*databaseManager).getDatabase(MiscDB).Get([]byte("migrationStatus"))
 			assert.NoError(t, err)
 			assert.Equal(t, common.Int64ToByteBigEndian(0), fetchedBlockNum)
 		}
@@ -407,7 +407,7 @@ func TestDBManager_StateMigrationDBPath(t *testing.T) {
 				t.FailNow()
 			}
 
-			newDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, dbm.getDBDir(StateTrieDB))
+			newDirNames := getFilesInDir(t, dbm.GetDBConfig().Dir, dbm.(*databaseManager).getDBDir(StateTrieDB))
 			assert.Equal(t, 1, len(newDirNames)) // check if DB is removed
 			assert.Equal(t, initialDirNames[0], newDirNames[0], "old DB should remain")
 		}

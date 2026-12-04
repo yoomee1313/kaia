@@ -535,7 +535,7 @@ func TestDiskSeek(t *testing.T) {
 	}
 	// Add an 'higher' key, with incorrect (higher) prefix
 	highKey := []byte{'a' + 1} // above the prefix "a" of the account snapshots
-	memDb := db.GetSnapshotDB()
+	memDb := db.GetMiscDB()
 	memDb.Put(highKey, []byte{0xff, 0xff})
 
 	baseRoot := randomHash()

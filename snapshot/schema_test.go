@@ -82,7 +82,7 @@ func TestSchema_Keys(t *testing.T) {
 		[]byte("SnapshotRecovery"),
 		[]byte("SnapshotSyncStatus"),
 	} {
-		ok, err := dbm.GetSnapshotDB().Has(key)
+		ok, err := dbm.GetMiscDB().Has(key)
 		require.NoError(t, err)
 		assert.True(t, ok, "%q", key)
 	}

@@ -70,30 +70,17 @@ type DBManager interface {
 	InMigration() bool
 	MigrationBlockNumber() uint64
 	MigrationOldDBPath() string
-	getStateTrieMigrationInfo() uint64
 
 	Close()
 	NewBatch(dbType DBEntryType) Batch
 
 	Tables
-	getDBDir(dbEntry DBEntryType) string
-	setDBDir(dbEntry DBEntryType, newDBDir string)
-	getMigrationOldDBPath() string
-	setMigrationOldDBPath(newDBDir string)
 	RemoveOldDB(dbPath string, endCheck chan struct{})
-	setStateTrieMigrationStatus(uint64)
 	GetMemDB() *MemDB
 	GetDBConfig() *DBConfig
-	getDatabase(DBEntryType) kvStore
 	CreateMigrationDBAndSetStatus(blockNum uint64) error
 	FinishStateMigration(succeed bool) chan struct{}
 	GetMiscDB() Database
-	GetHeaderDB() Database
-	GetBodyDB() Database
-	GetReceiptsDB() Database
-	GetStateTrieDB() Database
-	GetTxLookupEntryDB() Database
-	GetSnapshotDB() Database
 	GetDomainsManager() *kaiatrie.DomainsManager
 
 	// MigrationSourceTable returns table id of the state trie directory as in
@@ -696,32 +683,8 @@ func (dbm *databaseManager) GetMiscDB() Database {
 	return dbm.dbs[MiscDB]
 }
 
-func (dbm *databaseManager) GetHeaderDB() Database {
-	return dbm.dbs[headerDB]
-}
-
-func (dbm *databaseManager) GetBodyDB() Database {
-	return dbm.dbs[BodyDB]
-}
-
-func (dbm *databaseManager) GetReceiptsDB() Database {
-	return dbm.dbs[ReceiptsDB]
-}
-
-func (dbm *databaseManager) GetStateTrieDB() Database {
-	return dbm.dbs[StateTrieDB]
-}
-
 func (dbm *databaseManager) getStateTrieMigrationDB() Database {
 	return dbm.dbs[StateTrieMigrationDB]
-}
-
-func (dbm *databaseManager) GetTxLookupEntryDB() Database {
-	return dbm.dbs[TxLookUpEntryDB]
-}
-
-func (dbm *databaseManager) GetSnapshotDB() Database {
-	return dbm.getDatabase(SnapshotDB)
 }
 
 func (dbm *databaseManager) GetDomainsManager() *kaiatrie.DomainsManager {
