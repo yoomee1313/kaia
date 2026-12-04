@@ -35,7 +35,7 @@ var (
 )
 
 type InitOpts struct {
-	ChainKv      database.Database
+	ChainDB      database.Tables
 	ChainConfig  *params.ChainConfig
 	Chain        backends.BlockChainForCaller
 	ValsetModule valset.ValsetModule
@@ -62,7 +62,7 @@ func NewStakingModule() *StakingModule {
 }
 
 func (s *StakingModule) Init(opts *InitOpts) error {
-	if opts == nil || opts.ChainConfig == nil || opts.Chain == nil || opts.ChainKv == nil {
+	if opts == nil || opts.ChainConfig == nil || opts.Chain == nil || opts.ChainDB == nil {
 		return staking.ErrInitUnexpectedNil
 	}
 	s.InitOpts = *opts

@@ -509,7 +509,7 @@ func (s *CN) InitGovModule(mStaking *staking_impl.StakingModule, mGov *gov_impl.
 	// Initialize modules
 	return errors.Join(
 		mStaking.Init(&staking_impl.InitOpts{
-			ChainKv:      s.chainDB.GetMiscDB(),
+			ChainDB:      s.chainDB,
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			ValsetModule: mValset,

@@ -24,15 +24,15 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var stakingInfoPrefix = []byte("stakingInfo")
-
+// The staking info at a block number is stored in database.StakingInfos, under
+// the number in uint64 little endian, as JSON.
 func stakingInfoKey(num uint64) []byte {
-	return append(stakingInfoPrefix, common.Int64ToByteLittleEndian(num)...)
+	return common.Int64ToByteLittleEndian(num)
 }
 
-func ReadStakingInfo(db database.Database, num uint64) *staking.StakingInfo {
-	b, err := db.Get(stakingInfoKey(num))
-	if err != nil || len(b) == 0 {
+func ReadStakingInfo(db database.Tables, num uint64) *staking.StakingInfo {
+	b, ok, err := db.Get(database.StakingInfos, stakingInfoKey(num))
+	if !ok || err != nil {
 		return nil
 	}
 
@@ -44,20 +44,20 @@ func ReadStakingInfo(db database.Database, num uint64) *staking.StakingInfo {
 	return sl.ToStakingInfo()
 }
 
-func WriteStakingInfo(db database.Database, num uint64, si *staking.StakingInfo) {
+func WriteStakingInfo(db database.Tables, num uint64, si *staking.StakingInfo) {
 	b, err := json.Marshal(si)
 	if err != nil {
 		logger.Error("Failed to marshal StakingInfo", "num", num, "err", err)
 		return
 	}
 
-	if err := db.Put(stakingInfoKey(num), b); err != nil {
+	if err := db.Put(database.StakingInfos, stakingInfoKey(num), b); err != nil {
 		logger.Crit("Failed to write StakingInfo", "num", num, "err", err)
 	}
 }
 
-func DeleteStakingInfo(db database.Database, num uint64) {
-	if err := db.Delete(stakingInfoKey(num)); err != nil {
+func DeleteStakingInfo(db database.Tables, num uint64) {
+	if err := db.Delete(database.StakingInfos, stakingInfoKey(num)); err != nil {
 		logger.Crit("Failed to delete StakingInfo", "num", num, "err", err)
 	}
 }
@@ -67,9 +67,9 @@ func DeleteStakingInfo(db database.Database, num uint64) {
 // what is stored in the database. This function is to sync the database state over p2p, not to provide
 // the staking info at arbitrary block number.
 func (s *StakingModule) GetStakingInfoFromDB(sourceNum uint64) *staking.StakingInfo {
-	return ReadStakingInfo(s.ChainKv, sourceNum)
+	return ReadStakingInfo(s.ChainDB, sourceNum)
 }
 
 func (s *StakingModule) PutStakingInfoToDB(sourceNum uint64, stakingInfo *staking.StakingInfo) {
-	WriteStakingInfo(s.ChainKv, sourceNum, stakingInfo)
+	WriteStakingInfo(s.ChainDB, sourceNum, stakingInfo)
 }

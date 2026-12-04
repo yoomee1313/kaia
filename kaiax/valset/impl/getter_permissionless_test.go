@@ -257,7 +257,7 @@ func TestRewardFollowsEpochTransition(t *testing.T) {
 
 	mStakingReal := staking_impl.NewStakingModule()
 	require.NoError(t, mStakingReal.Init(&staking_impl.InitOpts{
-		ChainKv:      database.NewMemDB(),
+		ChainDB:      database.NewMemoryDBManager(),
 		ChainConfig:  h.Backend.BlockChain().Config(),
 		Chain:        h.Backend.BlockChain(),
 		ValsetModule: v,

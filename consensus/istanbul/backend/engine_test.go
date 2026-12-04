@@ -421,7 +421,7 @@ func newBlockChain(t *testing.T, n int, items ...interface{}) (*blockchain.Block
 		func() error {
 			if stakingImpl, ok := mStaking.(*staking_impl.StakingModule); ok {
 				return stakingImpl.Init(&staking_impl.InitOpts{
-					ChainKv:      bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+					ChainDB:      bc.StateCache().TrieDB().DiskDB(),
 					ChainConfig:  genesis.Config,
 					Chain:        bc,
 					ValsetModule: mValset,

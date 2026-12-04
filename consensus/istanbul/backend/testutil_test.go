@@ -215,7 +215,7 @@ func newTestContext(numNodes int, config *params.ChainConfig, overrides *testOve
 			NodeAddress: engine.Address(),
 		}),
 		mStaking.Init(&staking_impl.InitOpts{
-			ChainKv:      dbm.GetMiscDB(),
+			ChainDB:      dbm,
 			ChainConfig:  config,
 			Chain:        chain,
 			ValsetModule: mValset,
