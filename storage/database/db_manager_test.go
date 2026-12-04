@@ -530,7 +530,7 @@ func TestDBManager_PruningMarks(t *testing.T) {
 		assert.False(t, dbm.ReadPruningEnabled())
 		dbm.WritePruningEnabled()
 		assert.True(t, dbm.ReadPruningEnabled())
-		pruningEnabled.Delete(dbm.GetMiscDB(), struct{}{})
+		dbm.Delete(pruningEnabled, nil)
 		assert.False(t, dbm.ReadPruningEnabled())
 
 		var (
@@ -622,20 +622,20 @@ func TestDBManager_BloomBits(t *testing.T) {
 		hash1 := common.HexToHash("123456")
 		hash2 := common.HexToHash("654321")
 
-		sh, _ := dbm.ReadBloomBits(hash1[:])
+		sh, _ := dbm.ReadBloomBits(3, 5, hash1)
 		assert.Nil(t, sh)
 
-		bloomBits.Put(dbm.GetMiscDB(), hash1[:], hash1[:])
+		dbm.GetMiscDB().Put(BloomBitsKey(3, 5, hash1), hash1[:])
 
-		sh, err := dbm.ReadBloomBits(hash1[:])
+		sh, err := dbm.ReadBloomBits(3, 5, hash1)
 		if err != nil {
 			t.Fatal("Failed to read bloom bits", "err", err)
 		}
 		assert.Equal(t, hash1[:], sh)
 
-		bloomBits.Put(dbm.GetMiscDB(), hash1[:], hash2[:])
+		dbm.GetMiscDB().Put(BloomBitsKey(3, 5, hash1), hash2[:])
 
-		sh, err = dbm.ReadBloomBits(hash1[:])
+		sh, err = dbm.ReadBloomBits(3, 5, hash1)
 		if err != nil {
 			t.Fatal("Failed to read bloom bits", "err", err)
 		}
@@ -1129,7 +1129,7 @@ func TestDBManager_WriteAndReadAccountSnapshot(t *testing.T) {
 		hash, _ = genRandomData()
 		dbm.WriteAccountSnapshot(hash, []byte{})
 		actual = dbm.ReadAccountSnapshot(hash)
-		assert.Equal(t, []byte{}, actual)
+		assert.Empty(t, actual)
 
 		// write and read with random hash and data
 		hash, expected = genRandomData()

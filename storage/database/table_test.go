@@ -19,52 +19,58 @@ package database
 import (
 	"testing"
 
-	"github.com/kaiachain/kaia/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestTable(t *testing.T) {
-	saved := allocations
-	defer func() { allocations = saved }()
-	allocations = []allocation{{bridgeServiceDB, "test", "owner"}}
+func TestTables(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	n := numberKey(1)
 
-	assert.Panics(t, func() { NewTable[struct{}]("other", "t", "test", nil, EncodeUint64BE, DecodeUint64BE) })
-	assert.Panics(t, func() { NewTable[struct{}]("owner", "t", "tes", nil, EncodeUint64BE, DecodeUint64BE) })
-
-	db := NewMemoryDBManager().getDatabase(bridgeServiceDB)
-	tbl := NewTable("owner", "t", "test", common.Int64ToByteBigEndian, EncodeUint64BE, DecodeUint64BE)
-	assert.Equal(t, bridgeServiceDB, tbl.db, "in the database of the allocation")
-
-	_, ok, err := tbl.Get(db, 1)
+	_, ok, err := dbm.Get(canonicalHashes, n)
 	require.NoError(t, err)
 	assert.False(t, ok)
 
-	require.NoError(t, tbl.Put(db, 1, 7))
-	v, ok, err := tbl.Get(db, 1)
+	require.NoError(t, dbm.Put(canonicalHashes, n, []byte{7}))
+	v, ok, err := dbm.Get(canonicalHashes, n)
 	require.NoError(t, err)
 	assert.True(t, ok)
-	assert.Equal(t, uint64(7), v)
+	assert.Equal(t, []byte{7}, v)
 
-	// stored under prefix || Uint64BE(1)
-	raw, err := db.Get(append([]byte("test"), 0, 0, 0, 0, 0, 0, 0, 1))
+	// stored under prefix || key || suffix, in the directory of the table
+	raw, err := dbm.getDatabase(headerDB).Get([]byte("h\x00\x00\x00\x00\x00\x00\x00\x01n"))
 	require.NoError(t, err)
-	assert.Equal(t, []byte{0, 0, 0, 0, 0, 0, 0, 7}, raw)
+	assert.Equal(t, []byte{7}, raw)
 
-	batch := db.NewBatch()
-	require.NoError(t, tbl.Put(batch, 2, 8))
-	_, ok, _ = tbl.Get(db, 2)
-	assert.False(t, ok, "not written before the batch")
-	require.NoError(t, batch.Write())
-	v, _, _ = tbl.Get(db, 2)
-	assert.Equal(t, uint64(8), v)
-
-	require.NoError(t, db.Put(append([]byte("test"), 0, 0, 0, 0, 0, 0, 0, 3), []byte{1}))
-	_, _, err = tbl.Get(db, 3)
-	assert.True(t, IsDecodeError(err))
-
-	require.NoError(t, tbl.Delete(db, 1))
-	ok, err = tbl.Has(db, 1)
+	// an empty value counts as none
+	require.NoError(t, dbm.Put(canonicalHashes, n, []byte{}))
+	_, ok, err = dbm.Get(canonicalHashes, n)
 	require.NoError(t, err)
 	assert.False(t, ok)
+
+	require.NoError(t, dbm.Delete(canonicalHashes, n))
+	ok, err = dbm.Has(canonicalHashes, n)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// a key that does not fit the layout
+	assert.Error(t, dbm.Put(canonicalHashes, []byte{1}, []byte{7}))
+	_, _, err = dbm.Get(headHeaderHash, []byte{1})
+	assert.Error(t, err)
+}
+
+func TestCheckTables(t *testing.T) {
+	a := table{"a", "storage", MiscDB, "ab", "", layoutFixed}
+	b := table{"b", "storage", headerDB, "abc", "", layoutFixed}
+	c := table{"c", "storage", MiscDB, "c", "", layoutFixed}
+
+	assert.NoError(t, checkTables([]table{a, c}, nil, nil))
+	assert.Error(t, checkTables([]table{a, {}}, nil, nil), "a row not filled")
+	assert.Error(t, checkTables([]table{a, a}, nil, nil), "equal prefixes")
+	assert.Error(t, checkTables([]table{c, a, b}, nil, nil), "one starts with the other, across directories")
+	assert.NoError(t, checkTables([]table{c, a, b}, nil, [][2]TableID{{2, 1}}), "a known overlap")
+
+	none := table{"none", "storage", MiscDB, "", "", layoutRaw}
+	assert.Error(t, checkTables([]table{a, none}, nil, nil), "no prefix")
+	assert.NoError(t, checkTables([]table{a, none}, []TableID{1}, nil), "unprefixed")
 }

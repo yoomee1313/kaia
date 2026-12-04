@@ -65,7 +65,7 @@ head := rawdb.ReadCanonicalHash(klay.chainDb, (section+1)*params.BloomBitsBlocks
 head := klay.chainDB.ReadCanonicalHash((section+1)*params.BloomBitsBlocks-1)
 
 rawdb.ReadBloomBits(klay.chainDb, task.Bit, section, head)
-klay.chainDB.ReadBloomBits(database.BloomBitsKey(task.Bit, section, head))
+klay.chainDB.ReadBloomBits(task.Bit, section, head)
 */
 
 func (b *testBackend) ChainDB() database.DBManager {
@@ -166,7 +166,7 @@ func (b *testBackend) ServiceFilter(ctx context.Context, session *bloombits.Matc
 				for i, section := range task.Sections {
 					if rand.Int()%4 != 0 { // Handle occasional missing deliveries
 						head := b.db.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						task.Bitsets[i], _ = b.db.ReadBloomBits(database.BloomBitsKey(task.Bit, section, head))
+						task.Bitsets[i], _ = b.db.ReadBloomBits(task.Bit, section, head)
 					}
 				}
 				request <- task

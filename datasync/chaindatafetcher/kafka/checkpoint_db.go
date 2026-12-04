@@ -19,16 +19,17 @@
 package kafka
 
 import (
+	"encoding/binary"
+
+	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-// checkpointTable holds the number of the block up to which the fetcher has
-// sent the chain data, as 8 bytes big endian.
-var checkpointTable = database.NewTable[struct{}]("datasync/chaindatafetcher", "chaindatafetcher checkpoint",
-	"chaindatafetcherCheckpoint", nil, database.EncodeUint64BE, database.DecodeUint64BE)
-
+// The checkpoint is the number of the block up to which the fetcher has sent
+// the chain data, stored in database.ChaindatafetcherCheckpoint as 8 bytes big
+// endian.
 type CheckpointDB struct {
-	db database.Database // the misc database, where checkpointTable is
+	db database.DBManager
 }
 
 func NewCheckpointDB() *CheckpointDB {
@@ -37,16 +38,19 @@ func NewCheckpointDB() *CheckpointDB {
 
 // ReadCheckpoint returns the stored checkpoint, or 0 if there is none.
 func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
-	checkpoint, _, err := checkpointTable.Get(db.db, struct{}{})
-	if database.IsDecodeError(err) {
-		logger.Warn("the returned error is nil, but the data is wrong", "err", err)
+	data, ok, err := db.db.Get(database.ChaindatafetcherCheckpoint, nil)
+	if !ok || err != nil {
+		return 0, err
+	}
+	if len(data) != 8 {
+		logger.Warn("the returned error is nil, but the data is wrong", "len", len(data))
 		return 0, nil
 	}
-	return int64(checkpoint), err
+	return int64(binary.BigEndian.Uint64(data)), nil
 }
 
 func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
-	if err := checkpointTable.Put(db.db, struct{}{}, uint64(checkpoint)); err != nil {
+	if err := db.db.Put(database.ChaindatafetcherCheckpoint, nil, common.Int64ToByteBigEndian(uint64(checkpoint))); err != nil {
 		logger.Crit("Failed to write chaindata fetcher checkpoint", "err", err)
 	}
 	return nil
@@ -55,6 +59,6 @@ func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
 func (db *CheckpointDB) SetComponent(component interface{}) {
 	switch c := component.(type) {
 	case database.DBManager:
-		db.db = c.GetMiscDB()
+		db.db = c
 	}
 }

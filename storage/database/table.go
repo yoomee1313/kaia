@@ -17,216 +17,315 @@
 package database
 
 import (
-	"bytes"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
-
-	"github.com/kaiachain/kaia/blockchain/types"
-	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/rlp"
+	"strings"
 )
 
-// A Table is one type of stored value: V under keys made from K, in the
-// database of one entry type. A table holds no database: the caller passes the
-// database, or a batch of it, on each use. The tables of storage are declared
-// in schema.go next to their keys; owners outside storage declare theirs with
-// NewTable.
-type Table[K, V any] struct {
+// A TableID names one table: one type of stored data. Callers read and write a
+// table by its TableID and the variable part of the key; storage knows the rest
+// from the row of the table in tables. The tables of storage are unexported;
+// those of owners outside storage are exported.
+type TableID uint16
+
+const (
+	// Chain
+	headers TableID = iota
+	canonicalHashes
+	totalBlockScores
+	bodies
+	receipts
+
+	// State
+	trieNodes
+	codes
+	legacyCodes
+	preimages
+	accountSnapshots
+	storageSnapshots
+	snapshotRoot
+	snapshotJournal
+	snapshotGenerator
+	snapshotDisabled
+	snapshotRecovery
+	snapshotSyncStatus
+	pruningEnabled
+	pruningMarks
+	lastPrunedBlock
+	merkleProofNodes
+
+	// Index
+	headerNumbers
+	txLookups
+	senderTxHashes
+	bloomBits
+	validSections
+	sectionHeads
+
+	// Metadata
+	headHeaderHash
+	headBlockHash
+	headBlockBackupHash
+	headFastBlockHash
+	headFastBlockBackupHash
+	fastTrieProgress
+	databaseVersion
+	databaseDirs
+	migrationStatus
+	migrationOldDBPath
+	chainConfigs
+	badBlocks
+	istanbulSnapshots
+	governances
+	governanceIdxHistory
+	governanceState
+
+	// Service chain
+	childChainTxHashes
+	lastIndexedBlock
+	anchoredBlock
+	receiptsFromParentChain
+	handleTxHashes
+	parentOperatorFeePayer
+	childOperatorFeePayer
+
+	// Owners outside storage
+	ChaindatafetcherCheckpoint
+
+	tableIDSize // the number of tables; keep last
+)
+
+// A keyLayout is the form of the variable part of the keys of a table.
+type keyLayout uint8
+
+const (
+	layoutRaw        keyLayout = iota // any bytes
+	layoutFixed                       // none: the table holds one value
+	layoutNumber                      // block number, uint64 big endian
+	layoutNumberHash                  // block number, uint64 big endian, then block hash
+	layoutHash                        // a hash
+)
+
+// size returns the length of the variable part, or -1 if any length fits.
+func (l keyLayout) size() int {
+	switch l {
+	case layoutFixed:
+		return 0
+	case layoutNumber:
+		return 8
+	case layoutNumberHash:
+		return 8 + 32
+	case layoutHash:
+		return 32
+	}
+	return -1
+}
+
+// A table is the row of one table: where and under which keys its data is
+// stored. The stored key is prefix + key + suffix, where key is the variable
+// part given by the caller.
+type table struct {
 	name   string
-	db     DBEntryType
-	key    func(K) []byte
-	encode func(V) ([]byte, error)
-	decode func([]byte) (V, error)
+	owner  string
+	db     DBEntryType // directory
+	prefix string
+	suffix string
+	layout keyLayout
 }
 
-// errDecode marks the errors of Get for stored bytes that do not decode.
-var errDecode = errors.New("stored value does not decode")
+// tables holds the row of every table. A row is never removed: a table no longer
+// used keeps its row so that its keys stay reserved.
+var tables = [tableIDSize]table{
+	headers:          {"header", "storage", headerDB, string(headerPrefix), "", layoutNumberHash},
+	canonicalHashes:  {"canonical hash", "storage", headerDB, string(headerPrefix), string(headerHashSuffix), layoutNumber},
+	totalBlockScores: {"total blockscore", "storage", MiscDB, string(headerPrefix), string(headerTDSuffix), layoutNumberHash},
+	bodies:           {"body", "storage", BodyDB, string(blockBodyPrefix), "", layoutNumberHash},
+	receipts:         {"receipts", "storage", ReceiptsDB, string(blockReceiptsPrefix), "", layoutNumberHash},
 
-// IsDecodeError reports whether err, from reading a table, is from stored bytes
-// that do not decode, as opposed to a database error.
-func IsDecodeError(err error) bool { return errors.Is(err, errDecode) }
+	trieNodes:          {"trie node", "storage", StateTrieDB, "", "", layoutRaw},
+	codes:              {"contract code", "storage", StateTrieDB, string(codePrefix), "", layoutHash},
+	legacyCodes:        {"contract code (legacy key)", "storage", StateTrieDB, "", "", layoutHash},
+	preimages:          {"preimage", "storage", StateTrieDB, string(preimagePrefix), "", layoutHash},
+	accountSnapshots:   {"account snapshot", "storage", SnapshotDB, string(SnapshotAccountPrefix), "", layoutHash},
+	storageSnapshots:   {"storage snapshot", "storage", SnapshotDB, string(SnapshotStoragePrefix), "", layoutRaw},
+	snapshotRoot:       {"snapshot root", "storage", SnapshotDB, string(snapshotRootKey), "", layoutFixed},
+	snapshotJournal:    {"snapshot journal", "storage", SnapshotDB, string(snapshotJournalKey), "", layoutFixed},
+	snapshotGenerator:  {"snapshot generator", "storage", SnapshotDB, string(SnapshotGeneratorKey), "", layoutFixed},
+	snapshotDisabled:   {"snapshot disabled", "storage", SnapshotDB, string(snapshotDisabledKey), "", layoutFixed},
+	snapshotRecovery:   {"snapshot recovery", "storage", SnapshotDB, string(snapshotRecoveryKey), "", layoutFixed},
+	snapshotSyncStatus: {"snapshot sync status", "storage", SnapshotDB, string(snapshotSyncStatusKey), "", layoutFixed},
+	pruningEnabled:     {"live pruning", "storage", MiscDB, string(pruningEnabledKey), "", layoutFixed},
+	pruningMarks:       {"pruning mark", "storage", MiscDB, string(pruningMarkPrefix), "", layoutRaw},
+	lastPrunedBlock:    {"last pruned block", "storage", MiscDB, string(lastPrunedBlockNumberKey), "", layoutFixed},
+	merkleProofNodes:   {"merkle proof node", "storage", MiscDB, "", "", layoutRaw},
 
-// NewTable declares a table of owner whose keys are prefix followed by
-// suffix(k); a nil suffix makes a table of one value under the prefix alone.
-// It panics unless prefix is allocated to owner in allocations; the table is in
-// the database of the allocation.
-func NewTable[K, V any](owner, name, prefix string, suffix func(K) []byte,
-	encode func(V) ([]byte, error), decode func([]byte) (V, error),
-) Table[K, V] {
-	a := allocated(owner, prefix)
-	key := func(k K) []byte {
-		if suffix == nil {
-			return []byte(prefix)
+	headerNumbers:  {"hash to number", "storage", headerDB, string(headerNumberPrefix), "", layoutHash},
+	txLookups:      {"tx lookup", "storage", TxLookUpEntryDB, string(txLookupPrefix), "", layoutHash},
+	senderTxHashes: {"sender tx hash", "storage", MiscDB, string(senderTxHashToTxHashPrefix), "", layoutHash},
+	bloomBits:      {"bloom bits", "storage", MiscDB, string(bloomBitsPrefix), "", layoutRaw},
+	validSections:  {"bloom valid sections", "storage", MiscDB, string(validSectionKey), "", layoutFixed},
+	sectionHeads:   {"bloom section head", "storage", MiscDB, string(sectionHeadKeyPrefix), "", layoutRaw},
+
+	headHeaderHash:          {"head header", "storage", headerDB, string(headHeaderKey), "", layoutFixed},
+	headBlockHash:           {"head block", "storage", headerDB, string(headBlockKey), "", layoutFixed},
+	headBlockBackupHash:     {"head block backup", "storage", headerDB, string(headBlockBackupKey), "", layoutFixed},
+	headFastBlockHash:       {"head fast block", "storage", headerDB, string(headFastBlockKey), "", layoutFixed},
+	headFastBlockBackupHash: {"head fast block backup", "storage", headerDB, string(headFastBlockBackupKey), "", layoutFixed},
+	fastTrieProgress:        {"fast sync trie progress", "storage", MiscDB, string(fastTrieProgressKey), "", layoutFixed},
+	databaseVersion:         {"database version", "storage", MiscDB, string(databaseVerisionKey), "", layoutFixed},
+	databaseDirs:            {"database directory", "storage", MiscDB, string(databaseDirPrefix), "", layoutRaw},
+	migrationStatus:         {"state trie migration", "storage", MiscDB, string(migrationStatusKey), "", layoutFixed},
+	migrationOldDBPath:      {"old state trie path", "storage", MiscDB, string(migrationOldDBPathKey), "", layoutFixed},
+	chainConfigs:            {"chain config", "storage", MiscDB, string(configPrefix), "", layoutHash},
+	badBlocks:               {"bad blocks", "storage", MiscDB, string(badBlockKey), "", layoutFixed},
+	istanbulSnapshots:       {"istanbul snapshot (legacy)", "storage", MiscDB, string(snapshotKeyPrefix), "", layoutHash},
+	governances:             {"governance (legacy)", "storage", MiscDB, string(governancePrefix), "", layoutRaw},
+	governanceIdxHistory:    {"governance index (legacy)", "storage", MiscDB, string(governanceHistoryKey), "", layoutFixed},
+	governanceState:         {"governance state (legacy)", "storage", MiscDB, string(governanceStateKey), "", layoutFixed},
+
+	childChainTxHashes:      {"anchoring tx", "storage", bridgeServiceDB, string(childChainTxHashPrefix), "", layoutHash},
+	lastIndexedBlock:        {"last indexed block", "storage", bridgeServiceDB, string(lastIndexedBlockKey), "", layoutFixed},
+	anchoredBlock:           {"last anchored block", "storage", bridgeServiceDB, string(lastServiceChainTxReceiptKey), "", layoutFixed},
+	receiptsFromParentChain: {"receipt from parent chain", "storage", bridgeServiceDB, string(receiptFromParentChainKeyPrefix), "", layoutHash},
+	handleTxHashes:          {"handle value transfer tx", "storage", bridgeServiceDB, string(valueTransferTxHashPrefix), "", layoutHash},
+	parentOperatorFeePayer:  {"parent operator fee payer", "storage", bridgeServiceDB, string(parentOperatorFeePayerPrefix), "", layoutFixed},
+	childOperatorFeePayer:   {"child operator fee payer", "storage", bridgeServiceDB, string(childOperatorFeePayerPrefix), "", layoutFixed},
+
+	ChaindatafetcherCheckpoint: {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
+}
+
+// unprefixed are the tables stored without a prefix, from before prefixes were
+// used. They are left out of the overlap check.
+var unprefixed = []TableID{trieNodes, legacyCodes, merkleProofNodes}
+
+// knownOverlaps are the pairs of tables whose prefixes are equal or one starts
+// with the other, kept from before the overlap check. Their keys differ in
+// length or suffix.
+var knownOverlaps = [][2]TableID{
+	{headers, canonicalHashes},
+	{headers, totalBlockScores},
+	{canonicalHashes, totalBlockScores},
+	{headBlockHash, headBlockBackupHash},
+	{headFastBlockHash, headFastBlockBackupHash},
+	{receipts, receiptsFromParentChain},
+	{codes, validSections},
+	{codes, childChainTxHashes},
+	{codes, childOperatorFeePayer},
+	{codes, ChaindatafetcherCheckpoint},
+	{txLookups, lastPrunedBlock},
+	{governances, governanceIdxHistory},
+	{governances, governanceState},
+}
+
+func init() {
+	if err := checkTables(tables[:], unprefixed, knownOverlaps); err != nil {
+		panic(err)
+	}
+}
+
+// checkTables returns an error if a row is not filled or two prefixes are equal
+// or one starts with the other, except for the given tables and pairs. Prefixes
+// of different directories are compared too, since the directories share one
+// key space in a single DB.
+func checkTables(rows []table, unprefixed []TableID, overlaps [][2]TableID) error {
+	skip := make(map[TableID]bool)
+	for _, id := range unprefixed {
+		skip[id] = true
+	}
+	allowed := make(map[[2]TableID]bool)
+	for _, p := range overlaps {
+		allowed[p] = true
+		allowed[[2]TableID{p[1], p[0]}] = true
+	}
+	for i, a := range rows {
+		if a.name == "" || a.owner == "" {
+			return fmt.Errorf("storage: table %d has no row", i)
 		}
-		return append([]byte(prefix), suffix(k)...)
+		if a.prefix == "" && !skip[TableID(i)] {
+			return fmt.Errorf("storage: table %q has no prefix", a.name)
+		}
 	}
-	return Table[K, V]{name: name, db: a.db, key: key, encode: encode, decode: decode}
+	for i, a := range rows {
+		for j := i + 1; j < len(rows); j++ {
+			b := rows[j]
+			if skip[TableID(i)] || skip[TableID(j)] || allowed[[2]TableID{TableID(i), TableID(j)}] {
+				continue
+			}
+			if strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix) {
+				return fmt.Errorf("storage: prefix %q of %s overlaps %q of %s", a.prefix, a.name, b.prefix, b.name)
+			}
+		}
+	}
+	return nil
 }
 
-// Get returns the value under k in db. ok is false if there is none; an empty
-// value counts as none. Stored bytes that do not decode give an error for which
-// IsDecodeError is true.
-func (t Table[K, V]) Get(db Database, k K) (v V, ok bool, err error) {
-	raw, err := db.Get(t.key(k))
-	if errors.Is(err, dataNotFoundErr) || (err == nil && len(raw) == 0) {
-		return v, false, nil
+// key returns the stored key of k, the variable part of a key of table id. It
+// returns an error if k does not fit the key layout of the table.
+func (id TableID) key(k []byte) ([]byte, error) {
+	t := &tables[id]
+	if n := t.layout.size(); n >= 0 && len(k) != n {
+		return nil, fmt.Errorf("storage: key of %d bytes for %s, want %d", len(k), t.name, n)
+	}
+	key := make([]byte, 0, len(t.prefix)+len(k)+len(t.suffix))
+	return append(append(append(key, t.prefix...), k...), t.suffix...), nil
+}
+
+// The functions below read and write table id in db, a database or a batch.
+// The DBManager uses them with the database of the directory of the table;
+// storage uses them directly with batches and the state trie migration
+// database.
+
+// getIn returns the value under k. ok is false if there is none; an empty value
+// counts as none.
+func getIn(db Database, id TableID, k []byte) (value []byte, ok bool, err error) {
+	key, err := id.key(k)
+	if err != nil {
+		return nil, false, err
+	}
+	value, err = db.Get(key)
+	if errors.Is(err, dataNotFoundErr) || (err == nil && len(value) == 0) {
+		return nil, false, nil
 	}
 	if err != nil {
-		return v, false, err
+		return nil, false, err
 	}
-	if v, err = t.decode(raw); err != nil {
-		return v, false, fmt.Errorf("%s: %w: %w", t.name, errDecode, err)
-	}
-	return v, true, nil
+	return value, true, nil
 }
 
-// Has reports whether db has a value under k.
-func (t Table[K, V]) Has(db Database, k K) (bool, error) {
-	return db.Has(t.key(k))
-}
-
-// Put stores v under k in w, the database of the table or a batch of it.
-func (t Table[K, V]) Put(w KeyValueWriter, k K, v V) error {
-	raw, err := t.encode(v)
+func hasIn(db Database, id TableID, k []byte) (bool, error) {
+	key, err := id.key(k)
 	if err != nil {
-		return fmt.Errorf("%s: %w", t.name, err)
+		return false, err
 	}
-	return w.Put(t.key(k), raw)
+	return db.Has(key)
 }
 
-// Delete removes the value under k in w, the database of the table or a batch
-// of it.
-func (t Table[K, V]) Delete(w KeyValueWriter, k K) error {
-	return w.Delete(t.key(k))
+func putIn(w KeyValueWriter, id TableID, k, value []byte) error {
+	key, err := id.key(k)
+	if err != nil {
+		return err
+	}
+	return w.Put(key, value)
 }
 
-// GetRaw returns the stored bytes under k in db without decoding them, with the
-// error of a database Get.
-func (t Table[K, V]) GetRaw(db Database, k K) ([]byte, error) {
-	return db.Get(t.key(k))
-}
-
-// PutRaw stores bytes already encoded in the format of the table under k in w.
-func (t Table[K, V]) PutRaw(w KeyValueWriter, k K, raw []byte) error {
-	return w.Put(t.key(k), raw)
+func deleteIn(w KeyValueWriter, id TableID, k []byte) error {
+	key, err := id.key(k)
+	if err != nil {
+		return err
+	}
+	return w.Delete(key)
 }
 
 // found turns a Get result into the result of a database Get: the not-found
 // error when there is no value.
-func found[V any](v V, ok bool, err error) (V, error) {
+func found(v []byte, ok bool, err error) ([]byte, error) {
 	if err == nil && !ok {
 		err = dataNotFoundErr
 	}
 	return v, err
 }
 
-var errValueLength = errors.New("unexpected value length")
+// errDecode marks the errors of read for stored bytes that do not decode.
+var errDecode = errors.New("stored value does not decode")
 
-// The functions below encode the values of the tables into their stored bytes
-// and decode them back.
-
-// rawBytes stores bytes as they are.
-func rawBytes(b []byte) ([]byte, error) { return b, nil }
-
-func encodeHash(h common.Hash) ([]byte, error)       { return h.Bytes(), nil }
-func decodeHash(b []byte) (common.Hash, error)       { return common.BytesToHash(b), nil }
-func encodeAddress(a common.Address) ([]byte, error) { return a.Bytes(), nil }
-func decodeAddress(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil }
-func encodeString(s string) ([]byte, error)          { return []byte(s), nil }
-func decodeString(b []byte) (string, error)          { return string(b), nil }
-
-// decodeExactHash reads only values of exactly the hash length.
-func decodeExactHash(b []byte) (common.Hash, error) {
-	if len(b) != common.HashLength {
-		return common.Hash{}, errValueLength
-	}
-	return common.BytesToHash(b), nil
-}
-
-// encodeBigUint64 stores a uint64 as big.Int bytes, without leading zeros.
-func encodeBigUint64(n uint64) ([]byte, error) { return new(big.Int).SetUint64(n).Bytes(), nil }
-func decodeBigUint64(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil }
-
-// EncodeUint64BE stores a uint64 as 8 bytes, big endian.
-func EncodeUint64BE(n uint64) ([]byte, error) { return common.Int64ToByteBigEndian(n), nil }
-
-// DecodeUint64BE reads a uint64 stored by EncodeUint64BE; a value of another
-// length does not decode.
-func DecodeUint64BE(b []byte) (uint64, error) {
-	if len(b) != 8 {
-		return 0, errValueLength
-	}
-	return binary.BigEndian.Uint64(b), nil
-}
-
-func encodeReceipt(r *types.Receipt) ([]byte, error) {
-	return rlp.EncodeToBytes((*types.ReceiptForStorage)(r))
-}
-
-func decodeReceipt(b []byte) (*types.Receipt, error) {
-	r := new(types.ReceiptForStorage)
-	if err := rlp.Decode(bytes.NewReader(b), r); err != nil {
-		return nil, err
-	}
-	return (*types.Receipt)(r), nil
-}
-
-// encodeReceipts stores the receipts of a block as the RLP list of their
-// storage form.
-func encodeReceipts(receipts types.Receipts) ([]byte, error) {
-	stored := make([]*types.ReceiptForStorage, len(receipts))
-	for i, r := range receipts {
-		stored[i] = (*types.ReceiptForStorage)(r)
-	}
-	return rlp.EncodeToBytes(stored)
-}
-
-func decodeReceipts(b []byte) (types.Receipts, error) {
-	var stored []*types.ReceiptForStorage
-	if err := rlp.DecodeBytes(b, &stored); err != nil {
-		return nil, err
-	}
-	receipts := make(types.Receipts, len(stored))
-	for i, r := range stored {
-		receipts[i] = (*types.Receipt)(r)
-	}
-	return receipts, nil
-}
-
-// encodeFlag stores a flag, whose presence is the value, as the given bytes.
-func encodeFlag(stored []byte) func(struct{}) ([]byte, error) {
-	return func(struct{}) ([]byte, error) { return stored, nil }
-}
-
-func decodeFlag([]byte) (struct{}, error) { return struct{}{}, nil }
-
-func encodeRLP[V any](v V) ([]byte, error) { return rlp.EncodeToBytes(v) }
-
-func decodeRLP[V any](b []byte) (V, error) {
-	var v V
-	err := rlp.DecodeBytes(b, &v)
-	return v, err
-}
-
-// decodeRLPPtr decodes into a new V.
-func decodeRLPPtr[V any](b []byte) (*V, error) {
-	v := new(V)
-	if err := rlp.Decode(bytes.NewReader(b), v); err != nil {
-		return nil, err
-	}
-	return v, nil
-}
-
-func encodeJSON[V any](v V) ([]byte, error) { return json.Marshal(v) }
-
-// decodeJSONPtr decodes into a new V.
-func decodeJSONPtr[V any](b []byte) (*V, error) {
-	v := new(V)
-	if err := json.Unmarshal(b, v); err != nil {
-		return nil, err
-	}
-	return v, nil
-}
+func isDecodeError(err error) bool { return errors.Is(err, errDecode) }

@@ -67,7 +67,7 @@ func (cn *CN) startBloomHandlers() {
 					task.Bitsets = make([][]byte, len(task.Sections))
 					for i, section := range task.Sections {
 						head := cn.chainDB.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						if compVector, err := cn.chainDB.ReadBloomBits(database.BloomBitsKey(task.Bit, section, head)); err == nil {
+						if compVector, err := cn.chainDB.ReadBloomBits(task.Bit, section, head); err == nil {
 							if blob, err := bitutil.DecompressBytes(compVector, int(params.BloomBitsBlocks)/8); err == nil {
 								task.Bitsets[i] = blob
 							} else {

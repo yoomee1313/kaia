@@ -25,12 +25,14 @@ package database
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"math/big"
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
-	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/rlp"
 	"github.com/rcrowley/go-metrics"
 )
 
@@ -148,36 +150,6 @@ type TxLookupEntry struct {
 	Index      uint64
 }
 
-// headerKey = headerPrefix + num (uint64 big endian) + hash
-func headerKey(number uint64, hash common.Hash) []byte {
-	return append(append(headerPrefix, common.Int64ToByteBigEndian(number)...), hash.Bytes()...)
-}
-
-// headerTDKey = headerPrefix + num (uint64 big endian) + hash + headerTDSuffix
-func headerTDKey(number uint64, hash common.Hash) []byte {
-	return append(headerKey(number, hash), headerTDSuffix...)
-}
-
-// headerHashKey = headerPrefix + num (uint64 big endian) + headerHashSuffix
-func headerHashKey(number uint64) []byte {
-	return append(append(headerPrefix, common.Int64ToByteBigEndian(number)...), headerHashSuffix...)
-}
-
-// headerNumberKey = headerNumberPrefix + hash
-func headerNumberKey(hash common.Hash) []byte {
-	return append(headerNumberPrefix, hash.Bytes()...)
-}
-
-// blockBodyKey = blockBodyPrefix + num (uint64 big endian) + hash
-func blockBodyKey(number uint64, hash common.Hash) []byte {
-	return append(append(blockBodyPrefix, common.Int64ToByteBigEndian(number)...), hash.Bytes()...)
-}
-
-// blockReceiptsKey = blockReceiptsPrefix + num (uint64 big endian) + hash
-func blockReceiptsKey(number uint64, hash common.Hash) []byte {
-	return append(append(blockReceiptsPrefix, common.Int64ToByteBigEndian(number)...), hash.Bytes()...)
-}
-
 // TxLookupKey = txLookupPrefix + hash
 func TxLookupKey(hash common.Hash) []byte {
 	return append(txLookupPrefix, hash.Bytes()...)
@@ -202,11 +174,6 @@ func SenderTxHashToTxHashKey(senderTxHash common.Hash) []byte {
 	return append(senderTxHashToTxHashPrefix, senderTxHash.Bytes()...)
 }
 
-// preimageKey = preimagePrefix + hash
-func preimageKey(hash common.Hash) []byte {
-	return append(preimagePrefix, hash.Bytes()...)
-}
-
 // CodeKey = codePrefix + hash
 func CodeKey(hash common.Hash) []byte {
 	return append(codePrefix, hash.Bytes()...)
@@ -221,48 +188,9 @@ func IsCodeKey(key []byte) (bool, []byte) {
 	return false, nil
 }
 
-// configKey = configPrefix + hash
-func configKey(hash common.Hash) []byte {
-	return append(configPrefix, hash.Bytes()...)
-}
-
-func sectionHeadKey(encodedSection []byte) []byte {
-	return append(sectionHeadKeyPrefix, encodedSection...)
-}
-
-func snapshotKey(hash common.Hash) []byte {
-	return append(snapshotKeyPrefix, hash[:]...)
-}
-
-func childChainTxHashKey(ccBlockHash common.Hash) []byte {
-	return append(childChainTxHashPrefix, ccBlockHash.Bytes()...)
-}
-
-func receiptFromParentChainKey(blockHash common.Hash) []byte {
-	return append(receiptFromParentChainKeyPrefix, blockHash.Bytes()...)
-}
-
-func valueTransferTxHashKey(rTxHash common.Hash) []byte {
-	return append(valueTransferTxHashPrefix, rTxHash.Bytes()...)
-}
-
-// bloomBitsKey = bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash
+// BloomBitsKey = bloomBitsPrefix + bitSectionHashKey(bit, section, hash)
 func BloomBitsKey(bit uint, section uint64, hash common.Hash) []byte {
-	key := append(append(bloomBitsPrefix, make([]byte, 10)...), hash.Bytes()...)
-
-	binary.BigEndian.PutUint16(key[1:], uint16(bit))
-	binary.BigEndian.PutUint64(key[3:], section)
-
-	return key
-}
-
-func makeKey(prefix []byte, num uint64) []byte {
-	byteKey := common.Int64ToByteLittleEndian(num)
-	return append(prefix, byteKey...)
-}
-
-func databaseDirKey(dbEntryType uint64) []byte {
-	return append(databaseDirPrefix, common.Int64ToByteBigEndian(dbEntryType)...)
+	return append(append([]byte{}, bloomBitsPrefix...), bitSectionHashKey(bit, section, hash)...)
 }
 
 // TrieNodeKey = if Legacy, hash32. Otherwise, exthash
@@ -279,16 +207,14 @@ type PruningMark struct {
 	Hash   common.ExtHash
 }
 
-// TriePruningMarkKey = prefix + number + hash
-// Block number comes first to sort the entries by block numbers.
-// Later we can iterate through the marks and extract any given block number range.
+// pruningMarkKey is the key of a pruning mark in its table: number (uint64 big
+// endian) + hash. The number comes first to sort the marks by block number, so
+// that a range of block numbers can be iterated.
 func pruningMarkKey(mark PruningMark) []byte {
-	bNumber := make([]byte, 8)
-	binary.BigEndian.PutUint64(bNumber, mark.Number)
-	bHash := mark.Hash.Bytes()
-	return append(append(pruningMarkPrefix, bNumber...), bHash...)
+	return append(common.Int64ToByteBigEndian(mark.Number), mark.Hash.Bytes()...)
 }
 
+// parsePruningMarkKey parses a stored pruning mark key, with its prefix.
 func parsePruningMarkKey(key []byte) PruningMark {
 	if len(key) != pruningMarkKeyLen {
 		logger.Crit("Invalid pruningMarkKey", "key", hexutil.Encode(key))
@@ -318,203 +244,118 @@ func supplyCheckpointKey(blockNumber uint64) []byte {
 	return append(supplyCheckpointPrefix, common.Int64ToByteBigEndian(blockNumber)...)
 }
 
-// The tables below are what the DBManager reads and writes through read, has,
-// write and del (table.go). Each uses the key function above.
+// The functions below make the variable part of the keys of the tables
+// (table.go) of storage, and decode their values.
 
-// fixedKey is the key function of a table with one value.
-func fixedKey(key []byte) func(struct{}) []byte {
-	return func(struct{}) []byte { return key }
+// numberKey is the key of a block number: uint64 big endian.
+func numberKey(number uint64) []byte {
+	return common.Int64ToByteBigEndian(number)
 }
 
-// numHash is the key of the data of one block.
-type numHash struct {
-	number uint64
-	hash   common.Hash
+// numHashKey is the key of the data of one block: number (uint64 big endian) +
+// hash.
+func numHashKey(number uint64, hash common.Hash) []byte {
+	return append(common.Int64ToByteBigEndian(number), hash.Bytes()...)
 }
 
-// Chain: headers, canonical hashes, bodies, receipts and total blockscores.
+// hashPairKey is the key of a storage snapshot: account hash + storage hash.
+func hashPairKey(accountHash, storageHash common.Hash) []byte {
+	return append(accountHash.Bytes(), storageHash.Bytes()...)
+}
+
+// bitSectionHashKey is the key of bloom bits: bit (uint16 big endian) + section
+// (uint64 big endian) + hash.
+func bitSectionHashKey(bit uint, section uint64, hash common.Hash) []byte {
+	key := make([]byte, 10, 10+common.HashLength)
+	binary.BigEndian.PutUint16(key, uint16(bit))
+	binary.BigEndian.PutUint64(key[2:], section)
+	return append(key, hash.Bytes()...)
+}
+
 var (
-	headers = Table[numHash, *types.Header]{
-		name: "header", db: headerDB,
-		key:    func(k numHash) []byte { return headerKey(k.number, k.hash) },
-		encode: encodeRLP[*types.Header], decode: decodeRLPPtr[types.Header],
-	}
-	canonicalHashes = Table[uint64, common.Hash]{
-		name: "canonical hash", db: headerDB, key: headerHashKey, encode: encodeHash, decode: decodeHash,
-	}
-	bodies = Table[numHash, *types.Body]{
-		name: "body", db: BodyDB,
-		key:    func(k numHash) []byte { return blockBodyKey(k.number, k.hash) },
-		encode: encodeRLP[*types.Body], decode: decodeRLPPtr[types.Body],
-	}
-	receipts = Table[numHash, types.Receipts]{
-		name: "receipts", db: ReceiptsDB,
-		key:    func(k numHash) []byte { return blockReceiptsKey(k.number, k.hash) },
-		encode: encodeReceipts, decode: decodeReceipts,
-	}
-	totalBlockScores = Table[numHash, *big.Int]{
-		name: "total blockscore", db: MiscDB,
-		key:    func(k numHash) []byte { return headerTDKey(k.number, k.hash) },
-		encode: encodeRLP[*big.Int], decode: decodeRLPPtr[big.Int],
-	}
+	pruningEnabledValue   = []byte("42") // A nonempty value to store the live pruning flag
+	snapshotDisabledValue = []byte("42") // A nonempty value to store the snapshot disabled flag
 )
 
-// State: trie nodes, contract code, preimages, the snapshot and pruning marks.
-var (
-	trieNodes = Table[common.ExtHash, []byte]{
-		name: "trie node", db: StateTrieDB, key: TrieNodeKey, encode: rawBytes, decode: rawBytes,
-	}
-	codes = Table[common.Hash, []byte]{
-		name: "contract code", db: StateTrieDB, key: CodeKey, encode: rawBytes, decode: rawBytes,
-	}
-	legacyCodes = Table[common.Hash, []byte]{
-		name: "contract code (legacy key)", db: StateTrieDB,
-		key:    func(h common.Hash) []byte { return h.Bytes() },
-		encode: rawBytes, decode: rawBytes,
-	}
-	preimages = Table[common.Hash, []byte]{
-		name: "preimage", db: StateTrieDB, key: preimageKey, encode: rawBytes, decode: rawBytes,
-	}
-	accountSnapshots = Table[common.Hash, []byte]{
-		name: "account snapshot", db: SnapshotDB, key: AccountSnapshotKey, encode: rawBytes, decode: rawBytes,
-	}
-	storageSnapshots = Table[[2]common.Hash, []byte]{
-		name: "storage snapshot", db: SnapshotDB,
-		key:    func(k [2]common.Hash) []byte { return StorageSnapshotKey(k[0], k[1]) },
-		encode: rawBytes, decode: rawBytes,
-	}
-	snapshotRoot = Table[struct{}, common.Hash]{
-		name: "snapshot root", db: SnapshotDB, key: fixedKey(snapshotRootKey), encode: encodeHash, decode: decodeExactHash,
-	}
-	snapshotJournal = Table[struct{}, []byte]{
-		name: "snapshot journal", db: SnapshotDB, key: fixedKey(snapshotJournalKey), encode: rawBytes, decode: rawBytes,
-	}
-	snapshotGenerator = Table[struct{}, []byte]{
-		name: "snapshot generator", db: SnapshotDB, key: fixedKey(SnapshotGeneratorKey), encode: rawBytes, decode: rawBytes,
-	}
-	snapshotDisabled = Table[struct{}, struct{}]{
-		name: "snapshot disabled", db: SnapshotDB, key: fixedKey(snapshotDisabledKey), encode: encodeFlag([]byte("42")), decode: decodeFlag,
-	}
-	snapshotRecovery = Table[struct{}, uint64]{
-		name: "snapshot recovery", db: SnapshotDB, key: fixedKey(snapshotRecoveryKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
-	}
-	snapshotSyncStatus = Table[struct{}, []byte]{
-		name: "snapshot sync status", db: SnapshotDB, key: fixedKey(snapshotSyncStatusKey), encode: rawBytes, decode: rawBytes,
-	}
-	pruningEnabled = Table[struct{}, struct{}]{
-		name: "live pruning", db: MiscDB, key: fixedKey(pruningEnabledKey), encode: encodeFlag([]byte("42")), decode: decodeFlag,
-	}
-	pruningMarks = Table[PruningMark, struct{}]{
-		name: "pruning mark", db: MiscDB, key: pruningMarkKey, encode: encodeFlag(pruningMarkValue), decode: decodeFlag,
-	}
-	// lastPrunedBlock holds the number in little endian.
-	lastPrunedBlock = Table[struct{}, []byte]{
-		name: "last pruned block", db: MiscDB, key: fixedKey(lastPrunedBlockNumberKey), encode: rawBytes, decode: rawBytes,
-	}
-	// The snapshot generation writes merkle proof nodes under their hashes.
-	merkleProofNodes = Table[[]byte, []byte]{
-		name: "merkle proof node", db: MiscDB, key: func(k []byte) []byte { return k }, encode: rawBytes, decode: rawBytes,
-	}
-)
+var errValueLength = errors.New("unexpected value length")
 
-// Index: block hash to number, tx lookup entries, sender tx hashes and bloom bits.
-var (
-	headerNumbers = Table[common.Hash, uint64]{
-		name: "hash to number", db: headerDB, key: headerNumberKey, encode: EncodeUint64BE, decode: DecodeUint64BE,
-	}
-	txLookups = Table[common.Hash, *TxLookupEntry]{
-		name: "tx lookup", db: TxLookUpEntryDB, key: TxLookupKey, encode: encodeRLP[*TxLookupEntry], decode: decodeRLPPtr[TxLookupEntry],
-	}
-	senderTxHashes = Table[common.Hash, common.Hash]{
-		name: "sender tx hash", db: MiscDB, key: SenderTxHashToTxHashKey, encode: encodeHash, decode: decodeHash,
-	}
-	// The callers make the keys of bloomBits with BloomBitsKey.
-	bloomBits = Table[[]byte, []byte]{
-		name: "bloom bits", db: MiscDB, key: func(k []byte) []byte { return k }, encode: rawBytes, decode: rawBytes,
-	}
-	validSections = Table[struct{}, []byte]{
-		name: "bloom valid sections", db: MiscDB, key: fixedKey(validSectionKey), encode: rawBytes, decode: rawBytes,
-	}
-	sectionHeads = Table[[]byte, common.Hash]{
-		name: "bloom section head", db: MiscDB, key: sectionHeadKey, encode: encodeHash, decode: decodeHash,
-	}
-)
+func decodeHash(b []byte) (common.Hash, error)       { return common.BytesToHash(b), nil }
+func decodeAddress(b []byte) (common.Address, error) { return common.BytesToAddress(b), nil }
+func decodeString(b []byte) (string, error)          { return string(b), nil }
 
-// Metadata: head markers, progress of background work, the chain config, the
-// database version and directories, legacy governance data and the service
-// chain data.
-var (
-	headHeaderHash = Table[struct{}, common.Hash]{
-		name: "head header", db: headerDB, key: fixedKey(headHeaderKey), encode: encodeHash, decode: decodeHash,
+// decodeExactHash reads only values of exactly the hash length.
+func decodeExactHash(b []byte) (common.Hash, error) {
+	if len(b) != common.HashLength {
+		return common.Hash{}, errValueLength
 	}
-	headBlockHash = Table[struct{}, common.Hash]{
-		name: "head block", db: headerDB, key: fixedKey(headBlockKey), encode: encodeHash, decode: decodeHash,
+	return common.BytesToHash(b), nil
+}
+
+// decodeBigUint64 reads a uint64 stored as big.Int bytes.
+func decodeBigUint64(b []byte) (uint64, error) { return new(big.Int).SetBytes(b).Uint64(), nil }
+
+// decodeUint64BE reads a uint64 stored as 8 bytes, big endian.
+func decodeUint64BE(b []byte) (uint64, error) {
+	if len(b) != 8 {
+		return 0, errValueLength
 	}
-	headBlockBackupHash = Table[struct{}, common.Hash]{
-		name: "head block backup", db: headerDB, key: fixedKey(headBlockBackupKey), encode: encodeHash, decode: decodeHash,
+	return binary.BigEndian.Uint64(b), nil
+}
+
+func encodeReceipt(r *types.Receipt) ([]byte, error) {
+	return rlp.EncodeToBytes((*types.ReceiptForStorage)(r))
+}
+
+func decodeReceipt(b []byte) (*types.Receipt, error) {
+	r := new(types.ReceiptForStorage)
+	if err := rlp.Decode(bytes.NewReader(b), r); err != nil {
+		return nil, err
 	}
-	headFastBlockHash = Table[struct{}, common.Hash]{
-		name: "head fast block", db: headerDB, key: fixedKey(headFastBlockKey), encode: encodeHash, decode: decodeHash,
+	return (*types.Receipt)(r), nil
+}
+
+// encodeReceipts stores the receipts of a block as the RLP list of their
+// storage form.
+func encodeReceipts(receipts types.Receipts) ([]byte, error) {
+	stored := make([]*types.ReceiptForStorage, len(receipts))
+	for i, r := range receipts {
+		stored[i] = (*types.ReceiptForStorage)(r)
 	}
-	headFastBlockBackupHash = Table[struct{}, common.Hash]{
-		name: "head fast block backup", db: headerDB, key: fixedKey(headFastBlockBackupKey), encode: encodeHash, decode: decodeHash,
+	return rlp.EncodeToBytes(stored)
+}
+
+func decodeReceipts(b []byte) (types.Receipts, error) {
+	var stored []*types.ReceiptForStorage
+	if err := rlp.DecodeBytes(b, &stored); err != nil {
+		return nil, err
 	}
-	fastTrieProgress = Table[struct{}, uint64]{
-		name: "fast sync trie progress", db: MiscDB, key: fixedKey(fastTrieProgressKey), encode: encodeBigUint64, decode: decodeBigUint64,
+	receipts := make(types.Receipts, len(stored))
+	for i, r := range stored {
+		receipts[i] = (*types.Receipt)(r)
 	}
-	databaseVersion = Table[struct{}, uint64]{
-		name: "database version", db: MiscDB, key: fixedKey(databaseVerisionKey), encode: encodeRLP[uint64], decode: decodeRLP[uint64],
+	return receipts, nil
+}
+
+func decodeRLP[V any](b []byte) (V, error) {
+	var v V
+	err := rlp.DecodeBytes(b, &v)
+	return v, err
+}
+
+// decodeRLPPtr decodes into a new V.
+func decodeRLPPtr[V any](b []byte) (*V, error) {
+	v := new(V)
+	if err := rlp.Decode(bytes.NewReader(b), v); err != nil {
+		return nil, err
 	}
-	databaseDirs = Table[DBEntryType, string]{
-		name: "database directory", db: MiscDB,
-		key:    func(e DBEntryType) []byte { return databaseDirKey(uint64(e)) },
-		encode: encodeString, decode: decodeString,
+	return v, nil
+}
+
+// decodeJSONPtr decodes into a new V.
+func decodeJSONPtr[V any](b []byte) (*V, error) {
+	v := new(V)
+	if err := json.Unmarshal(b, v); err != nil {
+		return nil, err
 	}
-	migrationStatus = Table[struct{}, uint64]{
-		name: "state trie migration", db: MiscDB, key: fixedKey(migrationStatusKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
-	}
-	migrationOldDBPath = Table[struct{}, string]{
-		name: "old state trie path", db: MiscDB, key: fixedKey(migrationOldDBPathKey), encode: encodeString, decode: decodeString,
-	}
-	chainConfigs = Table[common.Hash, *params.ChainConfig]{
-		name: "chain config", db: MiscDB, key: configKey, encode: encodeJSON[*params.ChainConfig], decode: decodeJSONPtr[params.ChainConfig],
-	}
-	badBlocks = Table[struct{}, []byte]{
-		name: "bad blocks", db: MiscDB, key: fixedKey(badBlockKey), encode: rawBytes, decode: rawBytes,
-	}
-	istanbulSnapshots = Table[common.Hash, []byte]{
-		name: "istanbul snapshot (legacy)", db: MiscDB, key: snapshotKey, encode: rawBytes, decode: rawBytes,
-	}
-	governances = Table[uint64, []byte]{
-		name: "governance (legacy)", db: MiscDB,
-		key:    func(n uint64) []byte { return makeKey(governancePrefix, n) },
-		encode: rawBytes, decode: rawBytes,
-	}
-	governanceIdxHistory = Table[struct{}, []byte]{
-		name: "governance index (legacy)", db: MiscDB, key: fixedKey(governanceHistoryKey), encode: rawBytes, decode: rawBytes,
-	}
-	governanceState = Table[struct{}, []byte]{
-		name: "governance state (legacy)", db: MiscDB, key: fixedKey(governanceStateKey), encode: rawBytes, decode: rawBytes,
-	}
-	childChainTxHashes = Table[common.Hash, common.Hash]{
-		name: "anchoring tx", db: bridgeServiceDB, key: childChainTxHashKey, encode: encodeHash, decode: decodeHash,
-	}
-	lastIndexedBlock = Table[struct{}, uint64]{
-		name: "last indexed block", db: bridgeServiceDB, key: fixedKey(lastIndexedBlockKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
-	}
-	anchoredBlock = Table[struct{}, uint64]{
-		name: "last anchored block", db: bridgeServiceDB, key: fixedKey(lastServiceChainTxReceiptKey), encode: EncodeUint64BE, decode: DecodeUint64BE,
-	}
-	receiptsFromParentChain = Table[common.Hash, *types.Receipt]{
-		name: "receipt from parent chain", db: bridgeServiceDB, key: receiptFromParentChainKey, encode: encodeReceipt, decode: decodeReceipt,
-	}
-	handleTxHashes = Table[common.Hash, common.Hash]{
-		name: "handle value transfer tx", db: bridgeServiceDB, key: valueTransferTxHashKey, encode: encodeHash, decode: decodeHash,
-	}
-	parentOperatorFeePayer = Table[struct{}, common.Address]{
-		name: "parent operator fee payer", db: bridgeServiceDB, key: fixedKey(parentOperatorFeePayerPrefix), encode: encodeAddress, decode: decodeAddress,
-	}
-	childOperatorFeePayer = Table[struct{}, common.Address]{
-		name: "child operator fee payer", db: bridgeServiceDB, key: fixedKey(childOperatorFeePayerPrefix), encode: encodeAddress, decode: decodeAddress,
-	}
-)
+	return v, nil
+}
