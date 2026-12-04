@@ -1,10 +1,8 @@
 # blockchain/state
 
-This package runs transactions on the state of a block, and keeps the states of the blocks the chain writes so that they can be opened again. The state trie itself, how its nodes are encoded, hashed, cached and written, is [`storage/statedb`](../../storage/statedb); this package decides which states are kept as tries: when the nodes of a state are flushed to disk, when they leave memory, and when they are pruned.
+This package runs transactions on the state of a block, and keeps the states of the blocks the chain writes so that they can be opened again.
 
-## State
-
-`state(N, key)` is the value of `key` after block `N`.
+The writes of `state(N)` make `state(N+1)`. It has three keys, each defined as `state(N, key)`:
 
 ```
 state(0, key) = the genesis value of key
@@ -21,31 +19,26 @@ state(N, key) = the value block N set, if block N changed key
 
 ## StateDB
 
-`StateDB` holds `state(N)`: its getters are `state(N, key)`, and its writes make `state(N+1)`. It reads from and writes to the [data structures](#data-structures).
+`StateDB` holds `state(N)`. Each key is read and written through three layers:
 
-- **Reader.** The [snapshot](#snapshot), or on a history node, for a block without its trie, the [BAL](#bal) history; `Open` sets which. What the reader does not serve is read from the [state trie](#state-trie). A state opened from the BAL history has no trie (`NewReadOnly`): it cannot be hashed, committed, proved or iterated.
-- **Writes.** Made by running txs, or by applying a BAL: `ApplyBAL` sets the last values of a BAL, `ApplyBALBefore(k)` those of the indices below `k`. Each change goes to the journal, so a reverted call or tx is undone. `Finalise`, at the end of each tx, writes the changes to the tries in memory, unhashed, and clears the journal; `IntermediateRoot` hashes them; `Commit` writes the trie nodes to the trie database in memory, and the `Manager` decides when they go to disk ([Block processing](#block-processing)).
-- **BAL recording.** After `StartBAL`, reads are recorded as they happen and writes at the end of each index. The reads of a dropped tx are dropped, so a block producer and a validator record the same BAL.
+| | Account | Storage | Code |
+|---|---|---|---|
+| **cache** | `account` | `dirtyStorage`, `originStorage` | `code` |
+| **reader** | snapshot or BAL | snapshot or BAL | BAL only |
+| **store** | account trie | storage trie | `statetrie` DB, by code hash |
 
-The cache is one `stateObject` per account touched, in `stateObjects[addr]`.
+- **Layers.** A read goes down until a layer has the key; a write stays in the cache until `Finalise` and `Commit` move it down.
+- **Cache.** One `stateObject` per account touched. `dirtyStorage` holds the slots the current tx changed, `originStorage` the slots read, at their values at the start of the tx.
+- **Reader.** The [snapshot](#snapshot), or on a history node, for a block without its trie, the [BAL](#bal) history; `Open` picks one. From the BAL history an account is put together from its last whole record and its last balance, nonce and code changes.
+- **Store.** The [state trie](#state-trie), and code apart from it. A state opened from the BAL history has no store (`NewReadOnly`): it cannot be hashed, committed, proved or iterated.
 
-### Account
+Life of a `StateDB`:
 
-- **Cache**: `account`; and `selfDestructed`, `deleted`, `created`, what the current tx did to it.
-- **Read**: `account` → the reader (snapshot: `"a" || keccak(addr)`; BAL: the whole account record, with the balance, nonce and code looked up apart) → the account trie, `keccak(addr)`.
-- **Write**: `SetBalance`, `SetNonce`, ... → `account` → `Finalise`: the account trie leaf, or its deletion → `Commit`: account trie nodes to the trie database, in memory.
-
-### Storage
-
-- **Cache**: `dirtyStorage`, the slots the current tx changed; `originStorage`, the slots read, at their values at the start of the tx; `storageTrie`, opened from the storage root when first needed.
-- **Read**: `dirtyStorage` → `originStorage` → the reader (snapshot: `"o" || keccak(addr) || keccak(slot)`; BAL: the last change of the slot) → the storage trie, `keccak(slot)`.
-- **Write**: `SetState` → `dirtyStorage` → `Finalise`: the storage trie leaf, and `originStorage` → `IntermediateRoot`: the new storage root into the account → `Commit`: storage trie nodes to the trie database, in memory.
-
-### Code
-
-- **Cache**: `code`, and `dirtyCode`, whether it changed.
-- **Read**: `code` → the reader (snapshot: none; BAL: the last code change) → `ContractCode(codeHash)`, from the `statetrie` database.
-- **Write**: `SetCode` → `code` and the code hash in `account` → `Finalise`: the code hash in the account trie leaf → `Commit`: `WriteCode` to the `statetrie` database, on disk.
+1. **Open**: picks the reader.
+2. **Set**: changes the cache. Each change goes to the journal, so a reverted call or tx is undone. After `StartBAL`, reads and writes are recorded in the BAL.
+3. **Finalise**, at the end of each tx: the changed slots and accounts into the trie leaves, in memory and unhashed. The journal is cleared.
+4. **IntermediateRoot**: hashes the tries, puts the new storage roots in the accounts, and returns the state root.
+5. **Commit**: the trie nodes to the trie database, in memory; the code to the `statetrie` database, on disk; a new diff layer to the snapshot. When the nodes go to disk is the `Manager`'s call ([Block processing](#block-processing)).
 
 ## Data structures
 
@@ -65,6 +58,7 @@ The state trie of block `N` is one account trie, and one storage trie for each a
 
 How the tries are kept:
 
+- **Implementation.** The tries themselves, how their nodes are encoded, hashed, cached and written, are [`storage/statedb`](../../storage/statedb). This package decides which states are kept as tries: when their nodes are flushed to disk, leave memory, and are pruned.
 - **Separate instances.** A trie reads a leaf value as plain bytes, so the account trie never leads to a storage trie; `StateDB` decodes the account and opens its storage trie from the storage root.
 - **One store.** The nodes of every trie of every block are in the `statetrie` database under their hashes, shared between blocks where unchanged; a root is found only in its header.
 
@@ -103,12 +97,13 @@ How it is kept:
 
 - **Stored.** On a history node only: the writes and the reads of each block apart, in the `bal` database and, once old, the block freezer. The reads are skipped with `--bal.skip-reads`.
 - **Indexed.** On a history node, by field: for each balance, nonce, code, whole account, deletion and slot, the blocks that changed it.
+- **Recorded.** A `StateDB` records the BAL of the block it runs after `StartBAL`: reads as they happen, writes at the end of each index. The reads of a dropped tx are dropped, so a block producer and a validator record the same BAL.
 - **Checked.** On this branch the header does not commit to the BAL; a BAL from a peer is checked against the BAL hash chain (see [History node](#history-node)).
 
 What it gives:
 
-- **The next state.** `state(N)` is `state(N-1)` with the last value of each write of block `N`.
-- **The state inside a block.** The writes below index `k` give the state before the tx at index `k`, for tracing.
+- **The next state.** `state(N)` is `state(N-1)` with the last value of each write of block `N` (`ApplyBAL`).
+- **The state inside a block.** The writes below index `k` give the state before the tx at index `k`, for tracing (`ApplyBALBefore(k)`).
 - **A past state.** On a history node, `state(N, key)` is the last write to `key` at or before `N`, one seek in the index, or the base value if none.
 
 ## Manager
