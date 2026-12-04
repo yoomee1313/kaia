@@ -176,7 +176,7 @@ func (dl *diskLayer) AccountIterator(seek common.Hash) AccountIterator {
 	pos := common.TrimRightZeroes(seek[:])
 	return &diskAccountIterator{
 		layer: dl,
-		it:    dl.diskdb.NewSnapshotDBIterator(database.SnapshotAccountPrefix, pos),
+		it:    openTables(dl.diskdb).accounts.NewIterator(nil, pos),
 	}
 }
 
@@ -193,7 +193,7 @@ func (it *diskAccountIterator) Next() bool {
 			it.it = nil
 			return false
 		}
-		if len(it.it.Key()) == len(database.SnapshotAccountPrefix)+common.HashLength {
+		if len(it.it.Key()) == common.HashLength {
 			break
 		}
 	}
@@ -349,7 +349,7 @@ func (dl *diskLayer) StorageIterator(account common.Hash, seek common.Hash) (Sto
 	return &diskStorageIterator{
 		layer:   dl,
 		account: account,
-		it:      dl.diskdb.NewSnapshotDBIterator(append(database.SnapshotStoragePrefix, account.Bytes()...), pos),
+		it:      openTables(dl.diskdb).storages.NewIterator(account.Bytes(), pos),
 	}, false
 }
 
@@ -366,7 +366,7 @@ func (it *diskStorageIterator) Next() bool {
 			it.it = nil
 			return false
 		}
-		if len(it.it.Key()) == len(database.SnapshotStoragePrefix)+common.HashLength+common.HashLength {
+		if len(it.it.Key()) == 2*common.HashLength {
 			break
 		}
 	}

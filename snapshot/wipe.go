@@ -31,22 +31,22 @@ import (
 	"github.com/rcrowley/go-metrics"
 )
 
-// wipeKeyRange deletes a range of keys from the database starting with prefix
-// and having a specific total key length. The start and limit is optional for
+// wipeKeyRange deletes a range of keys of table id starting with prefix and
+// having a specific key length, both without the prefix of the table. The start and limit is optional for
 // specifying a particular key range for deletion.
 //
 // Origin is included for wiping and limit is excluded if they are specified.
-func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []byte, limit []byte, keylen int, meter metrics.Meter, report bool) error {
+func wipeKeyRange(db database.Tables, id database.TableID, kind string, prefix []byte, origin []byte, limit []byte, keylen int, meter metrics.Meter, report bool) error {
 	// Batch deletions together to avoid holding an iterator for too long
 	var (
-		batch = db.NewSnapshotDBBatch()
+		batch = db.NewTablesBatch(id)
 		items int
 	)
 	defer batch.Release()
 	// Iterate over the key-range and delete all of them
 	start, logged := time.Now(), time.Now()
 
-	it := db.NewSnapshotDBIterator(prefix, origin)
+	it := db.Table(id).NewIterator(prefix, origin)
 	var stop []byte
 	if limit != nil {
 		stop = append(prefix, limit...)
@@ -64,7 +64,7 @@ func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []by
 			break
 		}
 		// Delete the key and periodically recreate the batch and iterator
-		batch.Delete(key)
+		batch.Table(id).Delete(key)
 		items++
 
 		if items%10000 == 0 {
@@ -75,7 +75,7 @@ func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []by
 			}
 			batch.Reset()
 			seekPos := key[len(prefix):]
-			it = db.NewSnapshotDBIterator(prefix, seekPos)
+			it = db.Table(id).NewIterator(prefix, seekPos)
 
 			if time.Since(logged) > 8*time.Second && report {
 				logger.Info("Deleting state snapshot leftovers", "kind", kind, "wiped", items, "elapsed", common.PrettyDuration(time.Since(start)))

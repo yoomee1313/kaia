@@ -54,6 +54,22 @@ type Tables interface {
 	// of the stored keys; it adds and strips the prefix and suffix of the
 	// table.
 	Table(id TableID) Database
+
+	// NewTablesBatch returns a batch that writes the given tables at once. The
+	// tables must be in one directory.
+	NewTablesBatch(ids ...TableID) TablesBatch
+}
+
+// TablesBatch writes several tables of one directory at once.
+type TablesBatch interface {
+	// Table returns the writer of table id in the batch. It panics if the
+	// table is in another directory.
+	Table(id TableID) KeyValueWriter
+
+	ValueSize() int
+	Write() error
+	Reset()
+	Release()
 }
 
 type DBManager interface {
@@ -202,41 +218,6 @@ type DBManager interface {
 
 	ReadChainConfig(hash common.Hash) (*params.ChainConfig, error)
 	WriteChainConfig(hash common.Hash, cfg *params.ChainConfig)
-
-	// from accessors_snapshot.go
-	ReadSnapshotJournal() []byte
-	WriteSnapshotJournal(journal []byte)
-	DeleteSnapshotJournal()
-
-	ReadSnapshotGenerator() []byte
-	DeleteSnapshotGenerator()
-
-	ReadSnapshotDisabled() bool
-	WriteSnapshotDisabled()
-	DeleteSnapshotDisabled()
-
-	ReadSnapshotRecoveryNumber() *uint64
-	WriteSnapshotRecoveryNumber(number uint64)
-	DeleteSnapshotRecoveryNumber()
-
-	ReadSnapshotSyncStatus() []byte
-	WriteSnapshotSyncStatus(status []byte)
-
-	ReadSnapshotRoot() common.Hash
-	WriteSnapshotRoot(root common.Hash)
-	DeleteSnapshotRoot()
-
-	ReadAccountSnapshot(hash common.Hash) []byte
-	WriteAccountSnapshot(hash common.Hash, entry []byte)
-	DeleteAccountSnapshot(hash common.Hash)
-
-	ReadStorageSnapshot(accountHash, storageHash common.Hash) []byte
-	WriteStorageSnapshot(accountHash, storageHash common.Hash, entry []byte)
-	DeleteStorageSnapshot(accountHash, storageHash common.Hash)
-
-	NewSnapshotDBIterator(prefix []byte, start []byte) Iterator
-
-	NewSnapshotDBBatch() SnapshotDBBatch
 
 	// cacheManager related functions.
 	ClearHeaderChainCache()
@@ -991,6 +972,19 @@ func (dbm *databaseManager) dirDB(id TableID) kvStore {
 
 func (dbm *databaseManager) Table(id TableID) Database {
 	return &tableDB{dbm: dbm, id: id}
+}
+
+func (dbm *databaseManager) NewTablesBatch(ids ...TableID) TablesBatch {
+	if len(ids) == 0 {
+		panic("storage: tables batch of no table")
+	}
+	dir := tables[ids[0]].db
+	for _, id := range ids[1:] {
+		if tables[id].db != dir {
+			panic(fmt.Sprintf("storage: tables batch of %s and %s in different directories", tables[ids[0]].name, tables[id].name))
+		}
+	}
+	return &tablesBatch{Batch: dbm.dirDB(ids[0]).NewBatch(), dir: dir}
 }
 
 // get, has, put and del read and write table id like its Table, with ok false
@@ -2198,165 +2192,6 @@ func (dbm *databaseManager) WriteChainConfig(hash common.Hash, cfg *params.Chain
 	}
 }
 
-// ReadSnapshotJournal retrieves the serialized in-memory diff layers saved at
-// the last shutdown. The blob is expected to be max a few 10s of megabytes.
-func (dbm *databaseManager) ReadSnapshotJournal() []byte {
-	data, _, _ := dbm.get(snapshotJournal, nil)
-	return data
-}
-
-// WriteSnapshotJournal stores the serialized in-memory diff layers to save at
-// shutdown. The blob is expected to be max a few 10s of megabytes.
-func (dbm *databaseManager) WriteSnapshotJournal(journal []byte) {
-	if err := dbm.put(snapshotJournal, nil, journal); err != nil {
-		logger.Crit("Failed to store snapshot journal", "err", err)
-	}
-}
-
-// DeleteSnapshotJournal deletes the serialized in-memory diff layers saved at
-// the last shutdown
-func (dbm *databaseManager) DeleteSnapshotJournal() {
-	if err := dbm.del(snapshotJournal, nil); err != nil {
-		logger.Crit("Failed to remove snapshot journal", "err", err)
-	}
-}
-
-// ReadSnapshotGenerator retrieves the serialized snapshot generator saved at
-// the last shutdown.
-func (dbm *databaseManager) ReadSnapshotGenerator() []byte {
-	data, _, _ := dbm.get(snapshotGenerator, nil)
-	return data
-}
-
-// DeleteSnapshotGenerator deletes the serialized snapshot generator saved at
-// the last shutdown
-func (dbm *databaseManager) DeleteSnapshotGenerator() {
-	if err := dbm.del(snapshotGenerator, nil); err != nil {
-		logger.Crit("Failed to remove snapshot generator", "err", err)
-	}
-}
-
-// ReadSnapshotDisabled retrieves if the snapshot maintenance is disabled.
-func (dbm *databaseManager) ReadSnapshotDisabled() bool {
-	disabled, _ := dbm.has(snapshotDisabled, nil)
-	return disabled
-}
-
-// WriteSnapshotDisabled stores the snapshot pause flag.
-func (dbm *databaseManager) WriteSnapshotDisabled() {
-	if err := dbm.put(snapshotDisabled, nil, snapshotDisabledValue); err != nil {
-		logger.Crit("Failed to store snapshot disabled flag", "err", err)
-	}
-}
-
-// DeleteSnapshotDisabled deletes the flag keeping the snapshot maintenance disabled.
-func (dbm *databaseManager) DeleteSnapshotDisabled() {
-	if err := dbm.del(snapshotDisabled, nil); err != nil {
-		logger.Crit("Failed to remove snapshot disabled flag", "err", err)
-	}
-}
-
-// ReadSnapshotRecoveryNumber retrieves the block number of the last persisted
-// snapshot layer.
-func (dbm *databaseManager) ReadSnapshotRecoveryNumber() *uint64 {
-	number, ok, _ := read(dbm, snapshotRecovery, nil, decodeUint64BE)
-	if !ok {
-		return nil
-	}
-	return &number
-}
-
-// WriteSnapshotRecoveryNumber stores the block number of the last persisted
-// snapshot layer.
-func (dbm *databaseManager) WriteSnapshotRecoveryNumber(number uint64) {
-	if err := dbm.put(snapshotRecovery, nil, common.Int64ToByteBigEndian(number)); err != nil {
-		logger.Crit("Failed to store snapshot recovery number", "err", err)
-	}
-}
-
-// DeleteSnapshotRecoveryNumber deletes the block number of the last persisted
-// snapshot layer.
-func (dbm *databaseManager) DeleteSnapshotRecoveryNumber() {
-	if err := dbm.del(snapshotRecovery, nil); err != nil {
-		logger.Crit("Failed to remove snapshot recovery number", "err", err)
-	}
-}
-
-// ReadSnapshotSyncStatus retrieves the serialized sync status saved at shutdown.
-func (dbm *databaseManager) ReadSnapshotSyncStatus() []byte {
-	data, _, _ := dbm.get(snapshotSyncStatus, nil)
-	return data
-}
-
-// WriteSnapshotSyncStatus stores the serialized sync status to save at shutdown.
-func (dbm *databaseManager) WriteSnapshotSyncStatus(status []byte) {
-	if err := dbm.put(snapshotSyncStatus, nil, status); err != nil {
-		logger.Crit("Failed to store snapshot sync status", "err", err)
-	}
-}
-
-// ReadSnapshotRoot retrieves the root of the block whose state is contained in
-// the persisted snapshot.
-func (dbm *databaseManager) ReadSnapshotRoot() common.Hash {
-	root, _, _ := read(dbm, snapshotRoot, nil, decodeExactHash)
-	return root
-}
-
-// WriteSnapshotRoot stores the root of the block whose state is contained in
-// the persisted snapshot.
-func (dbm *databaseManager) WriteSnapshotRoot(root common.Hash) {
-	if err := dbm.put(snapshotRoot, nil, root.Bytes()); err != nil {
-		logger.Crit("Failed to store snapshot root", "err", err)
-	}
-}
-
-// DeleteSnapshotRoot deletes the hash of the block whose state is contained in
-// the persisted snapshot. Since snapshots are not immutable, this  method can
-// be used during updates, so a crash or failure will mark the entire snapshot
-// invalid.
-func (dbm *databaseManager) DeleteSnapshotRoot() {
-	if err := dbm.del(snapshotRoot, nil); err != nil {
-		logger.Crit("Failed to remove snapshot root", "err", err)
-	}
-}
-
-// ReadAccountSnapshot retrieves the snapshot entry of an account trie leaf.
-func (dbm *databaseManager) ReadAccountSnapshot(hash common.Hash) []byte {
-	data, _, _ := dbm.get(accountSnapshots, hash.Bytes())
-	return data
-}
-
-// WriteAccountSnapshot stores the snapshot entry of an account trie leaf.
-func (dbm *databaseManager) WriteAccountSnapshot(hash common.Hash, entry []byte) {
-	writeAccountSnapshot(dbm.getDatabase(SnapshotDB), hash, entry)
-}
-
-// DeleteAccountSnapshot removes the snapshot entry of an account trie leaf.
-func (dbm *databaseManager) DeleteAccountSnapshot(hash common.Hash) {
-	deleteAccountSnapshot(dbm.getDatabase(SnapshotDB), hash)
-}
-
-// ReadStorageSnapshot retrieves the snapshot entry of an storage trie leaf.
-func (dbm *databaseManager) ReadStorageSnapshot(accountHash, storageHash common.Hash) []byte {
-	data, _, _ := dbm.get(storageSnapshots, hashPairKey(accountHash, storageHash))
-	return data
-}
-
-// WriteStorageSnapshot stores the snapshot entry of an storage trie leaf.
-func (dbm *databaseManager) WriteStorageSnapshot(accountHash, storageHash common.Hash, entry []byte) {
-	writeStorageSnapshot(dbm.getDatabase(SnapshotDB), accountHash, storageHash, entry)
-}
-
-// DeleteStorageSnapshot removes the snapshot entry of an storage trie leaf.
-func (dbm *databaseManager) DeleteStorageSnapshot(accountHash, storageHash common.Hash) {
-	deleteStorageSnapshot(dbm.getDatabase(SnapshotDB), accountHash, storageHash)
-}
-
-func (dbm *databaseManager) NewSnapshotDBIterator(prefix []byte, start []byte) Iterator {
-	db := dbm.getDatabase(SnapshotDB)
-	return db.NewIterator(prefix, start)
-}
-
 // ClearHeaderChainCache calls cacheManager.clearHeaderChainCache to flush out caches of HeaderChain.
 func (dbm *databaseManager) ClearHeaderChainCache() {
 	dbm.cm.clearHeaderChainCache()
@@ -2377,177 +2212,4 @@ func (dbm *databaseManager) ReadBlockReceiptsInCache(blockHash common.Hash) type
 
 func (dbm *databaseManager) ReadTxReceiptInCache(txHash common.Hash) *types.Receipt {
 	return dbm.cm.readTxReceiptInCache(txHash)
-}
-
-func (dbm *databaseManager) NewSnapshotDBBatch() SnapshotDBBatch {
-	return &snapshotDBBatch{dbm.NewBatch(SnapshotDB)}
-}
-
-type SnapshotDBBatch interface {
-	Batch
-
-	WriteSnapshotRoot(root common.Hash)
-	DeleteSnapshotRoot()
-
-	WriteAccountSnapshot(hash common.Hash, entry []byte)
-	DeleteAccountSnapshot(hash common.Hash)
-
-	WriteStorageSnapshot(accountHash, storageHash common.Hash, entry []byte)
-	DeleteStorageSnapshot(accountHash, storageHash common.Hash)
-
-	WriteSnapshotJournal(journal []byte)
-	DeleteSnapshotJournal()
-
-	WriteSnapshotGenerator(generator []byte)
-	DeleteSnapshotGenerator()
-
-	WriteSnapshotDisabled()
-	DeleteSnapshotDisabled()
-
-	WriteSnapshotRecoveryNumber(number uint64)
-	DeleteSnapshotRecoveryNumber()
-}
-
-type snapshotDBBatch struct {
-	Batch
-}
-
-func (batch *snapshotDBBatch) WriteSnapshotRoot(root common.Hash) {
-	writeSnapshotRoot(batch, root)
-}
-
-func (batch *snapshotDBBatch) DeleteSnapshotRoot() {
-	deleteSnapshotRoot(batch)
-}
-
-func (batch *snapshotDBBatch) WriteAccountSnapshot(hash common.Hash, entry []byte) {
-	writeAccountSnapshot(batch, hash, entry)
-}
-
-func (batch *snapshotDBBatch) DeleteAccountSnapshot(hash common.Hash) {
-	deleteAccountSnapshot(batch, hash)
-}
-
-func (batch *snapshotDBBatch) WriteStorageSnapshot(accountHash, storageHash common.Hash, entry []byte) {
-	writeStorageSnapshot(batch, accountHash, storageHash, entry)
-}
-
-func (batch *snapshotDBBatch) DeleteStorageSnapshot(accountHash, storageHash common.Hash) {
-	deleteStorageSnapshot(batch, accountHash, storageHash)
-}
-
-func (batch *snapshotDBBatch) WriteSnapshotJournal(journal []byte) {
-	writeSnapshotJournal(batch, journal)
-}
-
-func (batch *snapshotDBBatch) DeleteSnapshotJournal() {
-	deleteSnapshotJournal(batch)
-}
-
-func (batch *snapshotDBBatch) WriteSnapshotGenerator(generator []byte) {
-	writeSnapshotGenerator(batch, generator)
-}
-
-func (batch *snapshotDBBatch) DeleteSnapshotGenerator() {
-	deleteSnapshotGenerator(batch)
-}
-
-func (batch *snapshotDBBatch) WriteSnapshotDisabled() {
-	writeSnapshotDisabled(batch)
-}
-
-func (batch *snapshotDBBatch) DeleteSnapshotDisabled() {
-	deleteSnapshotDisabled(batch)
-}
-
-func (batch *snapshotDBBatch) WriteSnapshotRecoveryNumber(number uint64) {
-	writeSnapshotRecoveryNumber(batch, number)
-}
-
-func (batch *snapshotDBBatch) DeleteSnapshotRecoveryNumber() {
-	deleteSnapshotRecoveryNumber(batch)
-}
-
-func writeSnapshotRoot(db KeyValueWriter, root common.Hash) {
-	if err := putIn(db, snapshotRoot, nil, root.Bytes()); err != nil {
-		logger.Crit("Failed to store snapshot root", "err", err)
-	}
-}
-
-func deleteSnapshotRoot(db KeyValueWriter) {
-	if err := deleteIn(db, snapshotRoot, nil); err != nil {
-		logger.Crit("Failed to remove snapshot root", "err", err)
-	}
-}
-
-func writeAccountSnapshot(db KeyValueWriter, hash common.Hash, entry []byte) {
-	if err := putIn(db, accountSnapshots, hash.Bytes(), entry); err != nil {
-		logger.Crit("Failed to store account snapshot", "err", err)
-	}
-}
-
-func deleteAccountSnapshot(db KeyValueWriter, hash common.Hash) {
-	if err := deleteIn(db, accountSnapshots, hash.Bytes()); err != nil {
-		logger.Crit("Failed to delete account snapshot", "err", err)
-	}
-}
-
-func writeStorageSnapshot(db KeyValueWriter, accountHash, storageHash common.Hash, entry []byte) {
-	if err := putIn(db, storageSnapshots, hashPairKey(accountHash, storageHash), entry); err != nil {
-		logger.Crit("Failed to store storage snapshot", "err", err)
-	}
-}
-
-func deleteStorageSnapshot(db KeyValueWriter, accountHash, storageHash common.Hash) {
-	if err := deleteIn(db, storageSnapshots, hashPairKey(accountHash, storageHash)); err != nil {
-		logger.Crit("Failed to delete storage snapshot", "err", err)
-	}
-}
-
-func writeSnapshotJournal(db KeyValueWriter, journal []byte) {
-	if err := putIn(db, snapshotJournal, nil, journal); err != nil {
-		logger.Crit("Failed to store snapshot journal", "err", err)
-	}
-}
-
-func deleteSnapshotJournal(db KeyValueWriter) {
-	if err := deleteIn(db, snapshotJournal, nil); err != nil {
-		logger.Crit("Failed to remove snapshot journal", "err", err)
-	}
-}
-
-func writeSnapshotGenerator(db KeyValueWriter, generator []byte) {
-	if err := putIn(db, snapshotGenerator, nil, generator); err != nil {
-		logger.Crit("Failed to store snapshot generator", "err", err)
-	}
-}
-
-func deleteSnapshotGenerator(db KeyValueWriter) {
-	if err := deleteIn(db, snapshotGenerator, nil); err != nil {
-		logger.Crit("Failed to remove snapshot generator", "err", err)
-	}
-}
-
-func writeSnapshotDisabled(db KeyValueWriter) {
-	if err := putIn(db, snapshotDisabled, nil, snapshotDisabledValue); err != nil {
-		logger.Crit("Failed to store snapshot disabled flag", "err", err)
-	}
-}
-
-func deleteSnapshotDisabled(db KeyValueWriter) {
-	if err := deleteIn(db, snapshotDisabled, nil); err != nil {
-		logger.Crit("Failed to remove snapshot disabled flag", "err", err)
-	}
-}
-
-func writeSnapshotRecoveryNumber(db KeyValueWriter, number uint64) {
-	if err := putIn(db, snapshotRecovery, nil, common.Int64ToByteBigEndian(number)); err != nil {
-		logger.Crit("Failed to store snapshot recovery number", "err", err)
-	}
-}
-
-func deleteSnapshotRecoveryNumber(db KeyValueWriter) {
-	if err := deleteIn(db, snapshotRecovery, nil); err != nil {
-		logger.Crit("Failed to remove snapshot recovery number", "err", err)
-	}
 }

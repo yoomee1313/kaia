@@ -42,6 +42,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/networks/p2p/msgrate"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"golang.org/x/crypto/sha3"
@@ -439,11 +440,11 @@ type Syncer struct {
 	bytecodeHealDups   uint64             // Number of bytecodes already processed
 	bytecodeHealNops   uint64             // Number of bytecodes not requested
 
-	stateWriter        database.SnapshotDBBatch // Shared batch writer used for persisting raw states
-	accountHealed      uint64                   // Number of accounts downloaded during the healing stage
-	accountHealedBytes common.StorageSize       // Number of raw account bytes persisted to disk during the healing stage
-	storageHealed      uint64                   // Number of storage slots downloaded during the healing stage
-	storageHealedBytes common.StorageSize       // Number of raw storage bytes persisted to disk during the healing stage
+	stateWriter        *snapshot.Batch    // Shared batch writer used for persisting raw states
+	accountHealed      uint64             // Number of accounts downloaded during the healing stage
+	accountHealedBytes common.StorageSize // Number of raw account bytes persisted to disk during the healing stage
+	storageHealed      uint64             // Number of storage slots downloaded during the healing stage
+	storageHealedBytes common.StorageSize // Number of raw storage bytes persisted to disk during the healing stage
 
 	startTime time.Time // Time instance when snapshot sync started
 	logTime   time.Time // Time instance when status was last reported
@@ -477,7 +478,7 @@ func NewSyncer(db database.DBManager) *Syncer {
 
 		trienodeHealReqs: make(map[uint64]*trienodeHealRequest),
 		bytecodeHealReqs: make(map[uint64]*bytecodeHealRequest),
-		stateWriter:      db.NewSnapshotDBBatch(),
+		stateWriter:      snapshot.NewBatch(db),
 
 		extProgress: new(SyncProgress),
 	}
@@ -695,7 +696,7 @@ func (s *Syncer) Sync(root common.Hash, cancel chan struct{}) error {
 func (s *Syncer) loadSyncStatus() {
 	var progress SyncProgress
 
-	if status := s.db.ReadSnapshotSyncStatus(); status != nil {
+	if status := snapshot.ReadSyncStatus(s.db); status != nil {
 		if err := json.Unmarshal(status, &progress); err != nil {
 			logger.Error("Failed to decode snap sync status", "err", err)
 		} else {
@@ -803,7 +804,7 @@ func (s *Syncer) saveSyncStatus() {
 	if err != nil {
 		panic(err) // This can only fail during implementation
 	}
-	s.db.WriteSnapshotSyncStatus(status)
+	snapshot.WriteSyncStatus(s.db, status)
 }
 
 // Progress returns the snap sync status statistics.
@@ -1874,7 +1875,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 	if res.subTask != nil {
 		res.subTask.req = nil
 	}
-	batch := s.db.NewSnapshotDBBatch()
+	batch := snapshot.NewBatch(s.db)
 	defer batch.Release()
 	var (
 		slots           int
@@ -2022,7 +2023,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 		// snapshot generation.
 		for j := 0; j < len(res.hashes[i]); j++ {
 			batch.WriteStorageSnapshot(accountHash, res.hashes[i][j], res.slots[i][j])
-			s.storageBytes += common.StorageSize(len(database.StorageSnapshotKey(accountHash, res.hashes[i][j])) + len(res.slots[i][j]))
+			s.storageBytes += common.StorageSize(1 + 2*common.HashLength + len(res.slots[i][j]))
 
 			// If we're storing large contracts, generate the trie nodes
 			// on the fly to not trash the gluing points
@@ -2158,7 +2159,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 	// snapshot generation.
 	oldAccountBytes := s.accountBytes
 
-	batch := s.db.NewSnapshotDBBatch()
+	batch := snapshot.NewBatch(s.db)
 	defer batch.Release()
 	for i, hash := range res.hashes {
 		if task.needCode[i] || task.needState[i] {
@@ -2170,7 +2171,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 			logger.Error("Failed to encode account")
 		}
 		batch.WriteAccountSnapshot(hash, bytes)
-		s.accountBytes += common.StorageSize(len(database.AccountSnapshotKey(hash)) + len(bytes))
+		s.accountBytes += common.StorageSize(1 + common.HashLength + len(bytes))
 
 		// If the task is complete, drop it into the trie to generate
 		// account trie nodes for it

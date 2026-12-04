@@ -123,3 +123,26 @@ func TestCheckTables(t *testing.T) {
 	assert.Error(t, checkTables([]table{a, none}, nil, nil), "no prefix")
 	assert.NoError(t, checkTables([]table{a, none}, []TableID{1}, nil), "unprefixed")
 }
+
+func TestTablesBatch(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	var hash common.Hash
+
+	batch := dbm.NewTablesBatch(AccountSnapshots, SnapshotRoot)
+	require.NoError(t, batch.Table(AccountSnapshots).Put(hash[:], []byte{1}))
+	require.NoError(t, batch.Table(SnapshotRoot).Put(nil, hash[:]))
+	_, err := dbm.Table(SnapshotRoot).Get(nil)
+	assert.ErrorIs(t, err, dataNotFoundErr, "not written before Write")
+	require.NoError(t, batch.Write())
+
+	v, err := dbm.Table(AccountSnapshots).Get(hash[:])
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1}, v)
+	v, err = dbm.Table(SnapshotRoot).Get(nil)
+	require.NoError(t, err)
+	assert.Equal(t, hash[:], v)
+
+	// tables of another directory
+	assert.Panics(t, func() { dbm.NewTablesBatch(AccountSnapshots, headers) })
+	assert.Panics(t, func() { batch.Table(headers) })
+}

@@ -42,14 +42,6 @@ const (
 	codes
 	legacyCodes
 	preimages
-	accountSnapshots
-	storageSnapshots
-	snapshotRoot
-	snapshotJournal
-	snapshotGenerator
-	snapshotDisabled
-	snapshotRecovery
-	snapshotSyncStatus
 	pruningEnabled
 	pruningMarks
 	lastPrunedBlock
@@ -104,6 +96,14 @@ const (
 	HandleTxHashes
 	ParentOperatorFeePayer
 	ChildOperatorFeePayer
+	AccountSnapshots
+	StorageSnapshots
+	SnapshotRoot
+	SnapshotJournal
+	SnapshotGenerator
+	SnapshotDisabled
+	SnapshotRecovery
+	SnapshotSyncStatus
 
 	tableIDSize // the number of tables; keep last
 )
@@ -155,22 +155,14 @@ var tables = [tableIDSize]table{
 	bodies:           {"body", "storage", BodyDB, string(blockBodyPrefix), "", layoutNumberHash},
 	receipts:         {"receipts", "storage", ReceiptsDB, string(blockReceiptsPrefix), "", layoutNumberHash},
 
-	trieNodes:          {"trie node", "storage", StateTrieDB, "", "", layoutRaw},
-	codes:              {"contract code", "storage", StateTrieDB, string(codePrefix), "", layoutHash},
-	legacyCodes:        {"contract code (legacy key)", "storage", StateTrieDB, "", "", layoutHash},
-	preimages:          {"preimage", "storage", StateTrieDB, string(preimagePrefix), "", layoutHash},
-	accountSnapshots:   {"account snapshot", "storage", SnapshotDB, string(SnapshotAccountPrefix), "", layoutHash},
-	storageSnapshots:   {"storage snapshot", "storage", SnapshotDB, string(SnapshotStoragePrefix), "", layoutRaw},
-	snapshotRoot:       {"snapshot root", "storage", SnapshotDB, string(snapshotRootKey), "", layoutFixed},
-	snapshotJournal:    {"snapshot journal", "storage", SnapshotDB, string(snapshotJournalKey), "", layoutFixed},
-	snapshotGenerator:  {"snapshot generator", "storage", SnapshotDB, string(SnapshotGeneratorKey), "", layoutFixed},
-	snapshotDisabled:   {"snapshot disabled", "storage", SnapshotDB, string(snapshotDisabledKey), "", layoutFixed},
-	snapshotRecovery:   {"snapshot recovery", "storage", SnapshotDB, string(snapshotRecoveryKey), "", layoutFixed},
-	snapshotSyncStatus: {"snapshot sync status", "storage", SnapshotDB, string(snapshotSyncStatusKey), "", layoutFixed},
-	pruningEnabled:     {"live pruning", "storage", MiscDB, string(pruningEnabledKey), "", layoutFixed},
-	pruningMarks:       {"pruning mark", "storage", MiscDB, string(pruningMarkPrefix), "", layoutRaw},
-	lastPrunedBlock:    {"last pruned block", "storage", MiscDB, string(lastPrunedBlockNumberKey), "", layoutFixed},
-	merkleProofNodes:   {"merkle proof node", "storage", MiscDB, "", "", layoutRaw},
+	trieNodes:        {"trie node", "storage", StateTrieDB, "", "", layoutRaw},
+	codes:            {"contract code", "storage", StateTrieDB, string(codePrefix), "", layoutHash},
+	legacyCodes:      {"contract code (legacy key)", "storage", StateTrieDB, "", "", layoutHash},
+	preimages:        {"preimage", "storage", StateTrieDB, string(preimagePrefix), "", layoutHash},
+	pruningEnabled:   {"live pruning", "storage", MiscDB, string(pruningEnabledKey), "", layoutFixed},
+	pruningMarks:     {"pruning mark", "storage", MiscDB, string(pruningMarkPrefix), "", layoutRaw},
+	lastPrunedBlock:  {"last pruned block", "storage", MiscDB, string(lastPrunedBlockNumberKey), "", layoutFixed},
+	merkleProofNodes: {"merkle proof node", "storage", MiscDB, "", "", layoutRaw},
 
 	headerNumbers:  {"hash to number", "storage", headerDB, string(headerNumberPrefix), "", layoutHash},
 	txLookups:      {"tx lookup", "storage", TxLookUpEntryDB, string(txLookupPrefix), "", layoutHash},
@@ -216,6 +208,14 @@ var tables = [tableIDSize]table{
 	HandleTxHashes:                {"handle value transfer tx", "node/sc", bridgeServiceDB, "vt-tx-hash-key-", "", layoutHash},
 	ParentOperatorFeePayer:        {"parent operator fee payer", "node/sc", bridgeServiceDB, "parentOperatorFeePayer", "", layoutFixed},
 	ChildOperatorFeePayer:         {"child operator fee payer", "node/sc", bridgeServiceDB, "childOperatorFeePayer", "", layoutFixed},
+	AccountSnapshots:              {"account snapshot", "snapshot", SnapshotDB, "a", "", layoutHash},
+	StorageSnapshots:              {"storage snapshot", "snapshot", SnapshotDB, "o", "", layoutRaw},
+	SnapshotRoot:                  {"snapshot root", "snapshot", SnapshotDB, "SnapshotRoot", "", layoutFixed},
+	SnapshotJournal:               {"snapshot journal", "snapshot", SnapshotDB, "SnapshotJournal", "", layoutFixed},
+	SnapshotGenerator:             {"snapshot generator", "snapshot", SnapshotDB, "SnapshotGenerator", "", layoutFixed},
+	SnapshotDisabled:              {"snapshot disabled", "snapshot", SnapshotDB, "SnapshotDisabled", "", layoutFixed},
+	SnapshotRecovery:              {"snapshot recovery", "snapshot", SnapshotDB, "SnapshotRecovery", "", layoutFixed},
+	SnapshotSyncStatus:            {"snapshot sync status", "snapshot", SnapshotDB, "SnapshotSyncStatus", "", layoutFixed},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
@@ -406,6 +406,19 @@ func (b *tableBatch) Delete(key []byte) error     { return deleteIn(b.Batch, b.i
 // Replay replays the batch with the variable parts of the keys.
 func (b *tableBatch) Replay(w KeyValueWriter) error {
 	return b.Batch.Replay(&tableReplayer{w, b.id})
+}
+
+// tablesBatch is the TablesBatch of the tables of directory dir.
+type tablesBatch struct {
+	Batch
+	dir DBEntryType
+}
+
+func (b *tablesBatch) Table(id TableID) KeyValueWriter {
+	if tables[id].db != b.dir {
+		panic(fmt.Sprintf("storage: %s is not in the directory of the batch", tables[id].name))
+	}
+	return &tableBatch{b.Batch, id}
 }
 
 type tableReplayer struct {

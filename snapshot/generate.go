@@ -144,13 +144,13 @@ func generateSnapshot(db database.DBManager, triedb *statedb.Database, cache int
 	// Create a new disk layer with an initialized state marker at zero
 	var (
 		stats     = &generatorStats{start: time.Now()}
-		batch     = db.NewSnapshotDBBatch()
+		batch     = NewBatch(db)
 		genMarker = []byte{} // Initialized but empty!
 	)
 	defer batch.Release()
 
 	batch.WriteSnapshotRoot(root)
-	journalProgress(batch, genMarker, stats)
+	journalProgress(batch.Table(database.SnapshotGenerator), genMarker, stats)
 	if err := batch.Write(); err != nil {
 		logger.Crit("Failed to write initialized state marker", "err", err)
 	}
@@ -199,10 +199,7 @@ func journalProgress(db database.KeyValueWriter, marker []byte, stats *generator
 	}
 	logger.Debug("Journalled generator progress", "progress", logstr)
 
-	// TODO-Kaia-Snapshot refactor the following db write
-	if err := db.Put(database.SnapshotGeneratorKey, blob); err != nil {
-		logger.Crit("Failed to store snapshot generator", "err", err)
-	}
+	writeGenerator(db, blob)
 }
 
 // proofResult contains the output of range proving which can be used
@@ -250,7 +247,7 @@ func (result *proofResult) forEach(callback func(key []byte, val []byte) error) 
 //
 // The proof result will be returned if the range proving is finished, otherwise
 // the error will be returned to abort the entire procedure.
-func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix []byte, kind string, origin []byte, max int, valueConvertFn func([]byte) ([]byte, error)) (*proofResult, error) {
+func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table database.Database, prefix []byte, kind string, origin []byte, max int, valueConvertFn func([]byte) ([]byte, error)) (*proofResult, error) {
 	var (
 		keys     [][]byte
 		vals     [][]byte
@@ -258,7 +255,7 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix 
 		diskMore = false
 	)
 
-	iter := dl.diskdb.NewSnapshotDBIterator(prefix, origin)
+	iter := table.NewIterator(prefix, origin)
 	defer iter.Release()
 
 	start := time.Now()
@@ -389,9 +386,9 @@ type onStateCallback func(key []byte, val []byte, write bool, delete bool) error
 // generateRange generates the state segment with particular prefix. Generation can
 // either verify the correctness of existing state through rangeproof and skip
 // generation, or iterate trie to regenerate state on demand.
-func (dl *diskLayer) generateRange(root common.Hash, prefix []byte, kind string, origin []byte, max int, stats *generatorStats, onState onStateCallback, valueConvertFn func([]byte) ([]byte, error)) (bool, []byte, error) {
+func (dl *diskLayer) generateRange(root common.Hash, table database.Database, prefix []byte, kind string, origin []byte, max int, stats *generatorStats, onState onStateCallback, valueConvertFn func([]byte) ([]byte, error)) (bool, []byte, error) {
 	// Use range prover to check the validity of the flat state in the range
-	result, err := dl.proveRange(stats, root, prefix, kind, origin, max, valueConvertFn)
+	result, err := dl.proveRange(stats, root, table, prefix, kind, origin, max, valueConvertFn)
 	if err != nil {
 		return false, nil, err
 	}
@@ -557,7 +554,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 	}
 
 	var (
-		batch     = dl.diskdb.NewSnapshotDBBatch()
+		batch     = NewBatch(dl.diskdb)
 		logged    = time.Now()
 		accOrigin = common.CopyBytes(accMarker)
 		abort     chan *generatorStats
@@ -580,7 +577,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			// Flush out the batch anyway no matter it's empty or not.
 			// It's possible that all the states are recovered and the
 			// generation indeed makes progress.
-			journalProgress(batch, currentLocation, stats)
+			journalProgress(batch.Table(database.SnapshotGenerator), currentLocation, stats)
 
 			if err := batch.Write(); err != nil {
 				return err
@@ -613,9 +610,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			snapWipedAccountMeter.Mark(1)
 
 			// Ensure that any previous snapshot storage values are cleared
-			prefix := append(database.SnapshotStoragePrefix, accountHash.Bytes()...)
-			keyLen := len(database.SnapshotStoragePrefix) + 2*common.HashLength
-			if err := wipeKeyRange(dl.diskdb, "storage", prefix, nil, nil, keyLen, snapWipedStorageMeter, false); err != nil {
+			if err := wipeKeyRange(dl.diskdb, database.StorageSnapshots, "storage", accountHash.Bytes(), nil, nil, 2*common.HashLength, snapWipedStorageMeter, false); err != nil {
 				return err
 			}
 			snapAccountWriteCounter.Inc(time.Since(start).Nanoseconds())
@@ -654,9 +649,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 		if programAcc == nil {
 			// If the root is empty, we still need to ensure that any previous snapshot
 			// storage values are cleared
-			prefix := append(database.SnapshotStoragePrefix, accountHash.Bytes()...)
-			keyLen := len(database.SnapshotStoragePrefix) + 2*common.HashLength
-			if err := wipeKeyRange(dl.diskdb, "storage", prefix, nil, nil, keyLen, snapWipedStorageMeter, false); err != nil {
+			if err := wipeKeyRange(dl.diskdb, database.StorageSnapshots, "storage", accountHash.Bytes(), nil, nil, 2*common.HashLength, snapWipedStorageMeter, false); err != nil {
 				return err
 			}
 			snapAccountWriteCounter.Inc(time.Since(start).Nanoseconds())
@@ -667,9 +660,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 
 		rootHash := programAcc.GetStorageRoot().Unextend()
 		if rootHash == types.EmptyRootHash {
-			prefix := append(database.SnapshotStoragePrefix, accountHash.Bytes()...)
-			keyLen := len(database.SnapshotStoragePrefix) + 2*common.HashLength
-			if err := wipeKeyRange(dl.diskdb, "storage", prefix, nil, nil, keyLen, snapWipedStorageMeter, false); err != nil {
+			if err := wipeKeyRange(dl.diskdb, database.StorageSnapshots, "storage", accountHash.Bytes(), nil, nil, 2*common.HashLength, snapWipedStorageMeter, false); err != nil {
 				return err
 			}
 			snapAccountWriteCounter.Inc(time.Since(start).Nanoseconds())
@@ -707,7 +698,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			}
 			storeOrigin := common.CopyBytes(storeMarker)
 			for {
-				exhausted, last, err := dl.generateRange(rootHash, append(database.SnapshotStoragePrefix, accountHash.Bytes()...), "storage", storeOrigin, storageCheckRange, stats, onStorage, nil)
+				exhausted, last, err := dl.generateRange(rootHash, openTables(dl.diskdb).storages, accountHash.Bytes(), "storage", storeOrigin, storageCheckRange, stats, onStorage, nil)
 				if err != nil {
 					return err
 				}
@@ -726,7 +717,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 
 	// Global loop for regerating the entire state trie + all layered storage tries.
 	for {
-		exhausted, last, err := dl.generateRange(dl.root, database.SnapshotAccountPrefix, "account", accOrigin, accountRange, stats, onAccount, nil)
+		exhausted, last, err := dl.generateRange(dl.root, openTables(dl.diskdb).accounts, nil, "account", accOrigin, accountRange, stats, onAccount, nil)
 		// The procedure it aborted, either by external signal or internal error
 		if err != nil {
 			if abort == nil { // aborted by internal error, wait the signal
@@ -747,7 +738,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 	// Snapshot fully generated, set the marker to nil.
 	// Note even there is nothing to commit, persist the
 	// generator anyway to mark the snapshot is complete.
-	journalProgress(batch, nil, stats)
+	journalProgress(batch.Table(database.SnapshotGenerator), nil, stats)
 	if err := batch.Write(); err != nil {
 		logger.Error("Failed to flush batch", "err", err)
 
