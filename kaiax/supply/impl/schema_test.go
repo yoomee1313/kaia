@@ -29,14 +29,15 @@ import (
 
 func TestSchema(t *testing.T) {
 	db := database.NewMemoryDBManager()
+	tb := openTables(db)
 
 	// When data is empty
-	assert.Equal(t, uint64(0), ReadLastAccRewardNumber(db))
-	assert.Nil(t, ReadAccReward(db, 100))
+	assert.Equal(t, uint64(0), ReadLastAccRewardNumber(tb.lastNum))
+	assert.Nil(t, ReadAccReward(tb.checkpoints, 100))
 
 	// Test LastAccRewardNumber
-	WriteLastAccRewardNumber(db, 100)
-	assert.Equal(t, uint64(100), ReadLastAccRewardNumber(db))
+	WriteLastAccRewardNumber(tb.lastNum, 100)
+	assert.Equal(t, uint64(100), ReadLastAccRewardNumber(tb.lastNum))
 	b, err := db.GetMiscDB().Get([]byte("lastSupplyCheckpointNumber"))
 	assert.NoError(t, err)
 	assert.Equal(t, common.Int64ToByteBigEndian(100), b)
@@ -57,8 +58,8 @@ func TestSchema(t *testing.T) {
 			BurntFee:    tc.BurntFee,
 		}
 		// Check read-write round trip
-		WriteAccReward(db, 200, accReward)
-		assert.Equal(t, accReward, ReadAccReward(db, 200))
+		WriteAccReward(tb.checkpoints, 200, accReward)
+		assert.Equal(t, accReward, ReadAccReward(tb.checkpoints, 200))
 
 		// Check encoding
 		b, err := db.GetMiscDB().Get(append([]byte("supplyCheckpoint"), common.Int64ToByteBigEndian(200)...))

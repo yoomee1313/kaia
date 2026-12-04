@@ -44,11 +44,11 @@ func (s *SupplyModule) RewindTo(newBlock *types.Block) {
 	// Soft reset to the nearest checkpoint interval less than the new block number,
 	// so that the next accumulation will start below the rewound block.
 	newLastNum := nearestCheckpointNumber(newBlock.NumberU64())
-	WriteLastAccRewardNumber(s.ChainDB, newLastNum)
+	WriteLastAccRewardNumber(s.lastNum, newLastNum)
 }
 
 func (s *SupplyModule) RewindDelete(hash common.Hash, num uint64) {
 	if num%checkpointInterval == 0 {
-		DeleteAccReward(s.ChainDB, num)
+		DeleteAccReward(s.checkpoints, num)
 	}
 }

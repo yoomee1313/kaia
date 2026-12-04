@@ -26,13 +26,25 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-// The tables of the module, whose keys storage keeps (README.md):
-//   - database.SupplyCheckpoints: the AccReward at a block number. The keys have
-//     "supplyCheckpoint" for backward compatibility.
-//   - database.LastSupplyCheckpointNumber: the highest block number where the
-//     AccReward is stored.
-//   - database.SupplyBlobFeeFixupDone: set after the one-time blob fee BurntFee
-//     fixup has been applied.
+// tables are the tables of the module, opened from the chain database.
+type tables struct {
+	// checkpoints has the AccReward at a block number, under the number in
+	// uint64 big endian. The table is named "supplyCheckpoint" on disk for
+	// backward compatibility.
+	checkpoints database.Database
+	// lastNum has the highest block number where the AccReward is stored.
+	lastNum database.Database
+	// fixupDone is set after the one-time blob fee BurntFee fixup has been applied.
+	fixupDone database.Database
+}
+
+func openTables(db database.Tables) tables {
+	return tables{
+		checkpoints: db.Table(database.SupplyCheckpoints),
+		lastNum:     db.Table(database.LastSupplyCheckpointNumber),
+		fixupDone:   db.Table(database.SupplyBlobFeeFixupDone),
+	}
+}
 
 // accRewardStorage is the disk format for checkpoints (i.e. periodically committed AccReward).
 type accRewardStorage struct {
@@ -40,23 +52,23 @@ type accRewardStorage struct {
 	BurntFee []byte
 }
 
-func ReadLastAccRewardNumber(db database.Tables) uint64 {
-	b, err := db.Table(database.LastSupplyCheckpointNumber).Get(nil)
+func ReadLastAccRewardNumber(db database.Database) uint64 {
+	b, err := db.Get(nil)
 	if err != nil {
 		return 0
 	}
 	return binary.BigEndian.Uint64(b)
 }
 
-func WriteLastAccRewardNumber(db database.Tables, num uint64) {
+func WriteLastAccRewardNumber(db database.Database, num uint64) {
 	data := common.Int64ToByteBigEndian(num)
-	if err := db.Table(database.LastSupplyCheckpointNumber).Put(nil, data); err != nil {
+	if err := db.Put(nil, data); err != nil {
 		logger.Crit("Failed to write highest acc reward number", "err", err)
 	}
 }
 
-func ReadAccReward(db database.Tables, num uint64) *supply.AccReward {
-	b, err := db.Table(database.SupplyCheckpoints).Get(common.Int64ToByteBigEndian(num))
+func ReadAccReward(db database.Database, num uint64) *supply.AccReward {
+	b, err := db.Get(common.Int64ToByteBigEndian(num))
 	if err != nil {
 		return nil
 	}
@@ -70,7 +82,7 @@ func ReadAccReward(db database.Tables, num uint64) *supply.AccReward {
 	}
 }
 
-func WriteAccReward(db database.Tables, num uint64, accReward *supply.AccReward) {
+func WriteAccReward(db database.Database, num uint64, accReward *supply.AccReward) {
 	stored := &accRewardStorage{
 		Minted:   accReward.TotalMinted.Bytes(),
 		BurntFee: accReward.BurntFee.Bytes(),
@@ -79,24 +91,24 @@ func WriteAccReward(db database.Tables, num uint64, accReward *supply.AccReward)
 	if err != nil {
 		logger.Crit("Failed to serialize acc reward", "err", err)
 	}
-	if err := db.Table(database.SupplyCheckpoints).Put(common.Int64ToByteBigEndian(num), b); err != nil {
+	if err := db.Put(common.Int64ToByteBigEndian(num), b); err != nil {
 		logger.Crit("Failed to write acc reward", "err", err)
 	}
 }
 
-func DeleteAccReward(db database.Tables, num uint64) {
-	if err := db.Table(database.SupplyCheckpoints).Delete(common.Int64ToByteBigEndian(num)); err != nil {
+func DeleteAccReward(db database.Database, num uint64) {
+	if err := db.Delete(common.Int64ToByteBigEndian(num)); err != nil {
 		logger.Crit("Failed to delete acc reward", "err", err)
 	}
 }
 
-func ReadSupplyBlobFeeFixupDone(db database.Tables) bool {
-	_, err := db.Table(database.SupplyBlobFeeFixupDone).Get(nil)
+func ReadSupplyBlobFeeFixupDone(db database.Database) bool {
+	_, err := db.Get(nil)
 	return err == nil
 }
 
-func WriteSupplyBlobFeeFixupDone(db database.Tables) {
-	if err := db.Table(database.SupplyBlobFeeFixupDone).Put(nil, []byte{1}); err != nil {
+func WriteSupplyBlobFeeFixupDone(db database.Database) {
+	if err := db.Put(nil, []byte{1}); err != nil {
 		logger.Crit("Failed to write supply blob fee fixup done", "err", err)
 	}
 }

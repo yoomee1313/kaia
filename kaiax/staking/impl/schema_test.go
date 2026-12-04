@@ -36,14 +36,15 @@ func TestSchema(t *testing.T) {
 		StakingAmounts:   []uint64{5000000},
 	}
 
-	db := database.NewMemoryDBManager()
+	dbm := database.NewMemoryDBManager()
+	db := dbm.Table(database.StakingInfos)
 	num := uint64(100)
 
 	assert.Nil(t, ReadStakingInfo(db, num))
 	WriteStakingInfo(db, num, si)
 	assert.Equal(t, si, ReadStakingInfo(db, num))
 	// stored under "stakingInfo" || Uint64LE(num)
-	ok, err := db.GetMiscDB().Has(append([]byte("stakingInfo"), common.Int64ToByteLittleEndian(num)...))
+	ok, err := dbm.GetMiscDB().Has(append([]byte("stakingInfo"), common.Int64ToByteLittleEndian(num)...))
 	assert.NoError(t, err)
 	assert.True(t, ok)
 	DeleteStakingInfo(db, num)

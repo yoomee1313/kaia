@@ -39,5 +39,5 @@ func (s *StakingModule) RewindTo(newBlock *types.Block) {
 }
 
 func (s *StakingModule) RewindDelete(hash common.Hash, num uint64) {
-	DeleteStakingInfo(s.ChainDB, num)
+	DeleteStakingInfo(s.stakingInfos, num)
 }

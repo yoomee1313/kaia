@@ -43,6 +43,7 @@ type InitOpts struct {
 
 type StakingModule struct {
 	InitOpts
+	stakingInfos database.Database // the table database.StakingInfos
 
 	// Genesis configurations
 	stakingInterval uint64
@@ -66,6 +67,7 @@ func (s *StakingModule) Init(opts *InitOpts) error {
 		return staking.ErrInitUnexpectedNil
 	}
 	s.InitOpts = *opts
+	s.stakingInfos = opts.ChainDB.Table(database.StakingInfos)
 
 	if s.ChainConfig.Governance == nil || s.ChainConfig.Governance.Reward == nil {
 		return staking.ErrInitUnexpectedNil
