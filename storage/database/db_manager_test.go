@@ -523,7 +523,7 @@ func TestDBManager_TrieNode(t *testing.T) {
 func TestDBManager_PruningMarks(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	for _, dbm := range dbManagers {
-		if dbm.GetMiscDB().Type() == BadgerDB {
+		if dbm.getDatabase(MiscDB).Type() == BadgerDB {
 			continue // badgerDB doesn't support NewIterator, so cannot test ReadPruningMarks.
 		}
 

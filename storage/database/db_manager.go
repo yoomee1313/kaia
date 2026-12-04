@@ -79,7 +79,7 @@ type DBManager interface {
 	setStateTrieMigrationStatus(uint64)
 	GetMemDB() *MemDB
 	GetDBConfig() *DBConfig
-	getDatabase(DBEntryType) Database
+	getDatabase(DBEntryType) kvStore
 	CreateMigrationDBAndSetStatus(blockNum uint64) error
 	FinishStateMigration(succeed bool) chan struct{}
 	GetMiscDB() Database
@@ -285,6 +285,7 @@ type DBManager interface {
 
 	Stat(string) (string, error)
 	Compact([]byte, []byte) error
+	CompactDir(dir string, start, limit []byte) error
 }
 
 type DBEntryType uint8
@@ -400,7 +401,7 @@ func getDBEntryConfig(originalDBC *DBConfig, i DBEntryType, dbDir string) *DBCon
 
 type databaseManager struct {
 	config *DBConfig
-	dbs    []Database
+	dbs    []kvStore
 	cm     *cacheManager
 	dm     *kaiatrie.DomainsManager
 
@@ -421,7 +422,7 @@ func NewMemoryDBManager() DBManager {
 
 	dbm := databaseManager{
 		config: dbc,
-		dbs:    make([]Database, 1, 1),
+		dbs:    make([]kvStore, 1, 1),
 		cm:     newCacheManager(),
 	}
 	dbm.dbs[0] = NewMemDB()
@@ -477,7 +478,7 @@ func singleDatabaseDBManager(dbc *DBConfig) (DBManager, error) {
 }
 
 // newMiscDB returns misc DBManager. If not exist, the function create DB before returning.
-func newMiscDB(dbc *DBConfig) Database {
+func newMiscDB(dbc *DBConfig) kvStore {
 	newDBC := getDBEntryConfig(dbc, MiscDB, dbBaseDirs[MiscDB])
 	db, err := newDatabase(newDBC, MiscDB)
 	if err != nil {
@@ -492,7 +493,7 @@ func newMiscDB(dbc *DBConfig) Database {
 // Each Database will have its own separated Database.
 func databaseDBManager(dbc *DBConfig) (*databaseManager, error) {
 	dbm := newDatabaseManager(dbc)
-	var db Database
+	var db kvStore
 	var err error
 
 	// Create Misc DB first to get the DB directory of stateTrieDB.
@@ -545,7 +546,7 @@ func databaseDBManager(dbc *DBConfig) (*databaseManager, error) {
 }
 
 // newDatabase returns Database interface with given DBConfig.
-func newDatabase(dbc *DBConfig, entryType DBEntryType) (Database, error) {
+func newDatabase(dbc *DBConfig, entryType DBEntryType) (kvStore, error) {
 	switch dbc.DBType {
 	case LevelDB:
 		return NewLevelDB(dbc, entryType)
@@ -569,7 +570,7 @@ func newDatabase(dbc *DBConfig, entryType DBEntryType) (Database, error) {
 func newDatabaseManager(dbc *DBConfig) *databaseManager {
 	return &databaseManager{
 		config: dbc,
-		dbs:    make([]Database, databaseEntryTypeSize),
+		dbs:    make([]kvStore, databaseEntryTypeSize),
 		cm:     newCacheManager(),
 	}
 }
@@ -760,10 +761,10 @@ func (dbm *databaseManager) setStateTrieMigrationStatus(blockNum uint64) {
 	dbm.inMigration, dbm.migrationBlockNumber = true, blockNum
 }
 
-func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (Database, string) {
+func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (kvStore, string) {
 	dbDir := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatUint(blockNum, 10)
 	newDBConfig := getDBEntryConfig(dbc, StateTrieMigrationDB, dbDir)
-	var newDB Database
+	var newDB kvStore
 	var err error
 	if newDBConfig.NumStateTrieShards > 1 {
 		newDB, err = newShardedDB(newDBConfig, StateTrieMigrationDB, newDBConfig.NumStateTrieShards)
@@ -974,6 +975,22 @@ func (dbm *databaseManager) Compact(start []byte, limit []byte) error {
 	}
 }
 
+// CompactDir compacts the given key range of one directory, named as in
+// dbBaseDirs (e.g. "misc", "header").
+func (dbm *databaseManager) CompactDir(dir string, start, limit []byte) error {
+	for et, name := range dbBaseDirs {
+		if name != dir {
+			continue
+		}
+		db := dbm.getDatabase(DBEntryType(et))
+		if db == nil {
+			return fmt.Errorf("cannot get database: %s", dir)
+		}
+		return db.Compact(start, limit)
+	}
+	return fmt.Errorf("unknown database name: %s", dir)
+}
+
 func (dbm *databaseManager) GetMemDB() *MemDB {
 	if dbm.config.DBType == MemoryDB {
 		if memDB, ok := dbm.dbs[0].(*MemDB); ok {
@@ -992,7 +1009,7 @@ func (dbm *databaseManager) GetDBConfig() *DBConfig {
 	return dbm.config
 }
 
-func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) Database {
+func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) kvStore {
 	if dbm.config.DBType == MemoryDB {
 		return dbm.dbs[0]
 	} else {

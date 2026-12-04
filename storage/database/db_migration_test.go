@@ -76,7 +76,7 @@ func (b *failingBatch) Replay(KeyValueWriter) error { return nil }
 
 // failingBatchDB wraps a Database but returns a failingBatch from NewBatch.
 type failingBatchDB struct {
-	Database
+	kvStore
 	err error
 }
 
@@ -89,7 +89,7 @@ func TestStartDBMigration_NonSingleSurfacesCopyError(t *testing.T) {
 	newMgr := func() *databaseManager {
 		return &databaseManager{
 			config: &DBConfig{DBType: MemoryDB, SingleDB: false},
-			dbs:    make([]Database, databaseEntryTypeSize),
+			dbs:    make([]kvStore, databaseEntryTypeSize),
 			cm:     newCacheManager(),
 		}
 	}
@@ -102,7 +102,7 @@ func TestStartDBMigration_NonSingleSurfacesCopyError(t *testing.T) {
 	srcSlot := NewMemDB()
 	require.NoError(t, srcSlot.Put([]byte("k"), []byte("v")))
 	src.dbs[MiscDB] = srcSlot
-	dst.dbs[MiscDB] = &failingBatchDB{Database: NewMemDB(), err: errors.New("forced put failure")}
+	dst.dbs[MiscDB] = &failingBatchDB{kvStore: NewMemDB(), err: errors.New("forced put failure")}
 
 	err := src.StartDBMigration(dst)
 	require.Error(t, err, "StartDBMigration must surface per-DB copy errors in the non-single path")
