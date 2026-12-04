@@ -109,10 +109,11 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	dbm.WriteReceipts(block.Hash(), n, rs)
 	dbm.WriteTd(block.Hash(), n, big.NewInt(77))
 	// State
-	dbm.WriteTrieNode(h2.ExtendZero(), []byte{0xc0}) // a legacy 32-byte key
-	dbm.WriteTrieNode(ext, []byte{0xc1, 0x80})
-	dbm.WriteCode(h1, []byte{0x60, 0x00})
-	dbm.WritePreimages(n, map[common.Hash][]byte{h2: []byte("preimage")})
+	// the state tables, as written by statedb
+	require.NoError(t, d.put(TrieNodes, h2.Bytes(), []byte{0xc0})) // a legacy 32-byte key
+	require.NoError(t, d.put(TrieNodes, ext.Bytes(), []byte{0xc1, 0x80}))
+	require.NoError(t, d.put(Codes, h1.Bytes(), []byte{0x60, 0x00}))
+	require.NoError(t, d.put(Preimages, h2.Bytes(), []byte("preimage")))
 	// the snapshot tables, as written by snapshot
 	require.NoError(t, d.put(AccountSnapshots, h1.Bytes(), []byte{0xc1, 0x01}))
 	require.NoError(t, d.put(StorageSnapshots, append(h1.Bytes(), h2.Bytes()...), []byte{0x02}))
@@ -122,10 +123,10 @@ func writeFormatFixture(t *testing.T, dbm DBManager) {
 	require.NoError(t, d.put(SnapshotDisabled, nil, []byte("42")))
 	require.NoError(t, d.put(SnapshotRecovery, nil, common.Int64ToByteBigEndian(n)))
 	require.NoError(t, d.put(SnapshotSyncStatus, nil, []byte("status")))
-	dbm.WritePruningEnabled()
-	dbm.WritePruningMarks([]PruningMark{{Number: n, Hash: ext}})
-	dbm.WriteLastPrunedBlockNumber(n)
-	dbm.WriteMerkleProof(h1.Bytes(), []byte{0xc0})
+	require.NoError(t, d.put(PruningEnabled, nil, []byte("42")))
+	require.NoError(t, d.put(PruningMarks, append(common.Int64ToByteBigEndian(n), ext.Bytes()...), []byte{0x01}))
+	require.NoError(t, d.put(LastPrunedBlock, nil, common.Int64ToByteLittleEndian(n)))
+	require.NoError(t, d.put(MerkleProofNodes, h1.Bytes(), []byte{0xc0}))
 	// Index
 	dbm.WriteTxLookupEntries(block)
 	batch := dbm.NewSenderTxHashToTxHashBatch()

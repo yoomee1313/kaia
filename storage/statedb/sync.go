@@ -156,17 +156,12 @@ func (c *syncExistCache) addCode(hash common.Hash) {
 	c.cache.Add(syncCodeExistKey(hash), nil)
 }
 
-type StateTrieReadDB interface {
-	ReadTrieNode(hash common.ExtHash) ([]byte, error)
-	HasTrieNode(hash common.ExtHash) (bool, error)
-	HasCodeWithPrefix(hash common.Hash) bool
-}
-
 // TrieSync is the main state trie synchronisation scheduler, which provides yet
 // unknown trie hashes to retrieve, accepts node data associated with said hashes
 // and reconstructs the trie step by step until all is done.
 type TrieSync struct {
-	database         StateTrieReadDB          // Persistent database to check for existing entries
+	nodes            database.Database        // Persistent trie nodes to check for existing entries
+	codes            database.Database        // Persistent codes to check for existing entries
 	membatch         *syncMemBatch            // Memory buffer to avoid frequent database writes
 	nodeReqs         map[common.Hash]*request // Pending requests pertaining to a trie node hash
 	codeReqs         map[common.Hash]*request // Pending requests pertaining to a code hash
@@ -180,9 +175,10 @@ type TrieSync struct {
 
 // NewTrieSync creates a new trie data download scheduler.
 // If both bloom and cache are set, only cache is used.
-func NewTrieSync(root common.Hash, database StateTrieReadDB, callback LeafCallback, bloom *SyncBloom, lruCache *lru.Cache) *TrieSync {
+func NewTrieSync(root common.Hash, db database.Tables, callback LeafCallback, bloom *SyncBloom, lruCache *lru.Cache) *TrieSync {
 	ts := &TrieSync{
-		database:         database,
+		nodes:            db.Table(database.TrieNodes),
+		codes:            db.Table(database.Codes),
 		membatch:         newSyncMemBatch(),
 		nodeReqs:         make(map[common.Hash]*request),
 		codeReqs:         make(map[common.Hash]*request),
@@ -217,7 +213,7 @@ func (s *TrieSync) AddSubTrie(root common.Hash, path []byte, depth int, parent c
 		// Bloom filter says this might be a duplicate, double check.
 		// If database says yes, then at least the trie node is present
 		// and we hold the assumption that it's NOT legacy contract code.
-		if ok, _ := s.database.HasTrieNode(root.ExtendZero()); ok {
+		if ok, _ := hasTrieNode(s.nodes, root.ExtendZero()); ok {
 			logger.Debug("skip write sub-trie", "root", root.String())
 			return
 		}
@@ -266,7 +262,7 @@ func (s *TrieSync) AddCodeEntry(hash common.Hash, path []byte, depth int, parent
 		// sync is expected to run with a fresh new node. Even there
 		// exists the code with legacy format, fetch and store with
 		// new scheme anyway.
-		if ok := s.database.HasCodeWithPrefix(hash); ok {
+		if ok := hasCodeWithPrefix(s.codes, hash); ok {
 			logger.Debug("skip write code entry", "root", hash.String())
 			return
 		}
@@ -375,11 +371,11 @@ func (s *TrieSync) Process(result SyncResult) error {
 
 // Commit flushes the data stored in the internal membatch out to persistent
 // storage, returning the number of items written and any occurred error.
-func (s *TrieSync) Commit(dbw database.Batch) (int, error) {
+func (s *TrieSync) Commit(dbw database.TablesBatch) (int, error) {
 	written := 0
 	// Dump the membatch into a database dbw
 	for key, value := range s.membatch.nodes {
-		if err := dbw.Put(database.TrieNodeKey(key.ExtendZero()), value); err != nil { // only works with hash32
+		if err := dbw.Table(database.TrieNodes).Put(TrieNodeKey(key.ExtendZero()), value); err != nil { // only works with hash32
 			return written, err
 		}
 		if s.bloom != nil {
@@ -391,7 +387,7 @@ func (s *TrieSync) Commit(dbw database.Batch) (int, error) {
 		written += 1
 	}
 	for key, value := range s.membatch.codes {
-		if err := dbw.Put(database.CodeKey(key), value); err != nil {
+		if err := dbw.Table(database.Codes).Put(key[:], value); err != nil {
 			return written, err
 		}
 		if s.bloom != nil {
@@ -513,7 +509,7 @@ func (s *TrieSync) children(req *request, object node) ([]*request, error) {
 				// Bloom filter says this might be a duplicate, double check.
 				// If database says yes, then at least the trie node is present
 				// and we hold the assumption that it's NOT legacy contract code.
-				if ok, _ := s.database.HasTrieNode(hash.ExtendZero()); ok {
+				if ok, _ := hasTrieNode(s.nodes, hash.ExtendZero()); ok {
 					continue
 				}
 				// False positive, bump fault meter

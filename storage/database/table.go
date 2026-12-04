@@ -38,14 +38,6 @@ const (
 	receipts
 
 	// State
-	trieNodes
-	codes
-	legacyCodes
-	preimages
-	pruningEnabled
-	pruningMarks
-	lastPrunedBlock
-	merkleProofNodes
 
 	// Index
 	headerNumbers
@@ -104,6 +96,14 @@ const (
 	SnapshotDisabled
 	SnapshotRecovery
 	SnapshotSyncStatus
+	TrieNodes
+	Codes
+	LegacyCodes
+	Preimages
+	PruningEnabled
+	PruningMarks
+	LastPrunedBlock
+	MerkleProofNodes
 
 	tableIDSize // the number of tables; keep last
 )
@@ -154,15 +154,6 @@ var tables = [tableIDSize]table{
 	totalBlockScores: {"total blockscore", "storage", MiscDB, string(headerPrefix), string(headerTDSuffix), layoutNumberHash},
 	bodies:           {"body", "storage", BodyDB, string(blockBodyPrefix), "", layoutNumberHash},
 	receipts:         {"receipts", "storage", ReceiptsDB, string(blockReceiptsPrefix), "", layoutNumberHash},
-
-	trieNodes:        {"trie node", "storage", StateTrieDB, "", "", layoutRaw},
-	codes:            {"contract code", "storage", StateTrieDB, string(codePrefix), "", layoutHash},
-	legacyCodes:      {"contract code (legacy key)", "storage", StateTrieDB, "", "", layoutHash},
-	preimages:        {"preimage", "storage", StateTrieDB, string(preimagePrefix), "", layoutHash},
-	pruningEnabled:   {"live pruning", "storage", MiscDB, string(pruningEnabledKey), "", layoutFixed},
-	pruningMarks:     {"pruning mark", "storage", MiscDB, string(pruningMarkPrefix), "", layoutRaw},
-	lastPrunedBlock:  {"last pruned block", "storage", MiscDB, string(lastPrunedBlockNumberKey), "", layoutFixed},
-	merkleProofNodes: {"merkle proof node", "storage", MiscDB, "", "", layoutRaw},
 
 	headerNumbers:  {"hash to number", "storage", headerDB, string(headerNumberPrefix), "", layoutHash},
 	txLookups:      {"tx lookup", "storage", TxLookUpEntryDB, string(txLookupPrefix), "", layoutHash},
@@ -216,11 +207,19 @@ var tables = [tableIDSize]table{
 	SnapshotDisabled:              {"snapshot disabled", "snapshot", SnapshotDB, "SnapshotDisabled", "", layoutFixed},
 	SnapshotRecovery:              {"snapshot recovery", "snapshot", SnapshotDB, "SnapshotRecovery", "", layoutFixed},
 	SnapshotSyncStatus:            {"snapshot sync status", "snapshot", SnapshotDB, "SnapshotSyncStatus", "", layoutFixed},
+	TrieNodes:                     {"trie node", "storage/statedb", StateTrieDB, "", "", layoutRaw},
+	Codes:                         {"contract code", "storage/statedb", StateTrieDB, "c", "", layoutHash},
+	LegacyCodes:                   {"contract code (legacy key)", "storage/statedb", StateTrieDB, "", "", layoutHash},
+	Preimages:                     {"preimage", "storage/statedb", StateTrieDB, "secure-key-", "", layoutHash},
+	PruningEnabled:                {"live pruning", "storage/statedb", MiscDB, "PruningEnabled", "", layoutFixed},
+	PruningMarks:                  {"pruning mark", "storage/statedb", MiscDB, "Pruning-", "", layoutRaw},
+	LastPrunedBlock:               {"last pruned block", "storage/statedb", MiscDB, "lastPrunedBlockNumber", "", layoutFixed},
+	MerkleProofNodes:              {"merkle proof node", "storage/statedb", MiscDB, "", "", layoutRaw},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
 // used. They are left out of the overlap check.
-var unprefixed = []TableID{trieNodes, legacyCodes, merkleProofNodes}
+var unprefixed = []TableID{TrieNodes, LegacyCodes, MerkleProofNodes}
 
 // knownOverlaps are the pairs of tables whose prefixes are equal or one starts
 // with the other, kept from before the overlap check. Their keys differ in
@@ -232,12 +231,12 @@ var knownOverlaps = [][2]TableID{
 	{headBlockHash, headBlockBackupHash},
 	{headFastBlockHash, headFastBlockBackupHash},
 	{receipts, ReceiptsFromParentChain},
-	{codes, validSections},
-	{codes, ChildChainTxHashes},
-	{codes, ChildOperatorFeePayer},
-	{codes, ChaindatafetcherCheckpoint},
-	{codes, Councils},
-	{txLookups, lastPrunedBlock},
+	{Codes, validSections},
+	{Codes, ChildChainTxHashes},
+	{Codes, ChildOperatorFeePayer},
+	{Codes, ChaindatafetcherCheckpoint},
+	{Codes, Councils},
+	{txLookups, LastPrunedBlock},
 	{txLookups, LastSupplyCheckpointNumber},
 	{txLookups, LowestScannedValidatorVoteNum},
 	{Governances, GovernanceIdxHistory},
@@ -360,17 +359,39 @@ func found(v []byte, ok bool, err error) ([]byte, error) {
 type tableDB struct {
 	dbm *databaseManager
 	id  TableID
+	io  func(TableID) (Database, func()) // tableIO or sourceIO of dbm
 }
 
 // Get returns the not-found error for a missing or empty value.
 func (t *tableDB) Get(key []byte) ([]byte, error) {
-	return found(t.dbm.get(t.id, key))
+	db, done := t.io(t.id)
+	defer done()
+	return found(getIn(db, t.id, key))
 }
 
-func (t *tableDB) Has(key []byte) (bool, error) { return t.dbm.has(t.id, key) }
-func (t *tableDB) Put(key, value []byte) error  { return t.dbm.put(t.id, key, value) }
-func (t *tableDB) Delete(key []byte) error      { return t.dbm.del(t.id, key) }
-func (t *tableDB) NewBatch() Batch              { return &tableBatch{t.dbm.dirDB(t.id).NewBatch(), t.id} }
+func (t *tableDB) Has(key []byte) (bool, error) {
+	db, done := t.io(t.id)
+	defer done()
+	return hasIn(db, t.id, key)
+}
+
+func (t *tableDB) Put(key, value []byte) error {
+	db, done := t.io(t.id)
+	defer done()
+	return putIn(db, t.id, key, value)
+}
+
+func (t *tableDB) Delete(key []byte) error {
+	db, done := t.io(t.id)
+	defer done()
+	return deleteIn(db, t.id, key)
+}
+
+func (t *tableDB) NewBatch() Batch {
+	db, done := t.io(t.id)
+	defer done()
+	return &tableBatch{db.NewBatch(), t.id}
+}
 
 // NewIterator iterates over the keys of the table that start with prefix,
 // from prefix+start. Keys of other tables under the same prefix are skipped
@@ -378,6 +399,7 @@ func (t *tableDB) NewBatch() Batch              { return &tableBatch{t.dbm.dirDB
 // does not fit the unprefixed tables and the raw ones with an overlap.
 func (t *tableDB) NewIterator(prefix, start []byte) Iterator {
 	p := append([]byte(tables[t.id].prefix), prefix...)
+	// The database being migrated from has all the keys.
 	return &tableIterator{Iterator: t.dbm.dirDB(t.id).NewIterator(p, start), id: t.id}
 }
 
@@ -406,6 +428,56 @@ func (b *tableBatch) Delete(key []byte) error     { return deleteIn(b.Batch, b.i
 // Replay replays the batch with the variable parts of the keys.
 func (b *tableBatch) Replay(w KeyValueWriter) error {
 	return b.Batch.Replay(&tableReplayer{w, b.id})
+}
+
+// migrationDB is the state trie directory during the state trie migration:
+// writes go to the database being migrated from and the one being migrated to,
+// and reads try the new one first.
+type migrationDB struct {
+	old, new Database
+}
+
+func (m *migrationDB) Get(key []byte) ([]byte, error) {
+	v, err := m.new.Get(key)
+	if err == nil && len(v) > 0 {
+		return v, nil
+	}
+	if err != nil && !errors.Is(err, dataNotFoundErr) {
+		// TODO-Kaia-Database Need to be properly handled
+		logger.Error("Unexpected error while reading from the state migration database", "err", err)
+	}
+	return m.old.Get(key)
+}
+
+func (m *migrationDB) Has(key []byte) (bool, error) {
+	if ok, _ := m.new.Has(key); ok {
+		return true, nil
+	}
+	return m.old.Has(key)
+}
+
+func (m *migrationDB) Put(key, value []byte) error {
+	if err := m.new.Put(key, value); err != nil {
+		return err
+	}
+	return m.old.Put(key, value)
+}
+
+func (m *migrationDB) Delete(key []byte) error {
+	if err := m.new.Delete(key); err != nil {
+		return err
+	}
+	return m.old.Delete(key)
+}
+
+func (m *migrationDB) NewBatch() Batch {
+	return NewStateTrieDBBatch([]Batch{m.old.NewBatch(), m.new.NewBatch()})
+}
+
+// NewIterator iterates over the database being migrated from, which has all
+// the keys.
+func (m *migrationDB) NewIterator(prefix, start []byte) Iterator {
+	return m.old.NewIterator(prefix, start)
 }
 
 // tablesBatch is the TablesBatch of the tables of directory dir.

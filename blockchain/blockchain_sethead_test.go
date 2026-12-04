@@ -24,6 +24,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/consensus/faker"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -302,12 +303,12 @@ func testSetHeadEarlyExit(t *testing.T, tt *rewindTest) {
 		t.Fatalf("Failed to import canonical chain start: %v", err)
 	}
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
+	statedb.WriteLastPrunedBlockNumber(db, tt.setheadBlock+1)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock)
+	statedb.WriteLastPrunedBlockNumber(db, tt.setheadBlock)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
+	statedb.WriteLastPrunedBlockNumber(db, tt.setheadBlock-1)
 	assert.Nil(t, chain.SetHead(tt.setheadBlock))
 }

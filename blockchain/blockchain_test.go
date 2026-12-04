@@ -198,7 +198,7 @@ func TestValidateProposalExecutionReadFaultNotRecorded(t *testing.T) {
 	// The code is removed before the chain reads it, so the call executes
 	// against missing code and the resulting state no longer matches. That
 	// mismatch is a local read fault, not a fault of the block.
-	db.DeleteCode(crypto.Keccak256Hash(code))
+	statedb.DeleteCode(db, crypto.Keccak256Hash(code))
 	header := blocks[0].Header()
 	header.Root = common.HexToHash("0xbad")
 	faulty := types.NewBlockWithHeader(header).WithBody(blocks[0].Transactions())
@@ -1525,7 +1525,7 @@ func TestStatePruning(t *testing.T) {
 		pruneNum  = uint64(numBlocks) - retention
 	)
 
-	db.WritePruningEnabled()
+	statedb.WritePruningEnabled(db)
 	cacheConfig := &CacheConfig{
 		ArchiveMode:          false,
 		CacheSize:            512,

@@ -181,7 +181,7 @@ func newTesterWithConfig(t *testing.T, config *params.ChainConfig) *downloadTest
 		staking_impl.WriteStakingInfo(tester.stateDb.Table(database.StakingInfos), blockNum, stakingInfo)
 	}).AnyTimes()
 
-	tester.downloader = New(FullSync, tester.stateDb, statedb.NewSyncBloom(1, tester.stateDb.GetMemDB()), new(event.TypeMux), tester, nil, mStaking, tester.dropPeer, uint64(istanbul.WeightedRandom))
+	tester.downloader = New(FullSync, tester.stateDb, statedb.NewSyncBloom(1, tester.stateDb), new(event.TypeMux), tester, nil, mStaking, tester.dropPeer, uint64(istanbul.WeightedRandom))
 
 	return tester
 }
@@ -192,11 +192,11 @@ func newTester(t *testing.T) *downloadTester {
 }
 
 func copyTrieNode(dst, src database.DBManager, root common.Hash) error {
-	blob, err := src.ReadTrieNode(root.ExtendZero())
+	blob, err := statedb.ReadTrieNode(src, root.ExtendZero())
 	if err != nil {
 		return err
 	}
-	dst.WriteTrieNode(root.ExtendZero(), blob)
+	statedb.WriteTrieNode(dst, root.ExtendZero(), blob)
 	return nil
 }
 
@@ -392,7 +392,7 @@ func (dl *downloadTester) CurrentBlock() *types.Block {
 
 	for i := len(dl.ownHashes) - 1; i >= 0; i-- {
 		if block := dl.ownBlocks[dl.ownHashes[i]]; block != nil {
-			if has, _ := dl.stateDb.HasTrieNode(block.Root().ExtendZero()); has {
+			if has, _ := statedb.HasTrieNode(dl.stateDb, block.Root().ExtendZero()); has {
 				return block
 			}
 		}
@@ -423,7 +423,7 @@ func (dl *downloadTester) FastSyncCommitHead(hash common.Hash) error {
 	if block := dl.GetBlockByHash(hash); block != nil {
 		// The download tester only models state sync at the root-node level.
 		// Full trie reconstruction is covered by statedb/state package tests.
-		blob, err := dl.stateDb.ReadTrieNode(block.Root().ExtendZero())
+		blob, err := statedb.ReadTrieNode(dl.stateDb, block.Root().ExtendZero())
 		if err != nil {
 			return err
 		}
@@ -491,7 +491,7 @@ func (dl *downloadTester) InsertChain(blocks types.Blocks) (int, error) {
 	for i, block := range blocks {
 		if parent, ok := dl.ownBlocks[block.ParentHash()]; !ok {
 			return i, fmt.Errorf("InsertChain: unknown parent at position %d / %d", i, len(blocks))
-		} else if has, _ := dl.stateDb.HasTrieNode(parent.Root().ExtendZero()); !has {
+		} else if has, _ := statedb.HasTrieNode(dl.stateDb, parent.Root().ExtendZero()); !has {
 			return i, fmt.Errorf("InsertChain: unknown parent state %x", parent.Root())
 		}
 		if _, ok := dl.ownHeaders[block.Hash()]; !ok {
@@ -795,7 +795,7 @@ func (dlp *downloadTesterPeer) RequestNodeData(hashes []common.Hash) error {
 
 	results := make([][]byte, 0, len(hashes))
 	for _, hash := range hashes {
-		if data, err := dlp.dl.peerDb.ReadTrieNode(hash.ExtendZero()); err == nil {
+		if data, err := statedb.ReadTrieNode(dlp.dl.peerDb, hash.ExtendZero()); err == nil {
 			if !dlp.dl.peerMissingStates[dlp.id][hash] {
 				results = append(results, data)
 			}

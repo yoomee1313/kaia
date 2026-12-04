@@ -20,7 +20,6 @@ package database
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -104,6 +103,10 @@ type DBManager interface {
 	GetSnapshotDB() Database
 	GetDomainsManager() *kaiatrie.DomainsManager
 
+	// MigrationSourceTable returns table id of the state trie directory as in
+	// the database being migrated from.
+	MigrationSourceTable(id TableID) Database
+
 	// from accessors_chain.go
 	ReadCanonicalHash(number uint64) common.Hash
 	WriteCanonicalHash(hash common.Hash, number uint64)
@@ -156,40 +159,15 @@ type DBManager interface {
 
 	FindCommonAncestor(a, b *types.Header) *types.Header
 
-	WriteMerkleProof(key, value []byte)
-
 	// Bytecodes related operations
-	ReadCode(hash common.Hash) []byte
-	ReadCodeWithPrefix(hash common.Hash) []byte
-	WriteCode(hash common.Hash, code []byte)
-	PutCodeToBatch(batch Batch, hash common.Hash, code []byte)
-	DeleteCode(hash common.Hash)
 
 	// State Trie Database related operations
-	ReadTrieNode(hash common.ExtHash) ([]byte, error)
-	HasTrieNode(hash common.ExtHash) (bool, error)
-	HasCodeWithPrefix(hash common.Hash) bool
-	ReadPreimage(hash common.Hash) []byte
 
 	// Read StateTrie from old DB
-	ReadTrieNodeFromOld(hash common.ExtHash) ([]byte, error)
 
 	// Write StateTrie
-	WriteTrieNode(hash common.ExtHash, node []byte)
-	PutTrieNodeToBatch(batch Batch, hash common.ExtHash, node []byte)
-	DeleteTrieNode(hash common.ExtHash)
-	WritePreimages(number uint64, preimages map[common.Hash][]byte)
 
 	// Trie pruning
-	ReadPruningEnabled() bool
-	WritePruningEnabled()
-
-	WritePruningMarks(marks []PruningMark)
-	ReadPruningMarks(startNumber, endNumber uint64) []PruningMark
-	DeletePruningMarks(marks []PruningMark)
-	PruneTrieNodes(marks []PruningMark)
-	WriteLastPrunedBlockNumber(blockNumber uint64)
-	ReadLastPrunedBlockNumber() (uint64, error)
 
 	// from accessors_indexes.go
 	WriteTxLookupEntries(block *types.Block)
@@ -970,8 +948,37 @@ func (dbm *databaseManager) dirDB(id TableID) kvStore {
 	return dbm.getDatabase(tables[id].db)
 }
 
+// tableIO returns the database to read and write table id in, and the function
+// to call when done with it. During the state trie migration, the tables of
+// the state trie directory are in the database being migrated from and the one
+// being migrated to: writes go to both and reads try the new one first. The
+// migration does not start or finish until done is called.
+func (dbm *databaseManager) tableIO(id TableID) (Database, func()) {
+	if tables[id].db != StateTrieDB {
+		return dbm.dirDB(id), func() {}
+	}
+	dbm.lockInMigration.RLock()
+	if dbm.inMigration {
+		return &migrationDB{old: dbm.getDatabase(StateTrieDB), new: dbm.getDatabase(StateTrieMigrationDB)}, dbm.lockInMigration.RUnlock
+	}
+	return dbm.dirDB(id), dbm.lockInMigration.RUnlock
+}
+
+// sourceIO is tableIO for the database being migrated from only.
+func (dbm *databaseManager) sourceIO(id TableID) (Database, func()) {
+	dbm.lockInMigration.RLock()
+	return dbm.dirDB(id), dbm.lockInMigration.RUnlock
+}
+
 func (dbm *databaseManager) Table(id TableID) Database {
-	return &tableDB{dbm: dbm, id: id}
+	return &tableDB{dbm: dbm, id: id, io: dbm.tableIO}
+}
+
+// MigrationSourceTable returns table id of the state trie directory as in the
+// database being migrated from, without the database being migrated to. Out
+// of the migration, it is the same as Table.
+func (dbm *databaseManager) MigrationSourceTable(id TableID) Database {
+	return &tableDB{dbm: dbm, id: id, io: dbm.sourceIO}
 }
 
 func (dbm *databaseManager) NewTablesBatch(ids ...TableID) TablesBatch {
@@ -984,26 +991,34 @@ func (dbm *databaseManager) NewTablesBatch(ids ...TableID) TablesBatch {
 			panic(fmt.Sprintf("storage: tables batch of %s and %s in different directories", tables[ids[0]].name, tables[id].name))
 		}
 	}
-	return &tablesBatch{Batch: dbm.dirDB(ids[0]).NewBatch(), dir: dir}
+	return &tablesBatch{Batch: dbm.NewBatch(dir), dir: dir}
 }
 
 // get, has, put and del read and write table id like its Table, with ok false
 // for a missing or empty value.
 
 func (dbm *databaseManager) get(id TableID, key []byte) ([]byte, bool, error) {
-	return getIn(dbm.dirDB(id), id, key)
+	db, done := dbm.tableIO(id)
+	defer done()
+	return getIn(db, id, key)
 }
 
 func (dbm *databaseManager) has(id TableID, key []byte) (bool, error) {
-	return hasIn(dbm.dirDB(id), id, key)
+	db, done := dbm.tableIO(id)
+	defer done()
+	return hasIn(db, id, key)
 }
 
 func (dbm *databaseManager) put(id TableID, key, value []byte) error {
-	return putIn(dbm.dirDB(id), id, key, value)
+	db, done := dbm.tableIO(id)
+	defer done()
+	return putIn(db, id, key, value)
 }
 
 func (dbm *databaseManager) del(id TableID, key []byte) error {
-	return deleteIn(dbm.dirDB(id), id, key)
+	db, done := dbm.tableIO(id)
+	defer done()
+	return deleteIn(db, id, key)
 }
 
 // read gets the value under key in table id and decodes it. ok is false if
@@ -1720,273 +1735,6 @@ func (dbm *databaseManager) FindCommonAncestor(a, b *types.Header) *types.Header
 		}
 	}
 	return a
-}
-
-// Merkle Proof operation.
-func (dbm *databaseManager) WriteMerkleProof(key, value []byte) {
-	if err := dbm.put(merkleProofNodes, key, value); err != nil {
-		logger.Crit("Failed to write merkle proof", "err", err)
-	}
-}
-
-// ReadCode retrieves the contract code of the provided code hash.
-func (dbm *databaseManager) ReadCode(hash common.Hash) []byte {
-	// Try with the legacy code scheme first, if not then try with current
-	// scheme. Since most of the code will be found with legacy scheme.
-	//
-	// TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
-	if data, ok, _ := dbm.get(legacyCodes, hash.Bytes()); ok {
-		return data
-	}
-
-	return dbm.ReadCodeWithPrefix(hash)
-}
-
-// ReadCodeWithPrefix retrieves the contract code of the provided code hash.
-// The main difference between this function and ReadCode is this function
-// will only check the existence with latest scheme(with prefix).
-func (dbm *databaseManager) ReadCodeWithPrefix(hash common.Hash) []byte {
-	data, _, _ := dbm.get(codes, hash.Bytes())
-	return data
-}
-
-// HasCodeWithPrefix checks if the contract code corresponding to the
-// provided code hash is present in the db. This function will only check
-// presence using the prefix-scheme.
-func (dbm *databaseManager) HasCodeWithPrefix(hash common.Hash) bool {
-	ok, _ := dbm.has(codes, hash.Bytes())
-	return ok
-}
-
-// WriteCode writes the provided contract code database.
-func (dbm *databaseManager) WriteCode(hash common.Hash, code []byte) {
-	dbm.lockInMigration.RLock()
-	defer dbm.lockInMigration.RUnlock()
-
-	dbs := make([]Database, 0, 2)
-	if dbm.inMigration {
-		dbs = append(dbs, dbm.getDatabase(StateTrieMigrationDB))
-	}
-	dbs = append(dbs, dbm.getDatabase(StateTrieDB))
-	for _, db := range dbs {
-		if err := putIn(db, codes, hash.Bytes(), code); err != nil {
-			logger.Crit("Failed to store contract code", "err", err)
-		}
-	}
-}
-
-func (dbm *databaseManager) PutCodeToBatch(batch Batch, hash common.Hash, code []byte) {
-	if err := putIn(batch, codes, hash.Bytes(), code); err != nil {
-		logger.Crit("Failed to store contract code", "err", err)
-	}
-}
-
-// DeleteCode deletes the specified contract code from the database.
-func (dbm *databaseManager) DeleteCode(hash common.Hash) {
-	if err := dbm.del(codes, hash.Bytes()); err != nil {
-		logger.Crit("Failed to delete contract code", "err", err)
-	}
-}
-
-func (dbm *databaseManager) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
-	dbm.lockInMigration.RLock()
-	defer dbm.lockInMigration.RUnlock()
-
-	if dbm.inMigration {
-		if val, err := dbm.readTrieNodeFromNew(hash); err == nil {
-			return val, nil
-		} else if err != dataNotFoundErr {
-			// TODO-Kaia-Database Need to be properly handled
-			logger.Error("Unexpected error while reading cached trie node from state migration database", "err", err)
-		}
-	}
-	val, err := dbm.ReadTrieNodeFromOld(hash)
-	if err != nil && err != dataNotFoundErr {
-		// TODO-Kaia-Database Need to be properly handled
-		logger.Error("Unexpected error while reading cached trie node", "err", err)
-	}
-	return val, err
-}
-
-func (dbm *databaseManager) HasTrieNode(hash common.ExtHash) (bool, error) {
-	val, err := dbm.ReadTrieNode(hash)
-	if val == nil || err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
-}
-
-// ReadPreimage retrieves a single preimage of the provided hash.
-func (dbm *databaseManager) ReadPreimage(hash common.Hash) []byte {
-	dbm.lockInMigration.RLock()
-	defer dbm.lockInMigration.RUnlock()
-
-	if dbm.inMigration {
-		if val, ok, _ := getIn(dbm.getStateTrieMigrationDB(), preimages, hash.Bytes()); ok {
-			return val
-		}
-	}
-	return dbm.readPreimageFromOld(hash)
-}
-
-func (dbm *databaseManager) readTrieNodeFromNew(hash common.ExtHash) ([]byte, error) {
-	return found(getIn(dbm.getStateTrieMigrationDB(), trieNodes, TrieNodeKey(hash)))
-}
-
-func (dbm *databaseManager) ReadTrieNodeFromOld(hash common.ExtHash) ([]byte, error) {
-	return found(dbm.get(trieNodes, TrieNodeKey(hash)))
-}
-
-// ReadPreimage retrieves a single preimage of the provided hash.
-func (dbm *databaseManager) readPreimageFromOld(hash common.Hash) []byte {
-	data, _, _ := dbm.get(preimages, hash.Bytes())
-	return data
-}
-
-func (dbm *databaseManager) WriteTrieNode(hash common.ExtHash, node []byte) {
-	dbm.lockInMigration.RLock()
-	defer dbm.lockInMigration.RUnlock()
-
-	if dbm.inMigration {
-		if err := putIn(dbm.getDatabase(StateTrieMigrationDB), trieNodes, TrieNodeKey(hash), node); err != nil {
-			logger.Crit("Failed to store trie node", "err", err)
-		}
-	}
-	if err := dbm.put(trieNodes, TrieNodeKey(hash), node); err != nil {
-		logger.Crit("Failed to store trie node", "err", err)
-	}
-}
-
-func (dbm *databaseManager) PutTrieNodeToBatch(batch Batch, hash common.ExtHash, node []byte) {
-	if err := putIn(batch, trieNodes, TrieNodeKey(hash), node); err != nil {
-		logger.Crit("Failed to store trie node", "err", err)
-	}
-}
-
-// DeleteTrieNode deletes a trie node having a specific hash. It is used only for testing.
-func (dbm *databaseManager) DeleteTrieNode(hash common.ExtHash) {
-	if err := dbm.del(trieNodes, TrieNodeKey(hash)); err != nil {
-		logger.Crit("Failed to delete trie node", "err", err)
-	}
-}
-
-// WritePreimages writes the provided set of preimages to the database. `number` is the
-// current block number, and is used for debug messages only.
-func (dbm *databaseManager) WritePreimages(number uint64, entries map[common.Hash][]byte) {
-	batch := dbm.NewBatch(StateTrieDB)
-	defer batch.Release()
-	for hash, preimage := range entries {
-		if err := putIn(batch, preimages, hash.Bytes(), preimage); err != nil {
-			logger.Crit("Failed to store trie preimage", "err", err)
-		}
-		if _, err := WriteBatchesOverThreshold(batch); err != nil {
-			logger.Crit("Failed to store trie preimage", "err", err)
-		}
-	}
-	if err := batch.Write(); err != nil {
-		logger.Crit("Failed to batch write trie preimage", "err", err, "blockNumber", number)
-	}
-	preimageCounter.Inc(int64(len(entries)))
-	preimageHitCounter.Inc(int64(len(entries)))
-}
-
-// ReadPruningEnabled reads if the live pruning flag is stored in database.
-func (dbm *databaseManager) ReadPruningEnabled() bool {
-	ok, _ := dbm.has(pruningEnabled, nil)
-	return ok
-}
-
-// WritePruningEnabled writes the live pruning flag to the database.
-func (dbm *databaseManager) WritePruningEnabled() {
-	if err := dbm.put(pruningEnabled, nil, pruningEnabledValue); err != nil {
-		logger.Crit("Failed to store pruning enabled flag", "err", err)
-	}
-}
-
-// WritePruningMarks writes the provided set of pruning marks to the database.
-func (dbm *databaseManager) WritePruningMarks(marks []PruningMark) {
-	batch := dbm.NewBatch(MiscDB)
-	defer batch.Release()
-	for _, mark := range marks {
-		if err := putIn(batch, pruningMarks, pruningMarkKey(mark), pruningMarkValue); err != nil {
-			logger.Crit("Failed to store trie pruning mark", "err", err)
-		}
-		if _, err := WriteBatchesOverThreshold(batch); err != nil {
-			logger.Crit("Failed to store trie pruning mark", "err", err)
-		}
-	}
-	if err := batch.Write(); err != nil {
-		logger.Crit("Failed to batch write pruning mark", "err", err)
-	}
-}
-
-// ReadPruningMarks reads the pruning marks in the block number range [startNumber, endNumber).
-func (dbm *databaseManager) ReadPruningMarks(startNumber, endNumber uint64) []PruningMark {
-	it := dbm.getDatabase(MiscDB).NewIterator(pruningMarkPrefix, pruningMarkKey(PruningMark{startNumber, common.ExtHash{}}))
-	defer it.Release()
-
-	var marks []PruningMark
-	for it.Next() {
-		mark := parsePruningMarkKey(it.Key())
-		if endNumber != 0 && mark.Number >= endNumber {
-			break
-		}
-		marks = append(marks, mark)
-	}
-	return marks
-}
-
-// DeletePruningMarks deletes the provided set of pruning marks from the database.
-// Note that trie nodes are not deleted by this function. To prune trie nodes, use
-// the PruneTrieNodes or DeleteTrieNode functions.
-func (dbm *databaseManager) DeletePruningMarks(marks []PruningMark) {
-	batch := dbm.NewBatch(MiscDB)
-	defer batch.Release()
-	for _, mark := range marks {
-		if err := deleteIn(batch, pruningMarks, pruningMarkKey(mark)); err != nil {
-			logger.Crit("Failed to delete trie pruning mark", "err", err)
-		}
-		if _, err := WriteBatchesOverThreshold(batch); err != nil {
-			logger.Crit("Failed to delete trie pruning mark", "err", err)
-		}
-	}
-	if err := batch.Write(); err != nil {
-		logger.Crit("Failed to batch delete pruning mark", "err", err)
-	}
-}
-
-// PruneTrieNodes deletes the trie nodes according to the provided set of pruning marks.
-func (dbm *databaseManager) PruneTrieNodes(marks []PruningMark) {
-	batch := dbm.NewBatch(StateTrieDB)
-	defer batch.Release()
-	for _, mark := range marks {
-		if err := deleteIn(batch, trieNodes, TrieNodeKey(mark.Hash)); err != nil {
-			logger.Crit("Failed to prune trie node", "err", err)
-		}
-		if _, err := WriteBatchesOverThreshold(batch); err != nil {
-			logger.Crit("Failed to prune trie node", "err", err)
-		}
-	}
-	if err := batch.Write(); err != nil {
-		logger.Crit("Failed to batch prune trie node", "err", err)
-	}
-}
-
-// WriteLastPrunedBlockNumber records a block number of the most recent pruning block
-func (dbm *databaseManager) WriteLastPrunedBlockNumber(blockNumber uint64) {
-	if err := dbm.put(lastPrunedBlock, nil, common.Int64ToByteLittleEndian(blockNumber)); err != nil {
-		logger.Crit("Failed to store the last pruned block number", "err", err)
-	}
-}
-
-// ReadLastPrunedBlockNumber reads a block number of the most recent pruning block
-func (dbm *databaseManager) ReadLastPrunedBlockNumber() (uint64, error) {
-	lastPruned, err := found(dbm.get(lastPrunedBlock, nil))
-	if err != nil {
-		return 0, err
-	}
-	return binary.LittleEndian.Uint64(lastPruned), nil
 }
 
 // readTxLookupEntry retrieves the positional metadata associated with a transaction

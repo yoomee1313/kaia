@@ -68,7 +68,7 @@ type SyncBloom struct {
 
 // NewSyncBloom creates a new bloom filter of the given size (in megabytes) and
 // initializes it from the database. The bloom is hard coded to use 3 filters.
-func NewSyncBloom(memory uint64, database database.Iteratee) *SyncBloom {
+func NewSyncBloom(memory uint64, db database.Tables) *SyncBloom {
 	// Create the bloom filter to track known trie nodes
 	bloom, err := bloomfilter.New(memory*1024*1024*8, 3)
 	if err != nil {
@@ -83,7 +83,7 @@ func NewSyncBloom(memory uint64, database database.Iteratee) *SyncBloom {
 	b.pend.Add(2)
 	go func() {
 		defer b.pend.Done()
-		b.init(database)
+		b.init(db)
 	}()
 	go func() {
 		defer b.pend.Done()
@@ -92,8 +92,21 @@ func NewSyncBloom(memory uint64, database database.Iteratee) *SyncBloom {
 	return b
 }
 
-// init iterates over the database, pushing every trie hash into the bloom filter.
-func (b *SyncBloom) init(db database.Iteratee) {
+// init iterates over the trie nodes and the codes, pushing every hash into the
+// bloom filter.
+func (b *SyncBloom) init(db database.Tables) {
+	start := time.Now()
+	// The trie nodes are unprefixed, so only the keys of the hash length count.
+	b.load(db.Table(database.TrieNodes), start)
+	b.load(db.Table(database.Codes), start)
+
+	// Mark the bloom filter inited and return
+	logger.Info("Initialized fast sync bloom", "items", b.bloom.N(), "errorrate", b.errorRate(), "elapsed", common.PrettyDuration(time.Since(start)))
+	b.inited.Store(1)
+}
+
+// load adds the hash keys of db to the bloom.
+func (b *SyncBloom) load(db database.Database, start time.Time) {
 	// Iterate over the database, but restart every now and again to avoid holding
 	// a persistent snapshot since fast sync can push a ton of data concurrently,
 	// bloating the disk.
@@ -102,21 +115,10 @@ func (b *SyncBloom) init(db database.Iteratee) {
 	// also pushed into the bloom directly, so we're not missing anything when the
 	// iterator is swapped out for a new one.
 	it := db.NewIterator(nil, nil)
-
-	var (
-		start = time.Now()
-		swap  = time.Now()
-	)
+	swap := time.Now()
 	for it.Next() && b.closed.Load() == 0 {
-		// If the database entry is a trie node, add it to the bloom
-		key := it.Key()
-		if len(key) == common.HashLength {
+		if key := it.Key(); len(key) == common.HashLength {
 			b.bloom.Add(syncBloomHasher(key))
-			bloomLoadMeter.Mark(1)
-		}
-		// If the database entry is a contract code, add it to the bloom
-		if ok, hash := database.IsCodeKey(key); ok {
-			b.bloom.Add(syncBloomHasher(hash))
 			bloomLoadMeter.Mark(1)
 		}
 
@@ -132,10 +134,6 @@ func (b *SyncBloom) init(db database.Iteratee) {
 		}
 	}
 	it.Release()
-
-	// Mark the bloom filter inited and return
-	logger.Info("Initialized fast sync bloom", "items", b.bloom.N(), "errorrate", b.errorRate(), "elapsed", common.PrettyDuration(time.Since(start)))
-	b.inited.Store(1)
 }
 
 // meter periodically recalculates the false positive error rate of the bloom

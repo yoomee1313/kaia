@@ -25,7 +25,6 @@ import (
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 // Tests that the node iterator indeed walks over the entire database contents.
@@ -74,7 +73,7 @@ func TestNodeIteratorCoverage(t *testing.T) {
 		if bytes.HasPrefix(key, []byte("secure-key-")) {
 			continue // skip preimages
 		}
-		if isCode, _ := database.IsCodeKey(key); isCode {
+		if bytes.HasPrefix(key, []byte("c")) && len(key) == 1+common.HashLength {
 			continue // skip codes
 		}
 		hash := common.BytesToExtHash(key).Unextend()

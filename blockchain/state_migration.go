@@ -48,7 +48,7 @@ var (
 	blockChainStopWarmUpErr = errors.New("warm-up terminate as blockchain stopped")
 )
 
-func (bc *BlockChain) stateMigrationCommit(s *statedb.TrieSync, batch database.Batch) (int, error) {
+func (bc *BlockChain) stateMigrationCommit(s *statedb.TrieSync, batch database.TablesBatch) (int, error) {
 	written, err := s.Commit(batch)
 	if written == 0 || err != nil {
 		return written, err
@@ -124,7 +124,7 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		go bc.concurrentRead(srcState, quitCh, hashCh, resultCh)
 	}
 
-	stateTrieBatch := dstState.TrieDB().DiskDB().NewBatch(database.StateTrieDB)
+	stateTrieBatch := statedb.NewBatch(dstState.TrieDB().DiskDB())
 	defer stateTrieBatch.Release()
 	stats := migrationStats{initialStartTime: start, startTime: mclock.Now()}
 
@@ -315,7 +315,7 @@ func (bc *BlockChain) restartStateMigration() {
 
 // PrepareStateMigration sets prepareStateMigration to be called in checkStartStateMigration.
 func (bc *BlockChain) PrepareStateMigration() error {
-	if bc.db.ReadPruningEnabled() {
+	if statedb.ReadPruningEnabled(bc.db) {
 		return errors.New("state migration not supported with live pruning enabled")
 	}
 

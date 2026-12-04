@@ -91,7 +91,7 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	if err := sdb.TrieDB().Commit(root, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	memDBManager.DeleteCode(crypto.Keccak256Hash(code))
+	statedb.DeleteCode(memDBManager, crypto.Keccak256Hash(code))
 
 	// A fresh database bypasses the code cache that served the commit.
 	state, err = New(root, NewDatabase(memDBManager), nil, nil)
@@ -330,7 +330,7 @@ func TestPruningOptions(t *testing.T) {
 		dbm := database.NewMemoryDBManager()
 		opts := &statedb.TrieOpts{}
 		if pruning {
-			dbm.WritePruningEnabled()
+			statedb.WritePruningEnabled(dbm)
 		}
 		if pruningNum {
 			opts.PruningBlockNumber = 1
@@ -376,7 +376,7 @@ func TestPruningRoot(t *testing.T) {
 
 	// When pruning is enabled, storage root is nonzero-extended.
 	dbm = database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	statedb.WritePruningEnabled(dbm)
 
 	db = NewDatabase(dbm)
 	root = makeState(db)

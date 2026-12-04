@@ -24,6 +24,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,7 +66,7 @@ func TestRewardbaseAfterRestartWithoutHeadState(t *testing.T) {
 	require.Equal(t, registered, head.Header().Rewardbase, "PrepareHeader uses the registered reward address")
 
 	// Lose the head state, then stop and restart.
-	ctx.nodes[0].cn.ChainDB().DeleteTrieNode(head.Root().ExtendZero())
+	statedb.DeleteTrieNode(ctx.nodes[0].cn.ChainDB(), head.Root().ExtendZero())
 	require.NoError(t, ctx.Restart())
 
 	bc = ctx.nodes[0].cn.BlockChain().(*blockchain.BlockChain)

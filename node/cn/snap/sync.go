@@ -1775,7 +1775,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		pacc := account.GetProgramAccount(acc)
 		// Check if the account is a contract with an unknown code
 		if pacc != nil && !bytes.Equal(pacc.GetCodeHash(), types.EmptyCodeHash.Bytes()) {
-			if !s.db.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
+			if !statedb.HasCodeWithPrefix(s.db, common.BytesToHash(pacc.GetCodeHash())) {
 				res.task.codeTasks[common.BytesToHash(pacc.GetCodeHash())] = struct{}{}
 				res.task.needCode[i] = true
 				res.task.pend++
@@ -1783,7 +1783,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		}
 		// Check if the account is a contract with an unknown storage trie
 		if pacc != nil && pacc.GetStorageRoot().Unextend() != types.EmptyRootHash {
-			if ok, err := s.db.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
+			if ok, err := statedb.HasTrieNode(s.db, pacc.GetStorageRoot()); err != nil || !ok {
 				// If there was a previous large state retrieval in progress,
 				// don't restart it from scratch. This happens if a sync cycle
 				// is interrupted and resumed later. However, *do* update the
@@ -1825,7 +1825,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 // processBytecodeResponse integrates an already validated bytecode response
 // into the account tasks.
 func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := statedb.NewBatch(s.db)
 	defer batch.Release()
 
 	var codes uint64
@@ -1847,7 +1847,7 @@ func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
 		}
 		// Push the bytecode into a database batch
 		codes++
-		s.db.PutCodeToBatch(batch, hash, code)
+		statedb.PutCodeToBatch(batch, hash, code)
 	}
 	bytes := common.StorageSize(batch.ValueSize())
 	if err := batch.Write(); err != nil {
@@ -2095,7 +2095,7 @@ func (s *Syncer) processTrienodeHealResponse(res *trienodeHealResponse) {
 			logger.Error("Invalid trienode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := statedb.NewBatch(s.db)
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)
@@ -2132,7 +2132,7 @@ func (s *Syncer) processBytecodeHealResponse(res *bytecodeHealResponse) {
 			logger.Error("Invalid bytecode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := statedb.NewBatch(s.db)
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)

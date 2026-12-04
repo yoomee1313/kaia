@@ -31,9 +31,7 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/rcrowley/go-metrics"
 )
 
 // The fields below define the low level database schema prefixing.
@@ -71,23 +69,11 @@ var (
 	blockBodyPrefix     = []byte("b") // blockBodyPrefix + num (uint64 big endian) + hash -> block body
 	blockReceiptsPrefix = []byte("r") // blockReceiptsPrefix + num (uint64 big endian) + hash -> block receipts
 
-	txLookupPrefix = []byte("l") // txLookupPrefix + hash -> transaction/receipt lookup metadata
-	codePrefix     = []byte("c") // codePrefix + code hash -> contract code
-
-	preimagePrefix = []byte("secure-key-")  // preimagePrefix + hash -> preimage
+	txLookupPrefix = []byte("l")            // txLookupPrefix + hash -> transaction/receipt lookup metadata
 	configPrefix   = []byte("klay-config-") // config prefix for the db
-
-	pruningEnabledKey        = []byte("PruningEnabled")
-	pruningMarkPrefix        = []byte("Pruning-")                                // KIP-111 pruning markings
-	pruningMarkValue         = []byte{0x01}                                      // A nonempty value to store a pruning mark
-	pruningMarkKeyLen        = len(pruningMarkPrefix) + 8 + common.ExtHashLength // prefix + num (uint64) + node hash
-	lastPrunedBlockNumberKey = []byte("lastPrunedBlockNumber")
 
 	// Chain index prefixes (use `i` + single byte to avoid mixing data types).
 	BloomBitsIndexPrefix = []byte("iB") // BloomBitsIndexPrefix is the data table of a chain indexer to track its progress
-
-	preimageCounter    = metrics.NewRegisteredCounter("db/preimage/total", nil)
-	preimageHitCounter = metrics.NewRegisteredCounter("db/preimage/hits", nil)
 
 	// bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash -> bloom bits
 	bloomBitsPrefix = []byte("B")
@@ -117,58 +103,9 @@ func SenderTxHashToTxHashKey(senderTxHash common.Hash) []byte {
 	return append(senderTxHashToTxHashPrefix, senderTxHash.Bytes()...)
 }
 
-// CodeKey = codePrefix + hash
-func CodeKey(hash common.Hash) []byte {
-	return append(codePrefix, hash.Bytes()...)
-}
-
-// IsCodeKey reports whether the given byte slice is the key of contract code,
-// if so return the raw code hash as well.
-func IsCodeKey(key []byte) (bool, []byte) {
-	if bytes.HasPrefix(key, codePrefix) && len(key) == common.HashLength+len(codePrefix) {
-		return true, key[len(codePrefix):]
-	}
-	return false, nil
-}
-
 // BloomBitsKey = bloomBitsPrefix + bitSectionHashKey(bit, section, hash)
 func BloomBitsKey(bit uint, section uint64, hash common.Hash) []byte {
 	return append(append([]byte{}, bloomBitsPrefix...), bitSectionHashKey(bit, section, hash)...)
-}
-
-// TrieNodeKey = if Legacy, hash32. Otherwise, exthash
-func TrieNodeKey(hash common.ExtHash) []byte {
-	if hash.IsZeroExtended() {
-		return hash.Unextend().Bytes()
-	} else {
-		return hash.Bytes()
-	}
-}
-
-type PruningMark struct {
-	Number uint64
-	Hash   common.ExtHash
-}
-
-// pruningMarkKey is the key of a pruning mark in its table: number (uint64 big
-// endian) + hash. The number comes first to sort the marks by block number, so
-// that a range of block numbers can be iterated.
-func pruningMarkKey(mark PruningMark) []byte {
-	return append(common.Int64ToByteBigEndian(mark.Number), mark.Hash.Bytes()...)
-}
-
-// parsePruningMarkKey parses a stored pruning mark key, with its prefix.
-func parsePruningMarkKey(key []byte) PruningMark {
-	if len(key) != pruningMarkKeyLen {
-		logger.Crit("Invalid pruningMarkKey", "key", hexutil.Encode(key))
-	}
-	prefixLen := len(pruningMarkPrefix)
-	bNumber := key[prefixLen : prefixLen+8]
-	bHash := key[prefixLen+8:]
-	return PruningMark{
-		Number: binary.BigEndian.Uint64(bNumber),
-		Hash:   common.BytesToExtHash(bHash),
-	}
 }
 
 // The functions below make the variable part of the keys of the tables
@@ -185,11 +122,6 @@ func numHashKey(number uint64, hash common.Hash) []byte {
 	return append(common.Int64ToByteBigEndian(number), hash.Bytes()...)
 }
 
-// hashPairKey is the key of a storage snapshot: account hash + storage hash.
-func hashPairKey(accountHash, storageHash common.Hash) []byte {
-	return append(accountHash.Bytes(), storageHash.Bytes()...)
-}
-
 // bitSectionHashKey is the key of bloom bits: bit (uint16 big endian) + section
 // (uint64 big endian) + hash.
 func bitSectionHashKey(bit uint, section uint64, hash common.Hash) []byte {
@@ -199,9 +131,7 @@ func bitSectionHashKey(bit uint, section uint64, hash common.Hash) []byte {
 	return append(key, hash.Bytes()...)
 }
 
-var (
-	pruningEnabledValue = []byte("42") // A nonempty value to store the live pruning flag
-)
+var ()
 
 var errValueLength = errors.New("unexpected value length")
 

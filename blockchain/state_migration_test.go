@@ -30,6 +30,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 func createLocalTestDB(t *testing.T) (string, database.DBManager) {
@@ -77,7 +78,7 @@ func TestBlockChain_migrateState(t *testing.T) {
 	// write code while statedb migration
 	expectedCode := []byte{0x60, 0x80, 0x60, 0x40}
 	codeHash := common.BytesToHash(expectedCode)
-	chain.stateCache.TrieDB().DiskDB().WriteCode(codeHash, expectedCode)
+	statedb.WriteCode(chain.stateCache.TrieDB().DiskDB(), codeHash, expectedCode)
 
 	for chain.db.InMigration() {
 		t.Log("It is in migration, sleeping 1 second")
@@ -85,7 +86,7 @@ func TestBlockChain_migrateState(t *testing.T) {
 	}
 
 	// read code after deleting the original db
-	actualCode := chain.db.ReadCode(codeHash)
+	actualCode := statedb.ReadCode(chain.db, codeHash)
 	if actualCode == nil || bytes.Compare(expectedCode, actualCode) != 0 {
 		t.Fatalf("mismatch bytecodes: (expected: %v, actual: %v)", common.Bytes2Hex(expectedCode), common.Bytes2Hex(actualCode))
 	}

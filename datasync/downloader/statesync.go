@@ -415,7 +415,7 @@ func (s *stateSync) commit(force bool) error {
 		return nil
 	}
 	start := time.Now()
-	stateTrieBatch := s.d.stateDB.NewBatch(database.StateTrieDB)
+	stateTrieBatch := statedb.NewBatch(s.d.stateDB)
 	defer stateTrieBatch.Release()
 	if written, err := s.sched.Commit(stateTrieBatch); written == 0 || err != nil {
 		return err

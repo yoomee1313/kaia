@@ -251,7 +251,7 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table d
 	var (
 		keys     [][]byte
 		vals     [][]byte
-		proof    = database.NewMemoryDBManager()
+		proof    = statedb.NewProofDB(database.NewMemoryDBManager())
 		diskMore = false
 	)
 

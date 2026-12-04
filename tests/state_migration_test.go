@@ -31,6 +31,7 @@ import (
 	"github.com/kaiachain/kaia/node"
 	"github.com/kaiachain/kaia/node/cn"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/syndtr/goleveldb/leveldb"
 )
@@ -109,12 +110,12 @@ func TestMigration_StartMigrationByMiscDB(t *testing.T) {
 }
 
 func writeRandomValueToStateTrieDB(t *testing.T, dbm database.DBManager) map[string]string {
-	batch := dbm.NewBatch(database.StateTrieDB)
+	batch := statedb.NewBatch(dbm)
 	entries := make(map[string]string, 10)
 
 	for range 10 {
 		key, value := common.MakeRandomBytes(common.HashLength), common.MakeRandomBytes(400)
-		dbm.PutTrieNodeToBatch(batch, common.BytesToExtHash(key), value)
+		assert.NoError(t, batch.Table(database.TrieNodes).Put(statedb.TrieNodeKey(common.BytesToExtHash(key)), value))
 		entries[string(key)] = string(value)
 	}
 	assert.NoError(t, batch.Write())

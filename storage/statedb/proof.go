@@ -97,7 +97,7 @@ func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
 				if !ok {
 					hash = hasher.hashData(enc, false)
 				}
-				dbKey := database.TrieNodeKey(common.BytesToExtHash(hash))
+				dbKey := TrieNodeKey(common.BytesToExtHash(hash))
 				proofDB.WriteMerkleProof(dbKey, enc)
 			}
 		}
@@ -113,14 +113,14 @@ func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
 // If the trie does not contain a value for key, the returned proof contains all
 // nodes of the longest existing prefix of the key (at least the root node), ending
 // with the node that proves the absence of the key.
-func (t *SecureTrie) Prove(key []byte, fromLevel uint, proofDB database.DBManager) error {
-	return t.trie.Prove(key, fromLevel, proofDB)
+func (t *SecureTrie) Prove(key []byte, fromLevel uint, proofDB database.Tables) error {
+	return t.trie.Prove(key, fromLevel, NewProofDB(proofDB))
 }
 
 // VerifyProof checks merkle proofs. The given proof must contain the value for
 // key in a trie with the given root hash. VerifyProof returns an error if the
 // proof contains invalid trie nodes or the wrong value.
-func VerifyProof(rootHash common.Hash, key []byte, proofDB database.DBManager) (value []byte, err error, nodes int) {
+func VerifyProof(rootHash common.Hash, key []byte, proofDB ProofDBReader) (value []byte, err error, nodes int) {
 	key = keybytesToHex(key)
 	wantHash := rootHash
 	for i := 0; ; i++ {

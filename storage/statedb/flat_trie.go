@@ -106,7 +106,7 @@ func (t *FlatAccountTrie) NodeIterator(start []byte) NodeIterator {
 	return &FlatNodeIterator{dit: dit}
 }
 
-func (t *FlatAccountTrie) Prove(key []byte, fromLevel uint, proofDb database.DBManager) error {
+func (t *FlatAccountTrie) Prove(key []byte, fromLevel uint, proofDb database.Tables) error {
 	logger.Error("FlatAccountTrie.Prove is not implemented")
 	return errors.New("not implemented")
 }
@@ -191,7 +191,7 @@ func (t *FlatStorageTrie) NodeIterator(start []byte) NodeIterator {
 	return &FlatNodeIterator{dit: dit, isStorage: true}
 }
 
-func (t *FlatStorageTrie) Prove(key []byte, fromLevel uint, proofDb database.DBManager) error {
+func (t *FlatStorageTrie) Prove(key []byte, fromLevel uint, proofDb database.Tables) error {
 	logger.Error("FlatStorageTrie.Prove is not implemented")
 	return errors.New("not implemented")
 }
@@ -234,7 +234,7 @@ func (nit *EmptyNodeIterator) LeafProof() [][]byte {
 	return nil
 }
 
-func (nit *EmptyNodeIterator) AddResolver(database.DBManager) {
+func (nit *EmptyNodeIterator) AddResolver(database.Tables) {
 	// do nothing
 }
 
@@ -302,6 +302,6 @@ func (nit *FlatNodeIterator) LeafProof() [][]byte {
 	return nil // not supported
 }
 
-func (nit *FlatNodeIterator) AddResolver(database.DBManager) {
+func (nit *FlatNodeIterator) AddResolver(database.Tables) {
 	// do nothing
 }

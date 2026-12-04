@@ -157,7 +157,14 @@ func WriteBatchesParallel(batches ...Batch) (int, error) {
 	return bytes, nil
 }
 
-func WriteBatchesOverThreshold(batches ...Batch) (int, error) {
+// flushable is a Batch or a TablesBatch.
+type flushable interface {
+	ValueSize() int
+	Write() error
+	Reset()
+}
+
+func WriteBatchesOverThreshold(batches ...flushable) (int, error) {
 	bytes := 0
 	for _, batch := range batches {
 		if batch.ValueSize() >= IdealBatchSize {

@@ -130,7 +130,7 @@ func testMissingNode(t *testing.T, memonly bool) {
 	if memonly {
 		delete(triedb.nodes, hash)
 	} else {
-		dbm.DeleteTrieNode(hash)
+		DeleteTrieNode(dbm, hash)
 	}
 
 	trie, _ = NewTrie(root, triedb, nil)
@@ -329,7 +329,7 @@ func TestStorageTrie(t *testing.T) {
 	newStorageTrie := func(pruning bool) *Trie {
 		dbm := database.NewMemoryDBManager()
 		if pruning {
-			dbm.WritePruningEnabled()
+			WritePruningEnabled(dbm)
 		}
 		db := NewDatabase(dbm)
 		trie, _ := NewStorageTrie(common.ExtHash{}, db, nil)
@@ -358,9 +358,9 @@ func TestStorageTrie(t *testing.T) {
 
 func TestPruningByUpdate(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	WritePruningEnabled(dbm)
 	db := NewDatabase(dbm)
-	hasnode := func(hash common.ExtHash) bool { ok, _ := dbm.HasTrieNode(hash); return ok }
+	hasnode := func(hash common.ExtHash) bool { ok, _ := HasTrieNode(dbm, hash); return ok }
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 
 	trie, _ := NewTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
@@ -390,24 +390,24 @@ func TestPruningByUpdate(t *testing.T) {
 	db.Cap(0)
 
 	// Those nodes and the only those nodes are scheduled to be deleted
-	expectedMarks := []database.PruningMark{
+	expectedMarks := []PruningMark{
 		{Number: 1, Hash: nodehash1},
 		{Number: 1, Hash: nodehash2},
 	}
-	marks := dbm.ReadPruningMarks(0, 0)
+	marks := ReadPruningMarks(dbm, 0, 0)
 	assert.Equal(t, expectedMarks, marks)
 
 	// The nodes are deleted
-	dbm.PruneTrieNodes(marks)
+	PruneTrieNodes(dbm, marks)
 	assert.False(t, hasnode(nodehash1))
 	assert.False(t, hasnode(nodehash2))
 }
 
 func TestPruningByDelete(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	WritePruningEnabled(dbm)
 	db := NewDatabase(dbm)
-	hasnode := func(hash common.ExtHash) bool { ok, _ := dbm.HasTrieNode(hash); return ok }
+	hasnode := func(hash common.ExtHash) bool { ok, _ := HasTrieNode(dbm, hash); return ok }
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 
 	trie, _ := NewTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
@@ -437,15 +437,15 @@ func TestPruningByDelete(t *testing.T) {
 	db.Cap(0)
 
 	// Those nodes and the only those nodes are scheduled to be deleted
-	expectedMarks := []database.PruningMark{
+	expectedMarks := []PruningMark{
 		{Number: 1, Hash: nodehash1},
 		{Number: 1, Hash: nodehash2},
 	}
-	marks := dbm.ReadPruningMarks(0, 0)
+	marks := ReadPruningMarks(dbm, 0, 0)
 	assert.Equal(t, expectedMarks, marks)
 
 	// The nodes are deleted
-	dbm.PruneTrieNodes(marks)
+	PruneTrieNodes(dbm, marks)
 	assert.False(t, hasnode(nodehash1))
 	assert.False(t, hasnode(nodehash2))
 }

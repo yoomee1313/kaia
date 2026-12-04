@@ -111,7 +111,7 @@ type Trie interface {
 	// If the trie does not contain a value for key, the returned proof contains all
 	// nodes of the longest existing prefix of the key (at least the root), ending
 	// with the node that proves the absence of the key.
-	Prove(key []byte, fromLevel uint, proofDb database.DBManager) error
+	Prove(key []byte, fromLevel uint, proofDb database.Tables) error
 }
 
 // NewDatabase creates a backing store for state. The returned database is safe for
@@ -202,7 +202,7 @@ func (db *cachingDB) ContractCode(codeHash common.Hash) ([]byte, error) {
 	if code, _ := db.codeCache.Get(codeHash); len(code) > 0 {
 		return code, nil
 	}
-	code := db.db.DiskDB().ReadCode(codeHash)
+	code := statedb.ReadCode(db.db.DiskDB(), codeHash)
 	if len(code) > 0 {
 		db.codeCache.Add(codeHash, code)
 		db.codeSizeCache.Add(codeHash, len(code))
@@ -214,7 +214,7 @@ func (db *cachingDB) ContractCode(codeHash common.Hash) ([]byte, error) {
 // DeleteCode deletes a particular contract's code.
 func (db *cachingDB) DeleteCode(codeHash common.Hash) {
 	db.codeCache.DeleteCode(codeHash)
-	db.db.DiskDB().DeleteCode(codeHash)
+	statedb.DeleteCode(db.db.DiskDB(), codeHash)
 }
 
 // ContractCodeWithPrefix retrieves a particular contract's code. If the
@@ -224,7 +224,7 @@ func (db *cachingDB) ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error
 	if code, _ := db.codeCache.Get(codeHash); len(code) > 0 {
 		return code, nil
 	}
-	code := db.db.DiskDB().ReadCodeWithPrefix(codeHash)
+	code := statedb.ReadCodeWithPrefix(db.db.DiskDB(), codeHash)
 	if len(code) > 0 {
 		db.codeCache.Add(codeHash, code)
 		db.codeSizeCache.Add(codeHash, len(code))

@@ -1106,9 +1106,9 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 		proofDB := database.NewMemoryDBManager()
 		for _, node := range proof {
 			enc := hexutil.MustDecode(node)
-			proofDB.WriteTrieNode(common.BytesToHash(crypto.Keccak256(enc)).ExtendZero(), enc)
+			statedb.WriteTrieNode(proofDB, common.BytesToHash(crypto.Keccak256(enc)).ExtendZero(), enc)
 		}
-		got, err, _ := statedb.VerifyProof(root, key, proofDB)
+		got, err, _ := statedb.VerifyProof(root, key, statedb.NewProofDB(proofDB))
 		require.NoError(t, err)
 		return got
 	}
@@ -1120,7 +1120,7 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 
 			dbm := database.NewMemoryDBManager()
 			if pruning {
-				dbm.WritePruningEnabled()
+				statedb.WritePruningEnabled(dbm)
 			}
 			db := state.NewDatabase(dbm)
 			stateDB, err := state.New(common.Hash{}, db, nil, nil)

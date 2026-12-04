@@ -39,6 +39,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -788,13 +789,13 @@ func TestGenesisRestoreState(t *testing.T) {
 	// Simulate state migration by deleting the state trie root node
 	header := db.ReadHeader(hash, 0)
 	root := header.Root.ExtendZero()
-	db.DeleteTrieNode(root)
+	statedb.DeleteTrieNode(db, root)
 
 	// Setup again to restore the state trie
 	_, hash, err = SetupGenesisBlock(db, genesis)
 	assert.Nil(t, err)
 	assert.Equal(t, params.MainnetGenesisHash, hash)
-	ok, _ := db.HasTrieNode(root)
+	ok, _ := statedb.HasTrieNode(db, root)
 	assert.True(t, ok)
 }
 

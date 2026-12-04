@@ -115,7 +115,7 @@ type NodeIterator interface {
 	// Before adding a similar mechanism to any other place in Geth, consider
 	// making trie.Database an interface and wrapping at that level. It's a huge
 	// refactor, but it could be worth it if another occurrence arises.
-	AddResolver(database.DBManager)
+	AddResolver(database.Tables)
 }
 
 // nodeIteratorState represents the iteration state at one particular node of the
@@ -134,7 +134,7 @@ type nodeIterator struct {
 	path  []byte               // Path to the current node
 	err   error                // Failure set in case of an internal error in the iterator
 
-	resolver database.DBManager // Optional intermediate resolver above the disk layer
+	resolver database.Database // Optional intermediate resolver above the disk layer
 }
 
 // iteratorEnd is stored in nodeIterator.err when iteration is done.
@@ -221,8 +221,12 @@ func (it *nodeIterator) LeafProof() [][]byte {
 	panic("not at leaf")
 }
 
-func (it *nodeIterator) AddResolver(resolver database.DBManager) {
-	it.resolver = resolver
+func (it *nodeIterator) AddResolver(resolver database.Tables) {
+	if resolver == nil {
+		it.resolver = nil
+		return
+	}
+	it.resolver = resolver.Table(database.TrieNodes)
 }
 
 func (it *nodeIterator) Path() []byte {
@@ -320,7 +324,7 @@ func (it *nodeIterator) peek(descend bool) (*nodeIteratorState, *int, []byte, er
 func (it *nodeIterator) resolveHash(hash hashNode, path []byte) (node, error) {
 	if it.resolver != nil {
 		hash := common.BytesToExtHash(hash)
-		enc, _ := it.resolver.ReadTrieNode(hash)
+		enc, _ := readTrieNode(it.resolver, hash)
 		if enc != nil {
 			if resolved, err := decodeNode(hash[:], enc); err == nil {
 				return resolved, nil
@@ -454,7 +458,7 @@ func (it *differenceIterator) LeafProof() [][]byte {
 	return it.b.LeafProof()
 }
 
-func (it *differenceIterator) AddResolver(database.DBManager) {
+func (it *differenceIterator) AddResolver(database.Tables) {
 	panic("implement me")
 }
 
@@ -561,7 +565,7 @@ func (it *unionIterator) LeafProof() [][]byte {
 	return (*it.items)[0].LeafProof()
 }
 
-func (it *unionIterator) AddResolver(database.DBManager) {
+func (it *unionIterator) AddResolver(database.Tables) {
 	panic("implement me")
 }
 

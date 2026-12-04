@@ -37,6 +37,7 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -456,113 +457,48 @@ func TestDBManager_BadBlock(t *testing.T) {
 func TestDBManager_TrieNode(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	var (
-		key1  = hash1.ExtendZero()
-		key2  = hash2.Extend()
+		key1  = hash1[:]               // a legacy 32-byte key
+		key2  = hash2.Extend().Bytes() // an extended key
 		node1 = hash1[:]
 		node2 = hash2[:]
 	)
 	for _, dbm := range dbManagers {
-		cachedNode, _ := dbm.ReadTrieNode(key1)
-		assert.Nil(t, cachedNode)
-		hasStateTrieNode, _ := dbm.HasTrieNode(key1)
-		assert.False(t, hasStateTrieNode)
+		nodes := dbm.Table(TrieNodes)
+		get := func(db Database, key []byte) []byte { v, _ := db.Get(key); return v }
+		has := func(key []byte) bool { ok, _ := nodes.Has(key); return ok }
 
-		batch := dbm.NewBatch(StateTrieDB)
-		dbm.PutTrieNodeToBatch(batch, key1, node2)
-		if _, err := WriteBatches(batch); err != nil {
-			t.Fatal("Failed writing batch", "err", err)
-		}
+		assert.Nil(t, get(nodes, key1))
+		assert.False(t, has(key1))
 
-		cachedNode, _ = dbm.ReadTrieNode(key1)
-		assert.Equal(t, node2, cachedNode)
+		batch := dbm.NewTablesBatch(TrieNodes)
+		require.NoError(t, batch.Table(TrieNodes).Put(key1, node2))
+		require.NoError(t, batch.Write())
+		assert.Equal(t, node2, get(nodes, key1))
 
-		dbm.PutTrieNodeToBatch(batch, key1, node1)
-		if _, err := WriteBatches(batch); err != nil {
-			t.Fatal("Failed writing batch", "err", err)
-		}
-
-		cachedNode, _ = dbm.ReadTrieNode(key1)
-		assert.Equal(t, node1, cachedNode)
-
-		hasStateTrieNode, _ = dbm.HasTrieNode(key1)
-		assert.True(t, hasStateTrieNode)
+		batch.Reset()
+		require.NoError(t, batch.Table(TrieNodes).Put(key1, node1))
+		require.NoError(t, batch.Write())
+		assert.Equal(t, node1, get(nodes, key1))
+		assert.True(t, has(key1))
 
 		if dbm.IsSingle() {
 			continue
 		}
-		err := dbm.CreateMigrationDBAndSetStatus(123)
-		assert.NoError(t, err)
+		require.NoError(t, dbm.CreateMigrationDBAndSetStatus(123))
 
-		cachedNode, _ = dbm.ReadTrieNode(key1)
-		oldCachedNode, _ := dbm.ReadTrieNodeFromOld(key1)
-		assert.Equal(t, node1, cachedNode)
-		assert.Equal(t, node1, oldCachedNode)
+		// during the migration, writes go to both databases
+		assert.Equal(t, node1, get(nodes, key1))
+		assert.Equal(t, node1, get(dbm.MigrationSourceTable(TrieNodes), key1))
+		assert.True(t, has(key1))
 
-		hasStateTrieNode, _ = dbm.HasTrieNode(key1)
-		assert.True(t, hasStateTrieNode)
-
-		batch = dbm.NewBatch(StateTrieDB)
-		dbm.PutTrieNodeToBatch(batch, key2, node2)
-		if _, err := WriteBatches(batch); err != nil {
-			t.Fatal("Failed writing batch", "err", err)
-		}
-
-		cachedNode, _ = dbm.ReadTrieNode(key2)
-		oldCachedNode, _ = dbm.ReadTrieNodeFromOld(key2)
-		assert.Equal(t, node2, cachedNode)
-		assert.Equal(t, node2, oldCachedNode)
-
-		hasStateTrieNode, _ = dbm.HasTrieNode(key2)
-		assert.True(t, hasStateTrieNode)
+		batch = dbm.NewTablesBatch(TrieNodes)
+		require.NoError(t, batch.Table(TrieNodes).Put(key2, node2))
+		require.NoError(t, batch.Write())
+		assert.Equal(t, node2, get(nodes, key2))
+		assert.Equal(t, node2, get(dbm.MigrationSourceTable(TrieNodes), key2))
+		assert.True(t, has(key2))
 
 		dbm.FinishStateMigration(true)
-	}
-}
-
-func TestDBManager_PruningMarks(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		if dbm.getDatabase(MiscDB).Type() == BadgerDB {
-			continue // badgerDB doesn't support NewIterator, so cannot test ReadPruningMarks.
-		}
-
-		assert.False(t, dbm.ReadPruningEnabled())
-		dbm.WritePruningEnabled()
-		assert.True(t, dbm.ReadPruningEnabled())
-		dbm.Table(pruningEnabled).Delete(nil)
-		assert.False(t, dbm.ReadPruningEnabled())
-
-		var (
-			node1 = hash1.Extend()
-			node2 = hash2.Extend()
-			node3 = hash3.Extend()
-			node4 = hash4.Extend()
-			value = []byte("value")
-		)
-
-		dbm.WriteTrieNode(node1, value)
-		dbm.WriteTrieNode(node2, value)
-		dbm.WriteTrieNode(node3, value)
-		dbm.WriteTrieNode(node4, value)
-		dbm.WritePruningMarks([]PruningMark{
-			{100, node1}, {200, node2}, {300, node3}, {400, node4},
-		})
-
-		marks := dbm.ReadPruningMarks(300, 0)
-		assert.Equal(t, []PruningMark{{300, node3}, {400, node4}}, marks)
-		marks = dbm.ReadPruningMarks(0, 300)
-		assert.Equal(t, []PruningMark{{100, node1}, {200, node2}}, marks)
-
-		dbm.PruneTrieNodes(marks) // delete node1, node2
-		has := func(hash common.ExtHash) bool { ok, _ := dbm.HasTrieNode(hash); return ok }
-		assert.False(t, has(node1))
-		assert.False(t, has(node2))
-		assert.True(t, has(node3))
-		assert.True(t, has(node4))
-
-		dbm.DeletePruningMarks(marks)
-		marks = dbm.ReadPruningMarks(0, 0)
-		assert.Equal(t, []PruningMark{{300, node3}, {400, node4}}, marks)
 	}
 }
 
@@ -717,25 +653,6 @@ func TestDBManager_ChainConfig(t *testing.T) {
 }
 
 // TestDBManager_Preimage tests read/write operations of preimages.
-func TestDBManager_Preimage(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range dbManagers {
-		assert.Nil(t, nil, dbm.ReadPreimage(hash1))
-
-		preimages1 := map[common.Hash][]byte{hash1: hash2[:], hash2: hash1[:]}
-		dbm.WritePreimages(num1, preimages1)
-
-		assert.Equal(t, hash2[:], dbm.ReadPreimage(hash1))
-		assert.Equal(t, hash1[:], dbm.ReadPreimage(hash2))
-
-		preimages2 := map[common.Hash][]byte{hash1: hash1[:], hash2: hash2[:]}
-		dbm.WritePreimages(num1, preimages2)
-
-		assert.Equal(t, hash1[:], dbm.ReadPreimage(hash1))
-		assert.Equal(t, hash2[:], dbm.ReadPreimage(hash2))
-	}
-}
-
 func TestDBManager_Governance(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	// TODO-Kaia-Database Implement this!
@@ -1015,25 +932,22 @@ func TestDBManager_WriteCode(t *testing.T) {
 		if dbm.IsSingle() || dbConfigs[i].DBType == MemoryDB {
 			continue
 		}
+		codes := dbm.Table(Codes)
+		get := func(hash common.Hash) []byte { v, _ := codes.Get(hash[:]); return v }
 
 		// write code before statedb migration
 		hash1, data1 := genRandomData()
-		dbm.WriteCode(hash1, data1)
-
-		ret1 := dbm.ReadCode(hash1)
-		assert.Equal(t, data1, ret1)
+		require.NoError(t, codes.Put(hash1[:], data1))
+		assert.Equal(t, data1, get(hash1))
 
 		// start migration
 		assert.NoError(t, dbm.CreateMigrationDBAndSetStatus(uint64(i+100)))
 
 		// write code while statedb migration
 		hash2, data2 := genRandomData()
-		dbm.WriteCode(hash2, data2)
-
-		ret1 = dbm.ReadCode(hash1)
-		assert.Equal(t, data1, ret1)
-		ret2 := dbm.ReadCode(hash2)
-		assert.Equal(t, data2, ret2)
+		require.NoError(t, codes.Put(hash2[:], data2))
+		assert.Equal(t, data1, get(hash1))
+		assert.Equal(t, data2, get(hash2))
 
 		// finished migration
 		errCh := dbm.FinishStateMigration(true)
@@ -1045,14 +959,10 @@ func TestDBManager_WriteCode(t *testing.T) {
 
 		// write code after statedb migration
 		hash3, data3 := genRandomData()
-		dbm.WriteCode(hash3, data3)
-
-		ret1 = dbm.ReadCode(hash1)
-		assert.Nil(t, ret1) // returns nil after removing original db
-		ret2 = dbm.ReadCode(hash2)
-		assert.Equal(t, data2, ret2)
-		ret3 := dbm.ReadCode(hash3)
-		assert.Equal(t, data3, ret3)
+		require.NoError(t, codes.Put(hash3[:], data3))
+		assert.Nil(t, get(hash1)) // returns nil after removing original db
+		assert.Equal(t, data2, get(hash2))
+		assert.Equal(t, data3, get(hash3))
 	}
 }
 

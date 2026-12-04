@@ -526,7 +526,7 @@ func (bc *BlockChain) SetHead(head uint64) error {
 	// With the live pruning enabled, an attempt to SetHead into a state-pruned block number
 	// may result in an infinite loop, trying to find the existing block (probably the genesis block).
 	// If the target `head` is below the surviving block numbers, SetHead early exits with an error.
-	if lastPruned, err := bc.db.ReadLastPrunedBlockNumber(); err == nil {
+	if lastPruned, err := statedb.ReadLastPrunedBlockNumber(bc.db); err == nil {
 		if head <= lastPruned {
 			return fmt.Errorf("[SetHead] Cannot rewind to a state-pruned block number. lastPrunedBlock=%d targetHead=%d",
 				lastPruned, head)
@@ -1543,10 +1543,10 @@ func (bc *BlockChain) pruneTrieNodeLoop() {
 				limit := num - bc.cacheConfig.LivePruningRetention // Prune [1, latest - retention]
 
 				startTime := time.Now()
-				marks := bc.db.ReadPruningMarks(startNum, limit+1)
-				bc.db.PruneTrieNodes(marks)
-				bc.db.DeletePruningMarks(marks)
-				bc.db.WriteLastPrunedBlockNumber(limit)
+				marks := statedb.ReadPruningMarks(bc.db, startNum, limit+1)
+				statedb.PruneTrieNodes(bc.db, marks)
+				statedb.DeletePruningMarks(bc.db, marks)
+				statedb.WriteLastPrunedBlockNumber(bc.db, limit)
 
 				logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
 					"count", len(marks), "elapsed", time.Since(startTime))
@@ -1560,7 +1560,7 @@ func (bc *BlockChain) pruneTrieNodeLoop() {
 }
 
 func (bc *BlockChain) IsLivePruningRequired() bool {
-	return bc.db.ReadPruningEnabled() && bc.cacheConfig.LivePruningRetention != 0
+	return statedb.ReadPruningEnabled(bc.db) && bc.cacheConfig.LivePruningRetention != 0
 }
 
 func isCommitTrieRequired(bc *BlockChain, blockNum uint64) bool {
@@ -1721,7 +1721,7 @@ func (bc *BlockChain) writeBlockWithStateSerial(block *types.Block, receipts []*
 		if err := bc.writeTxLookupEntries(block); err != nil {
 			return WriteResult{Status: NonStatTy}, err
 		}
-		bc.db.WritePreimages(block.NumberU64(), state.Preimages())
+		statedb.WritePreimages(bc.db, block.NumberU64(), state.Preimages())
 		status = CanonStatTy
 	} else {
 		status = SideStatTy
@@ -1820,7 +1820,7 @@ func (bc *BlockChain) writeBlockWithStateParallel(block *types.Block, receipts [
 
 		go func() {
 			defer parallelDBWriteWG.Done()
-			bc.db.WritePreimages(block.NumberU64(), state.Preimages())
+			statedb.WritePreimages(bc.db, block.NumberU64(), state.Preimages())
 		}()
 
 		// Wait until all writing goroutines are terminated.
