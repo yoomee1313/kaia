@@ -179,8 +179,8 @@ func (s *SupplyTestSuite) TestGetTotalSupply_PartialInfo() {
 	assert.Equal(t, partial, ts)
 
 	// No SupplyCheckpoint; returns nil.
-	WriteLastAccRewardNumber(s.s.ChainKv, num-(num%128))
-	DeleteAccReward(s.s.ChainKv, num-(num%128))
+	WriteLastAccRewardNumber(s.s.ChainDB, num-(num%128))
+	DeleteAccReward(s.s.ChainDB, num-(num%128))
 	s.s.supplyCache.Purge()
 	s.s.memoCache.Purge()
 

@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/kaiachain/kaia/kaiax/supply"
 	"github.com/kaiachain/kaia/storage/database"
@@ -27,7 +28,7 @@ import (
 )
 
 func TestSchema(t *testing.T) {
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	// When data is empty
 	assert.Equal(t, uint64(0), ReadLastAccRewardNumber(db))
@@ -36,6 +37,9 @@ func TestSchema(t *testing.T) {
 	// Test LastAccRewardNumber
 	WriteLastAccRewardNumber(db, 100)
 	assert.Equal(t, uint64(100), ReadLastAccRewardNumber(db))
+	b, err := db.GetMiscDB().Get([]byte("lastSupplyCheckpointNumber"))
+	assert.NoError(t, err)
+	assert.Equal(t, common.Int64ToByteBigEndian(100), b)
 
 	// Test AccReward
 	testcases := []struct {
@@ -57,7 +61,7 @@ func TestSchema(t *testing.T) {
 		assert.Equal(t, accReward, ReadAccReward(db, 200))
 
 		// Check encoding
-		b, err := db.Get(accRewardKey(200))
+		b, err := db.GetMiscDB().Get(append([]byte("supplyCheckpoint"), common.Int64ToByteBigEndian(200)...))
 		assert.NoError(t, err)
 		assert.Equal(t, tc.expectedEncoding, hexutil.Encode(b))
 	}

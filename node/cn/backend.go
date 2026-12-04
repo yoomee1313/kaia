@@ -551,7 +551,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			Rewardbase:    s.rewardbase,
 		}),
 		mSupply.Init(&supply_impl.InitOpts{
-			ChainKv:      s.chainDB.GetMiscDB(),
+			ChainDB:      s.chainDB,
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			RewardModule: mReward,

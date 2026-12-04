@@ -31,17 +31,17 @@ import (
 // Helpers
 
 // newFixupModule creates a bare SupplyModule with only the fields needed by
-// applyBlobFeeFixupIfNeeded: ChainKv and ChainConfig.ChainID.
-func newFixupModule(db database.Database, chainID *big.Int) *SupplyModule {
+// applyBlobFeeFixupIfNeeded: ChainDB and ChainConfig.ChainID.
+func newFixupModule(db database.Tables, chainID *big.Int) *SupplyModule {
 	s := NewSupplyModule()
-	s.ChainKv = db
+	s.ChainDB = db
 	s.ChainConfig = &params.ChainConfig{ChainID: chainID}
 	return s
 }
 
 // writeCheckpoints writes identical fake AccReward entries at every 128-block
 // boundary from start to end (inclusive) and sets lastAccRewardNumber to end.
-func writeCheckpoints(db database.Database, start, end uint64) {
+func writeCheckpoints(db database.Tables, start, end uint64) {
 	fake := &supply.AccReward{
 		TotalMinted: big.NewInt(1000),
 		BurntFee:    big.NewInt(50), // intentionally low — simulates missing blob fee
@@ -60,7 +60,7 @@ func TestApplyBlobFeeFixupIfNeeded(t *testing.T) {
 	// Mainnet (chainID=8217): firstBadCheckpoint=213333120, safeReset=213332992
 
 	t.Run("kairos: fixup runs and resets pointer", func(t *testing.T) {
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		// Write a pre-Osaka checkpoint (safe) and two bad ones.
 		writeCheckpoints(db, 209133952, 209134208) // 209133952, 209134080, 209134208
 
@@ -75,7 +75,7 @@ func TestApplyBlobFeeFixupIfNeeded(t *testing.T) {
 	})
 
 	t.Run("mainnet: fixup runs and resets pointer", func(t *testing.T) {
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		writeCheckpoints(db, 213332992, 213333248) // 213332992, 213333120, 213333248
 
 		s := newFixupModule(db, big.NewInt(int64(params.MainnetNetworkId)))
@@ -90,7 +90,7 @@ func TestApplyBlobFeeFixupIfNeeded(t *testing.T) {
 
 	t.Run("before bad range: no-op, done flag not set", func(t *testing.T) {
 		// Simulates Mainnet before Osaka activation: lastAccNum < firstBadCheckpoint.
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		writeCheckpoints(db, 213332992, 213332992) // only one checkpoint, before the bad range
 		require.Equal(t, uint64(213332992), ReadLastAccRewardNumber(db))
 
@@ -105,7 +105,7 @@ func TestApplyBlobFeeFixupIfNeeded(t *testing.T) {
 	})
 
 	t.Run("already done: immediate no-op", func(t *testing.T) {
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		writeCheckpoints(db, 209133952, 209134208)
 		WriteSupplyBlobFeeFixupDone(db) // pre-set done flag
 
@@ -118,7 +118,7 @@ func TestApplyBlobFeeFixupIfNeeded(t *testing.T) {
 	})
 
 	t.Run("idempotent: second call is a no-op", func(t *testing.T) {
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		writeCheckpoints(db, 209133952, 209134208)
 
 		s := newFixupModule(db, big.NewInt(int64(params.KairosNetworkId)))
@@ -137,7 +137,7 @@ func TestApplyBlobFeeFixupIfNeeded(t *testing.T) {
 	})
 
 	t.Run("unknown network: marks done immediately, no-op", func(t *testing.T) {
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		writeCheckpoints(db, 100, 100)
 
 		s := newFixupModule(db, big.NewInt(99999)) // non-production chain ID

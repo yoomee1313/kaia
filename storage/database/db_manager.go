@@ -48,6 +48,17 @@ var (
 	FastBlockQ backupHashQueue
 )
 
+// Tables reads and writes the tables by TableID. key is the variable part of
+// the stored key; storage adds the prefix and suffix of the table. Get reports
+// a missing or empty value with ok false. Owners outside storage take Tables
+// when they need only their own tables.
+type Tables interface {
+	Get(id TableID, key []byte) (value []byte, ok bool, err error)
+	Has(id TableID, key []byte) (bool, error)
+	Put(id TableID, key, value []byte) error
+	Delete(id TableID, key []byte) error
+}
+
 type DBManager interface {
 	IsParallelDBWrite() bool
 	IsSingle() bool
@@ -59,13 +70,7 @@ type DBManager interface {
 	Close()
 	NewBatch(dbType DBEntryType) Batch
 
-	// Get, Has, Put and Delete read and write the value under key in table id.
-	// key is the variable part of the stored key; storage adds the prefix and
-	// suffix of the table. Get reports a missing or empty value with ok false.
-	Get(id TableID, key []byte) (value []byte, ok bool, err error)
-	Has(id TableID, key []byte) (bool, error)
-	Put(id TableID, key, value []byte) error
-	Delete(id TableID, key []byte) error
+	Tables
 	getDBDir(dbEntry DBEntryType) string
 	setDBDir(dbEntry DBEntryType, newDBDir string)
 	getMigrationOldDBPath() string

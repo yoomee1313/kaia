@@ -91,6 +91,9 @@ const (
 
 	// Owners outside storage
 	ChaindatafetcherCheckpoint
+	SupplyCheckpoints
+	LastSupplyCheckpointNumber
+	SupplyBlobFeeFixupDone
 
 	tableIDSize // the number of tables; keep last
 )
@@ -192,6 +195,9 @@ var tables = [tableIDSize]table{
 	childOperatorFeePayer:   {"child operator fee payer", "storage", bridgeServiceDB, string(childOperatorFeePayerPrefix), "", layoutFixed},
 
 	ChaindatafetcherCheckpoint: {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", "", layoutFixed},
+	SupplyCheckpoints:          {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", "", layoutNumber},
+	LastSupplyCheckpointNumber: {"last supply checkpoint number", "kaiax/supply", MiscDB, "lastSupplyCheckpointNumber", "", layoutFixed},
+	SupplyBlobFeeFixupDone:     {"supply blob fee fixup done", "kaiax/supply", MiscDB, "supplyBlobFeeFixupDone", "", layoutFixed},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were
@@ -213,6 +219,7 @@ var knownOverlaps = [][2]TableID{
 	{codes, childOperatorFeePayer},
 	{codes, ChaindatafetcherCheckpoint},
 	{txLookups, lastPrunedBlock},
+	{txLookups, LastSupplyCheckpointNumber},
 	{governances, governanceIdxHistory},
 	{governances, governanceState},
 }

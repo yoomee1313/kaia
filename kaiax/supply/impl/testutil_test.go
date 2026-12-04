@@ -183,7 +183,7 @@ func (s *SupplyTestSuite) SetupTest() {
 		Chain: chain,
 	})
 	mSupply.Init(&InitOpts{
-		ChainKv:      dbm.GetMiscDB(),
+		ChainDB:      dbm,
 		ChainConfig:  config,
 		Chain:        chain,
 		RewardModule: mReward,
