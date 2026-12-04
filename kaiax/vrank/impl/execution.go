@@ -48,8 +48,8 @@ func (v *VRankModule) PostInsertBlock(block *types.Block) error {
 	}
 
 	if blockNum%v.scoreCheckpointInterval() == 0 {
-		WriteCheckpoint(v.ChainKv, blockNum, pfs, cpMatrix)
-		WriteLastCheckpoint(v.ChainKv, blockNum)
+		WriteCheckpoint(v.checkpoints, blockNum, pfs, cpMatrix)
+		WriteLastCheckpoint(v.lastCheckpoint, blockNum)
 	}
 	return nil
 }

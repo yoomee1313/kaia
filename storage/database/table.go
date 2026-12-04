@@ -96,6 +96,8 @@ const (
 	LastSupplyCheckpointNumber
 	SupplyBlobFeeFixupDone
 	StakingInfos
+	VrankCheckpoints
+	VrankLastCheckpoint
 
 	tableIDSize // the number of tables; keep last
 )
@@ -201,6 +203,8 @@ var tables = [tableIDSize]table{
 	LastSupplyCheckpointNumber: {"last supply checkpoint number", "kaiax/supply", MiscDB, "lastSupplyCheckpointNumber", "", layoutFixed},
 	SupplyBlobFeeFixupDone:     {"supply blob fee fixup done", "kaiax/supply", MiscDB, "supplyBlobFeeFixupDone", "", layoutFixed},
 	StakingInfos:               {"staking info", "kaiax/staking", MiscDB, "stakingInfo", "", layoutRaw},
+	VrankCheckpoints:           {"vrank checkpoint", "kaiax/vrank", MiscDB, "vrankCheckpoint", "", layoutNumber},
+	VrankLastCheckpoint:        {"vrank last checkpoint", "kaiax/vrank", MiscDB, "vrankLastCheckpoint", "", layoutFixed},
 }
 
 // unprefixed are the tables stored without a prefix, from before prefixes were

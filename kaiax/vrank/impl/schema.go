@@ -28,10 +28,21 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var (
-	vrankCheckpointPrefix = []byte("vrankCheckpoint")
-	lastCheckpointKey     = []byte("vrankLastCheckpoint") // latest checkpoint block number
-)
+// tables are the tables of the module, opened from the chain database.
+type tables struct {
+	// checkpoints has the PFS map and cpMatrix at a checkpoint block, under the
+	// number in uint64 big endian.
+	checkpoints database.Database
+	// lastCheckpoint has the latest checkpoint block number.
+	lastCheckpoint database.Database
+}
+
+func openTables(db database.Tables) tables {
+	return tables{
+		checkpoints:    db.Table(database.VrankCheckpoints),
+		lastCheckpoint: db.Table(database.VrankLastCheckpoint),
+	}
+}
 
 type pfsStorage struct {
 	Addrs  []common.Address
@@ -50,7 +61,7 @@ type vrankCheckpointStorage struct {
 }
 
 func scoreCheckpointKey(blockNum uint64) []byte {
-	return append(vrankCheckpointPrefix, common.Int64ToByteBigEndian(blockNum)...)
+	return common.Int64ToByteBigEndian(blockNum)
 }
 
 func readCheckpointStorage(db database.Database, blockNum uint64) *vrankCheckpointStorage {
@@ -112,7 +123,7 @@ func calcCheckpointBlock(blockNum, checkpointInterval uint64) uint64 {
 // or (0, false) if no checkpoint pointer has been written.
 // Note: 0 is a valid checkpoint block number, so callers must check the bool.
 func ReadLastCheckpoint(db database.Database) (uint64, bool) {
-	b, err := db.Get(lastCheckpointKey)
+	b, err := db.Get(nil)
 	if err != nil || len(b) == 0 {
 		return 0, false
 	}
@@ -121,14 +132,14 @@ func ReadLastCheckpoint(db database.Database) (uint64, bool) {
 
 // WriteLastCheckpoint records blockNum as the most recently written checkpoint.
 func WriteLastCheckpoint(db database.Database, blockNum uint64) {
-	if err := db.Put(lastCheckpointKey, common.Int64ToByteBigEndian(blockNum)); err != nil {
+	if err := db.Put(nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
 		logger.Crit("Failed to write last checkpoint", "blockNum", blockNum, "err", err)
 	}
 }
 
 // DeleteLastCheckpoint removes the last-checkpoint pointer from the DB.
 func DeleteLastCheckpoint(db database.Database) {
-	if err := db.Delete(lastCheckpointKey); err != nil {
+	if err := db.Delete(nil); err != nil {
 		logger.Crit("Failed to delete last checkpoint", "err", err)
 	}
 }

@@ -588,7 +588,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			BlsKey:      ctx.BlsNodeKey(),
 			ChainConfig: s.chainConfig,
 			Chain:       s.blockchain,
-			ChainKv:     s.chainDB.GetMiscDB(),
+			ChainDB:     s.chainDB,
 		}),
 	)
 	if err != nil {

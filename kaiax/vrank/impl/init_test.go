@@ -47,7 +47,7 @@ type vrankOpt func(*vrankOpts)
 type vrankOpts struct {
 	valset                 *mock_valset.MockValsetModule
 	randao                 *mock_randao.MockRandaoModule
-	db                     database.Database
+	db                     database.Tables
 	chain                  vrank.Chain // present during Init (catchUp walks it)
 	chainAfterInit         vrank.Chain // swapped in AFTER Init (avoids catchUp touching this chain)
 	chainAfterInitConflict bool        // set if multiple options try to write chainAfterInit
@@ -73,7 +73,7 @@ func withRandao(r *mock_randao.MockRandaoModule) vrankOpt {
 	return func(o *vrankOpts) { o.randao = r }
 }
 
-func withDB(db database.Database) vrankOpt {
+func withDB(db database.Tables) vrankOpt {
 	return func(o *vrankOpts) { o.db = db }
 }
 
@@ -141,7 +141,7 @@ type CN struct {
 	Valset      *mock_valset.MockValsetModule
 	Randao      *mock_randao.MockRandaoModule
 	VRankModule *VRankModule
-	DB          database.Database
+	DB          database.Tables
 	sub         chan *vrank.VRankBroadcastEvent
 }
 
@@ -152,7 +152,7 @@ func newCN(t *testing.T, options ...vrankOpt) *CN {
 	opts := &vrankOpts{
 		valset:   mock_valset.NewMockValsetModule(ctrl),
 		randao:   mock_randao.NewMockRandaoModule(ctrl),
-		db:       database.NewMemDB(),
+		db:       database.NewMemoryDBManager(),
 		chain:    &testChain{headers: map[uint64]*types.Header{}},
 		hardfork: "permissionless",
 		start:    true,
@@ -192,7 +192,7 @@ func newCN(t *testing.T, options ...vrankOpt) *CN {
 		Sealer:      testIstanbulSealer{},
 		ChainConfig: params.TestKaiaConfig(opts.hardfork),
 		Chain:       opts.chain,
-		ChainKv:     opts.db,
+		ChainDB:     opts.db,
 	}))
 
 	// Post-Init chain swap: catchUpScoreCaches already ran against the (empty) opts.chain, so
@@ -363,9 +363,9 @@ func TestInit_CatchUpFromCheckpoint(t *testing.T) {
 		checkpoint + 1: tail,
 	}
 
-	db := database.NewMemDB()
-	WriteCheckpoint(db, checkpoint, map[common.Address]uint64{P1: 1}, vrank.CPMatrix{C1: {P1: 1}})
-	WriteLastCheckpoint(db, checkpoint)
+	db := database.NewMemoryDBManager()
+	WriteCheckpoint(openTables(db).checkpoints, checkpoint, map[common.Address]uint64{P1: 1}, vrank.CPMatrix{C1: {P1: 1}})
+	WriteLastCheckpoint(openTables(db).lastCheckpoint, checkpoint)
 
 	valset := mock_valset.NewMockValsetModule(gomock.NewController(t))
 	// round=0 → P1 (pfReport proposer); round=1 → P2 (cfReport reporter).
@@ -414,8 +414,8 @@ func TestCheckpointLookup_StaysInEpoch(t *testing.T) {
 	module.ChainConfig.VRankEpoch = epoch
 	require.Equal(t, uint64(7), module.scoreCheckpointInterval())
 
-	WriteCheckpoint(cn.DB, 56, map[common.Address]uint64{P1: 5}, vrank.CPMatrix{C1: {P1: 5}})
-	WriteCheckpoint(cn.DB, 63, map[common.Address]uint64{P1: 1}, vrank.CPMatrix{C1: {P1: 1}})
+	WriteCheckpoint(openTables(cn.DB).checkpoints, 56, map[common.Address]uint64{P1: 5}, vrank.CPMatrix{C1: {P1: 5}})
+	WriteCheckpoint(openTables(cn.DB).checkpoints, 63, map[common.Address]uint64{P1: 1}, vrank.CPMatrix{C1: {P1: 1}})
 
 	t.Run("checkpoint in the previous epoch is ignored", func(t *testing.T) {
 		_, _, ok := module.loadPFSCheckpointInEpoch(62)
@@ -452,7 +452,7 @@ func TestCheckpointRoundTrip_PreservesZeroScores(t *testing.T) {
 	checkpoint := testCheckpointInterval
 	P1, P2, C1, C2 := numToAddr(1), numToAddr(2), numToAddr(10), numToAddr(11)
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	pfsIn := map[common.Address]uint64{
 		P1: 3,
 		P2: 0,
@@ -461,13 +461,13 @@ func TestCheckpointRoundTrip_PreservesZeroScores(t *testing.T) {
 		C1: {P1: 1, P2: 0},
 		C2: {P1: 0, P2: 2},
 	}
-	WriteCheckpoint(db, checkpoint,
+	WriteCheckpoint(openTables(db).checkpoints, checkpoint,
 		pfsIn,
 		cpMatrixIn,
 	)
 
-	pfsOut := ReadCheckpointPFS(db, checkpoint)
-	cpMatrixOut := ReadCheckpointCPMatrix(db, checkpoint)
+	pfsOut := ReadCheckpointPFS(openTables(db).checkpoints, checkpoint)
+	cpMatrixOut := ReadCheckpointCPMatrix(openTables(db).checkpoints, checkpoint)
 	require.NotNil(t, pfsOut)
 	require.NotNil(t, cpMatrixOut)
 	assert.Equal(t, pfsIn, pfsOut)

@@ -35,7 +35,7 @@ func TestRewindTo_PurgesCache(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valset := mock_valset.NewMockValsetModule(ctrl)
 	_ = valset
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	headers := map[uint64]*types.Header{
 		0:                          makeHeaderWithRound(0, 0),
@@ -69,7 +69,7 @@ func TestRewindDelete_UpdatesLastCheckpoint(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valset := mock_valset.NewMockValsetModule(ctrl)
 	_ = valset
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	cp1 := testCheckpointInterval
 	cp2 := 2 * testCheckpointInterval
@@ -81,30 +81,30 @@ func TestRewindDelete_UpdatesLastCheckpoint(t *testing.T) {
 	}
 	v := newCN(t, withValset(valset), withDB(db), withHeaders(headers)).VRankModule
 
-	WriteCheckpoint(db, cp1,
+	WriteCheckpoint(openTables(db).checkpoints, cp1,
 		map[common.Address]uint64{numToAddr(0): 1},
 		vrank.CPMatrix{numToAddr(1): {numToAddr(2): 1}},
 	)
-	WriteCheckpoint(db, cp2,
+	WriteCheckpoint(openTables(db).checkpoints, cp2,
 		map[common.Address]uint64{numToAddr(0): 2},
 		vrank.CPMatrix{numToAddr(1): {numToAddr(2): 2}},
 	)
-	WriteLastCheckpoint(db, cp2)
+	WriteLastCheckpoint(openTables(db).lastCheckpoint, cp2)
 
 	// Host deletes block cp2.
 	v.RewindDelete(common.Hash{}, cp2)
-	assert.Nil(t, ReadCheckpointPFS(db, cp2), "cp2 checkpoint should be deleted")
-	assert.Nil(t, ReadCheckpointCPMatrix(db, cp2), "cp2 cpMatrix checkpoint should be deleted")
-	assert.NotNil(t, ReadCheckpointPFS(db, cp1), "cp1 checkpoint should survive")
-	lastCP, hasCP := ReadLastCheckpoint(db)
+	assert.Nil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp2), "cp2 checkpoint should be deleted")
+	assert.Nil(t, ReadCheckpointCPMatrix(openTables(db).checkpoints, cp2), "cp2 cpMatrix checkpoint should be deleted")
+	assert.NotNil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp1), "cp1 checkpoint should survive")
+	lastCP, hasCP := ReadLastCheckpoint(openTables(db).lastCheckpoint)
 	assert.True(t, hasCP)
 	assert.Equal(t, cp1, lastCP)
 
 	// Host then deletes block cp1.
 	v.RewindDelete(common.Hash{}, cp1)
-	assert.Nil(t, ReadCheckpointPFS(db, cp1), "cp1 checkpoint should be deleted")
-	assert.Nil(t, ReadCheckpointCPMatrix(db, cp1), "cp1 cpMatrix checkpoint should be deleted")
-	_, hasCP = ReadLastCheckpoint(db)
+	assert.Nil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp1), "cp1 checkpoint should be deleted")
+	assert.Nil(t, ReadCheckpointCPMatrix(openTables(db).checkpoints, cp1), "cp1 cpMatrix checkpoint should be deleted")
+	_, hasCP = ReadLastCheckpoint(openTables(db).lastCheckpoint)
 	assert.False(t, hasCP, "lastCheckpoint should be deleted when no checkpoints survive")
 }
 
@@ -116,7 +116,7 @@ func TestRewindDelete_MultiIntervalReorg(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valset := mock_valset.NewMockValsetModule(ctrl)
 	_ = valset
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	cp1 := testCheckpointInterval
 	cp2 := 2 * testCheckpointInterval
@@ -129,27 +129,27 @@ func TestRewindDelete_MultiIntervalReorg(t *testing.T) {
 	v := newCN(t, withValset(valset), withDB(db), withHeaders(headers)).VRankModule
 
 	// Simulate old checkpoints written before the reorg.
-	WriteCheckpoint(db, cp1, map[common.Address]uint64{numToAddr(0): 1}, nil)
-	WriteCheckpoint(db, cp2, map[common.Address]uint64{numToAddr(0): 2}, nil)
-	WriteCheckpoint(db, cp3, map[common.Address]uint64{numToAddr(0): 3}, nil)
-	WriteLastCheckpoint(db, cp3)
+	WriteCheckpoint(openTables(db).checkpoints, cp1, map[common.Address]uint64{numToAddr(0): 1}, nil)
+	WriteCheckpoint(openTables(db).checkpoints, cp2, map[common.Address]uint64{numToAddr(0): 2}, nil)
+	WriteCheckpoint(openTables(db).checkpoints, cp3, map[common.Address]uint64{numToAddr(0): 3}, nil)
+	WriteLastCheckpoint(openTables(db).lastCheckpoint, cp3)
 
 	// Host deletes cp3 first.
 	v.RewindDelete(common.Hash{}, cp3)
-	assert.Nil(t, ReadCheckpointPFS(db, cp3), "cp3 checkpoint should be deleted after 2-interval reorg")
-	assert.Nil(t, ReadCheckpointCPMatrix(db, cp3), "cp3 cpMatrix checkpoint should be deleted after 2-interval reorg")
-	assert.NotNil(t, ReadCheckpointPFS(db, cp2), "cp2 checkpoint should still exist until block cp2 is deleted")
-	assert.Empty(t, ReadCheckpointCPMatrix(db, cp2), "cp2 cpMatrix checkpoint should remain empty because the test stored no cpMatrix payload")
-	lastCP, hasCP := ReadLastCheckpoint(db)
+	assert.Nil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp3), "cp3 checkpoint should be deleted after 2-interval reorg")
+	assert.Nil(t, ReadCheckpointCPMatrix(openTables(db).checkpoints, cp3), "cp3 cpMatrix checkpoint should be deleted after 2-interval reorg")
+	assert.NotNil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp2), "cp2 checkpoint should still exist until block cp2 is deleted")
+	assert.Empty(t, ReadCheckpointCPMatrix(openTables(db).checkpoints, cp2), "cp2 cpMatrix checkpoint should remain empty because the test stored no cpMatrix payload")
+	lastCP, hasCP := ReadLastCheckpoint(openTables(db).lastCheckpoint)
 	assert.True(t, hasCP)
 	assert.Equal(t, cp2, lastCP)
 
 	// Host deletes cp2 next.
 	v.RewindDelete(common.Hash{}, cp2)
-	assert.Nil(t, ReadCheckpointPFS(db, cp2), "cp2 checkpoint should be deleted after 2-interval reorg")
-	assert.Nil(t, ReadCheckpointCPMatrix(db, cp2), "cp2 cpMatrix checkpoint should be deleted after 2-interval reorg")
-	assert.NotNil(t, ReadCheckpointPFS(db, cp1), "cp1 checkpoint should survive")
-	lastCP, hasCP = ReadLastCheckpoint(db)
+	assert.Nil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp2), "cp2 checkpoint should be deleted after 2-interval reorg")
+	assert.Nil(t, ReadCheckpointCPMatrix(openTables(db).checkpoints, cp2), "cp2 cpMatrix checkpoint should be deleted after 2-interval reorg")
+	assert.NotNil(t, ReadCheckpointPFS(openTables(db).checkpoints, cp1), "cp1 checkpoint should survive")
+	lastCP, hasCP = ReadLastCheckpoint(openTables(db).lastCheckpoint)
 	assert.True(t, hasCP)
 	assert.Equal(t, cp1, lastCP)
 }

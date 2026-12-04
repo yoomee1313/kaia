@@ -157,7 +157,7 @@ func TestGetPFS(t *testing.T) {
 	t.Run("epoch boundary clamp", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		valset := mock_valset.NewMockValsetModule(ctrl)
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 
 		epochStart := uint64(params.DefaultVRankEpoch)
 		blockNum := epochStart + 5
@@ -343,9 +343,9 @@ func TestGetPFS_DBFallback(t *testing.T) {
 	t.Run("checkpoint hit - returns seed verbatim", func(t *testing.T) {
 		headers := map[uint64]*types.Header{ckpt: makeHeaderWithRound(ckpt, 0)}
 
-		db := database.NewMemDB()
-		WriteCheckpoint(db, ckpt, map[common.Address]uint64{proposer: 12345}, vrank.CPMatrix{})
-		WriteLastCheckpoint(db, ckpt)
+		db := database.NewMemoryDBManager()
+		WriteCheckpoint(openTables(db).checkpoints, ckpt, map[common.Address]uint64{proposer: 12345}, vrank.CPMatrix{})
+		WriteLastCheckpoint(openTables(db).lastCheckpoint, ckpt)
 
 		cn := newCN(t, withDB(db), withHeaders(headers))
 
@@ -356,9 +356,9 @@ func TestGetPFS_DBFallback(t *testing.T) {
 	t.Run("checkpoint hit - advance one block accumulates", func(t *testing.T) {
 		headers := map[uint64]*types.Header{ckpt + 1: makeHeaderWithParentRound(ckpt+1, 1)}
 
-		db := database.NewMemDB()
-		WriteCheckpoint(db, ckpt, map[common.Address]uint64{proposer: 12345}, vrank.CPMatrix{})
-		WriteLastCheckpoint(db, ckpt)
+		db := database.NewMemoryDBManager()
+		WriteCheckpoint(openTables(db).checkpoints, ckpt, map[common.Address]uint64{proposer: 12345}, vrank.CPMatrix{})
+		WriteLastCheckpoint(openTables(db).lastCheckpoint, ckpt)
 
 		cn := newCN(t, withDB(db), withHeaders(headers))
 		// ckpt+1 declares parent round 1 → adds one pfReport on top of the checkpoint seed.
@@ -645,12 +645,12 @@ func TestGetCFS_DBFallback(t *testing.T) {
 		C2 := numToAddr(11)
 		headers := map[uint64]*types.Header{ckpt: makeHeaderWithRound(ckpt, 0)}
 
-		db := database.NewMemDB()
-		WriteCheckpoint(db, ckpt, map[common.Address]uint64{}, vrank.CPMatrix{
+		db := database.NewMemoryDBManager()
+		WriteCheckpoint(openTables(db).checkpoints, ckpt, map[common.Address]uint64{}, vrank.CPMatrix{
 			C1: {P1: 1},
 			C2: {},
 		})
-		WriteLastCheckpoint(db, ckpt)
+		WriteLastCheckpoint(openTables(db).lastCheckpoint, ckpt)
 
 		cn := newCN(t, withDB(db), withHeaders(headers))
 
@@ -671,11 +671,11 @@ func TestGetCFS_DBFallback(t *testing.T) {
 			ckpt + 1: makeHeaderWithVRank(ckpt+1, 0, []common.Address{C1}),
 		}
 
-		db := database.NewMemDB()
-		WriteCheckpoint(db, ckpt, map[common.Address]uint64{}, vrank.CPMatrix{
+		db := database.NewMemoryDBManager()
+		WriteCheckpoint(openTables(db).checkpoints, ckpt, map[common.Address]uint64{}, vrank.CPMatrix{
 			C1: {P1: 1},
 		})
-		WriteLastCheckpoint(db, ckpt)
+		WriteLastCheckpoint(openTables(db).lastCheckpoint, ckpt)
 
 		cn := newCN(t, withDB(db), withHeaders(headers), withProposer(P1))
 

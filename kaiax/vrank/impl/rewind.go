@@ -32,13 +32,13 @@ func (v *VRankModule) RewindTo(newBlock *types.Block) {
 // RewindDelete removes score state for exactly one deleted block `num`.
 // The blockchain host calls this once per deleted block during hard rewind.
 func (v *VRankModule) RewindDelete(hash common.Hash, num uint64) {
-	pfs := ReadCheckpointPFS(v.ChainKv, num)
+	pfs := ReadCheckpointPFS(v.checkpoints, num)
 	if pfs == nil {
 		return
 	}
-	DeleteCheckpoint(v.ChainKv, num)
+	DeleteCheckpoint(v.checkpoints, num)
 
-	lastCP, ok := ReadLastCheckpoint(v.ChainKv)
+	lastCP, ok := ReadLastCheckpoint(v.lastCheckpoint)
 	if !ok || lastCP != num {
 		return
 	}
@@ -46,11 +46,11 @@ func (v *VRankModule) RewindDelete(hash common.Hash, num uint64) {
 	cpInterval := v.scoreCheckpointInterval()
 	for cpNum := num; cpNum >= cpInterval; cpNum -= cpInterval {
 		prevCP := cpNum - cpInterval
-		prevPFS := ReadCheckpointPFS(v.ChainKv, prevCP)
+		prevPFS := ReadCheckpointPFS(v.checkpoints, prevCP)
 		if prevPFS != nil {
-			WriteLastCheckpoint(v.ChainKv, prevCP)
+			WriteLastCheckpoint(v.lastCheckpoint, prevCP)
 			return
 		}
 	}
-	DeleteLastCheckpoint(v.ChainKv)
+	DeleteLastCheckpoint(v.lastCheckpoint)
 }

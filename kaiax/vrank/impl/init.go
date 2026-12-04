@@ -59,11 +59,12 @@ type InitOpts struct {
 	BlsKey      bls.SecretKey
 	ChainConfig *params.ChainConfig
 	Chain       vrank.Chain
-	ChainKv     database.Database
+	ChainDB     database.Tables
 }
 
 type VRankModule struct {
 	InitOpts
+	tables
 
 	lifecycleMu sync.Mutex
 	running     bool
@@ -118,10 +119,11 @@ func (v *VRankModule) scoreCheckpointInterval() uint64 {
 }
 
 func (v *VRankModule) Init(opts *InitOpts) error {
-	if opts == nil || opts.Valset == nil || opts.Randao == nil || opts.Sealer == nil || opts.NodeKey == nil || opts.BlsKey == nil || opts.ChainConfig == nil || opts.ChainConfig.ChainID == nil || opts.Chain == nil || opts.ChainKv == nil {
+	if opts == nil || opts.Valset == nil || opts.Randao == nil || opts.Sealer == nil || opts.NodeKey == nil || opts.BlsKey == nil || opts.ChainConfig == nil || opts.ChainConfig.ChainID == nil || opts.Chain == nil || opts.ChainDB == nil {
 		return vrank.ErrInitUnexpectedNil
 	}
 	v.InitOpts = *opts
+	v.tables = openTables(opts.ChainDB)
 	v.nodeID = crypto.PubkeyToAddress(opts.NodeKey.PublicKey)
 	if err := v.catchUpScoreCaches(); err != nil {
 		logger.Warn("Failed to catch up score caches, starting cold", "err", err)
@@ -191,7 +193,7 @@ func (v *VRankModule) loadPFSCheckpointInEpoch(blockNum uint64) (uint64, map[com
 	if cpNum < calcEpochStart(blockNum, v.vrankEpoch()) {
 		return 0, nil, false
 	}
-	pfs := ReadCheckpointPFS(v.ChainKv, cpNum)
+	pfs := ReadCheckpointPFS(v.checkpoints, cpNum)
 	if pfs == nil {
 		return 0, nil, false
 	}
@@ -203,7 +205,7 @@ func (v *VRankModule) loadCPMatrixCheckpointInEpoch(blockNum uint64) (uint64, vr
 	if cpNum < calcEpochStart(blockNum, v.vrankEpoch()) {
 		return 0, nil, false
 	}
-	cpMatrix := ReadCheckpointCPMatrix(v.ChainKv, cpNum)
+	cpMatrix := ReadCheckpointCPMatrix(v.checkpoints, cpNum)
 	if cpMatrix == nil {
 		return 0, nil, false
 	}
