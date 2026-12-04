@@ -135,11 +135,6 @@ var (
 	migrationStatusKey = []byte("migrationStatus")
 
 	migrationOldDBPathKey = []byte("migrationOldDBPath")
-
-	stakingInfoPrefix = []byte("stakingInfo")
-
-	supplyCheckpointPrefix        = []byte("supplyCheckpoint")
-	lastSupplyCheckpointNumberKey = []byte("lastSupplyCheckpointNumber")
 )
 
 // TxLookupEntry is a positional metadata to help looking up the data content of
@@ -226,22 +221,6 @@ func parsePruningMarkKey(key []byte) PruningMark {
 		Number: binary.BigEndian.Uint64(bNumber),
 		Hash:   common.BytesToExtHash(bHash),
 	}
-}
-
-type SupplyCheckpoint struct {
-	Minted   *big.Int
-	BurntFee *big.Int
-}
-
-func (c *SupplyCheckpoint) Copy() *SupplyCheckpoint {
-	return &SupplyCheckpoint{
-		Minted:   new(big.Int).Set(c.Minted),
-		BurntFee: new(big.Int).Set(c.BurntFee),
-	}
-}
-
-func supplyCheckpointKey(blockNumber uint64) []byte {
-	return append(supplyCheckpointPrefix, common.Int64ToByteBigEndian(blockNumber)...)
 }
 
 // The functions below make the variable part of the keys of the tables
