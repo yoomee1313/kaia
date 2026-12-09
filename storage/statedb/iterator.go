@@ -320,7 +320,7 @@ func (it *nodeIterator) peek(descend bool) (*nodeIteratorState, *int, []byte, er
 func (it *nodeIterator) resolveHash(hash hashNode, path []byte) (node, error) {
 	if it.resolver != nil {
 		hash := common.BytesToExtHash(hash)
-		enc, _ := it.resolver.ReadTrieNode(hash)
+		enc, _ := readTrieNode(it.resolver, hash)
 		if enc != nil {
 			if resolved, err := decodeNode(hash[:], enc); err == nil {
 				return resolved, nil

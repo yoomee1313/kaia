@@ -381,7 +381,7 @@ func NewProtocolManager(config *params.ChainConfig, mode downloader.SyncMode, ne
 		// indexing the entire trie
 		var stateBloom *statedb.SyncBloom
 		if atomic.LoadUint32(&manager.fastSync) == 1 && atomic.LoadUint32(&manager.snapSync) == 0 {
-			stateBloom = statedb.NewSyncBloom(uint64(cacheLimit), chainDB.GetStateTrieDB())
+			stateBloom = statedb.NewSyncBloom(uint64(cacheLimit), chainDB)
 		}
 		var proposerPolicy uint64
 		if config.Istanbul != nil {

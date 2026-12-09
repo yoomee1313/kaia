@@ -276,10 +276,10 @@ type BlockChain interface {
 
 	Processor() blockchain.Processor
 	BadBlocks() ([]blockchain.BadBlockArgs, error)
+	GetCanonicalHash(number uint64) common.Hash
 	StateAt(root common.Hash) (*state.StateDB, error)
 	PrunableStateAt(root common.Hash, num uint64) (*state.StateDB, error)
 	StateAtWithPersistent(root common.Hash) (*state.StateDB, error)
-	StateAtWithGCLock(root common.Hash) (*state.StateDB, error)
 	Export(w io.Writer) error
 	ExportN(w io.Writer, first, last uint64) error
 	ValidateHeader(header *types.Header) error

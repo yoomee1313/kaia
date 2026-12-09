@@ -993,7 +993,7 @@ func TestEthAPI_GetTransactionByHash(t *testing.T) {
 	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: false}
 
 	// Mock Backend functions.
-	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
+	mockBackend.EXPECT().GetTxAndLookupInfo(gomock.Any()).DoAndReturn(mockDBManager.ReadTxAndLookupInfo).Times(txs.Len())
 	mockBackend.EXPECT().BlockByHash(gomock.Any(), block.Hash()).Return(block, nil).Times(txs.Len())
 	mockBackend.EXPECT().ChainConfig().Return(params.TestKaiaConfig("ethTxType")).AnyTimes()
 
@@ -1021,7 +1021,7 @@ func TestEthAPI_GetTransactionByHashFromPool(t *testing.T) {
 	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: true}
 
 	// Mock Backend functions.
-	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
+	mockBackend.EXPECT().GetTxAndLookupInfo(gomock.Any()).DoAndReturn(mockDBManager.ReadTxAndLookupInfo).Times(txs.Len())
 	mockBackend.EXPECT().ChainConfig().Return(params.TestKaiaConfig("ethTxType")).AnyTimes()
 	mockBackend.EXPECT().GetPoolTransaction(gomock.Any()).DoAndReturn(
 		func(hash common.Hash) *types.Transaction {
@@ -1106,7 +1106,7 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 		proofDB := database.NewMemoryDBManager()
 		for _, node := range proof {
 			enc := hexutil.MustDecode(node)
-			proofDB.WriteTrieNode(common.BytesToHash(crypto.Keccak256(enc)).ExtendZero(), enc)
+			proofDB.WriteMerkleProof(crypto.Keccak256(enc), enc)
 		}
 		got, err, _ := statedb.VerifyProof(root, key, proofDB)
 		require.NoError(t, err)
@@ -1118,11 +1118,10 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 			mockCtrl, mockBackend, api := testInitForEthApi(t)
 			defer mockCtrl.Finish()
 
-			dbm := database.NewMemoryDBManager()
+			db := state.NewDatabase(database.NewMemoryDBManager())
 			if pruning {
-				dbm.WritePruningEnabled()
+				db.TrieDB().WritePruningEnabled()
 			}
-			db := state.NewDatabase(dbm)
 			stateDB, err := state.New(common.Hash{}, db, nil, nil)
 			require.NoError(t, err)
 			stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
@@ -2809,7 +2808,7 @@ func TestEthAPI_GetRawTransactionByHash(t *testing.T) {
 	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: false}
 
 	// Mock Backend functions.
-	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
+	mockBackend.EXPECT().GetTxAndLookupInfo(gomock.Any()).DoAndReturn(mockDBManager.ReadTxAndLookupInfo).Times(txs.Len())
 
 	for i := 0; i < txs.Len(); i++ {
 		rawTx, err := api.GetRawTransactionByHash(context.Background(), txs[i].Hash())

@@ -19,6 +19,7 @@ package supply
 import (
 	"math/big"
 
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/kaiax/supply"
 	"github.com/stretchr/testify/assert"
@@ -65,8 +66,8 @@ func (s *SupplyTestSuite) TestCanonicalBurn() {
 	s.insertBlocks()
 
 	// Delete state at 199
-	root := s.dbm.ReadBlockByNumber(199).Root()
-	s.dbm.DeleteTrieNode(root.ExtendZero())
+	root := blockchain.NewChainDB(s.dbm).ReadBlockByNumber(199).Root()
+	s.chain.StateCache().TrieDB().DeleteTrieNode(root.ExtendZero())
 
 	// State unavailable at 199
 	zero, dead, err := s.s.getCanonicalBurn(199)
@@ -139,8 +140,8 @@ func (s *SupplyTestSuite) TestGetTotalSupply_PartialInfo() {
 	}
 
 	// Missing state trie; returns partial data.
-	root := s.dbm.ReadBlockByNumber(num).Root()
-	s.dbm.DeleteTrieNode(root.ExtendZero())
+	root := blockchain.NewChainDB(s.dbm).ReadBlockByNumber(num).Root()
+	s.chain.StateCache().TrieDB().DeleteTrieNode(root.ExtendZero())
 	s.s.supplyCache.Purge()
 	s.s.memoCache.Purge()
 

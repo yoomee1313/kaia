@@ -355,7 +355,7 @@ func (bi *BridgeInfo) handleRequestValueTransferEvent(ev IRequestValueTransferEv
 
 	bridgeAcc.IncNonce()
 
-	bi.bridgeDB.WriteHandleTxHashFromRequestTxHash(txHash, handleTx.Hash())
+	writeHandleTxHashFromRequestTxHash(bi.bridgeDB, txHash, handleTx.Hash())
 	return nil
 }
 

@@ -97,7 +97,7 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		if returnErr != ErrQuitBySignal {
 			// lock to prevent from a conflict of state DB close and state DB write
 			bc.mu.Lock()
-			bc.db.FinishStateMigration(returnErr == nil)
+			bc.stateCache.TrieDB().FinishStateMigration(returnErr == nil)
 			bc.mu.Unlock()
 		}
 	}()
@@ -124,7 +124,7 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		go bc.concurrentRead(srcState, quitCh, hashCh, resultCh)
 	}
 
-	stateTrieBatch := dstState.TrieDB().DiskDB().NewBatch(database.StateTrieDB)
+	stateTrieBatch := dstState.TrieDB().NewBatch()
 	defer stateTrieBatch.Release()
 	stats := migrationStats{initialStartTime: start, startTime: mclock.Now()}
 
@@ -291,8 +291,8 @@ func (bc *BlockChain) checkTrieContents(oldDB, newDB *statedb.Database, root com
 
 // restartStateMigration is called when a server is restarted while migration. The migration continues.
 func (bc *BlockChain) restartStateMigration() {
-	if bc.db.InMigration() {
-		number := bc.db.MigrationBlockNumber()
+	if bc.stateCache.TrieDB().InMigration() {
+		number := bc.stateCache.TrieDB().MigrationBlockNumber()
 
 		block := bc.GetBlockByNumber(number)
 		if block == nil {
@@ -306,20 +306,16 @@ func (bc *BlockChain) restartStateMigration() {
 		bc.wg.Go(func() {
 			bc.migrateState(root)
 		})
-	} else if dbPath := bc.db.MigrationOldDBPath(); dbPath != "" {
-		// Remove the old database if it exists.
-		// This can happen when the node is stopped while removing the old database.
-		go bc.db.RemoveOldDB(dbPath, nil)
 	}
 }
 
 // PrepareStateMigration sets prepareStateMigration to be called in checkStartStateMigration.
 func (bc *BlockChain) PrepareStateMigration() error {
-	if bc.db.ReadPruningEnabled() {
+	if bc.stateCache.TrieDB().ReadPruningEnabled() {
 		return errors.New("state migration not supported with live pruning enabled")
 	}
 
-	if bc.db.InMigration() || bc.prepareStateMigration {
+	if bc.stateCache.TrieDB().InMigration() || bc.prepareStateMigration {
 		return errors.New("migration already started")
 	}
 
@@ -345,36 +341,13 @@ func (bc *BlockChain) checkStartStateMigration(number uint64, root common.Hash) 
 	return false
 }
 
-// migrationPrerequisites is a collection of functions that needs to be run
-// before state trie migration. If one of the functions fails to run,
-// the migration will not start.
-var migrationPrerequisites []func(uint64) error
-
-func RegisterMigrationPrerequisites(f func(uint64) error) {
-	migrationPrerequisites = append(migrationPrerequisites, f)
-}
-
-// For tests starting and stopping node instances, clear residual migrationPrerequisites
-// that might no longer work.
-// TODO: remove this function when we have a better way to handle this.
-// e.g. StartStateMigration directly calls checkStakingInfoStored instead of this callback.
-func ClearMigrationPrerequisites() {
-	migrationPrerequisites = nil
-}
-
-// StartStateMigration checks prerequisites, configures DB and starts migration.
+// StartStateMigration configures DB and starts migration.
 func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error {
-	if bc.db.InMigration() {
+	if bc.stateCache.TrieDB().InMigration() {
 		return errors.New("migration already started")
 	}
 
-	for _, f := range migrationPrerequisites {
-		if err := f(number); err != nil {
-			return err
-		}
-	}
-
-	if err := bc.db.CreateMigrationDBAndSetStatus(number); err != nil {
+	if err := bc.stateCache.TrieDB().CreateMigrationDBAndSetStatus(number); err != nil {
 		return err
 	}
 
@@ -386,7 +359,7 @@ func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error
 }
 
 func (bc *BlockChain) StopStateMigration() error {
-	if !bc.db.InMigration() {
+	if !bc.stateCache.TrieDB().InMigration() {
 		return errors.New("not in migration")
 	}
 
@@ -398,7 +371,7 @@ func (bc *BlockChain) StopStateMigration() error {
 // StateMigrationStatus returns if it is in migration, the block number of in migration,
 // number of committed blocks and number of pending blocks
 func (bc *BlockChain) StateMigrationStatus() (bool, uint64, int, int, int, float64, error) {
-	return bc.db.InMigration(), bc.db.MigrationBlockNumber(), bc.readCnt, bc.committedCnt, bc.pendingCnt, bc.progress, bc.migrationErr
+	return bc.stateCache.TrieDB().InMigration(), bc.stateCache.TrieDB().MigrationBlockNumber(), bc.readCnt, bc.committedCnt, bc.pendingCnt, bc.progress, bc.migrationErr
 }
 
 // trieWarmUp runs state.Iterator, generated from the given state or storage trie node hash,

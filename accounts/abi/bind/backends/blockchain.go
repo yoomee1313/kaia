@@ -283,15 +283,14 @@ func (b *BlockchainContractBackend) FilterLogs(ctx context.Context, query kaia.F
 	from := query.FromBlock.Int64()
 	to := query.ToBlock.Int64()
 
-	state, err := b.bc.State()
-	if err != nil {
+	if _, err := b.bc.State(); err != nil {
 		return nil, err
 	}
 	bc, ok := b.bc.(*blockchain.BlockChain)
 	if !ok {
 		return nil, errors.New("BlockChainForCaller is not blockchain.BlockChain")
 	}
-	filter := filters.NewRangeFilter(&filterBackend{state.Database().TrieDB().DiskDB(), bc, nil}, from, to, query.Addresses, query.Topics)
+	filter := filters.NewRangeFilter(&filterBackend{bc, nil}, from, to, query.Addresses, query.Topics)
 
 	logs, err := filter.Logs(ctx)
 	if err != nil {

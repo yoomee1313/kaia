@@ -171,11 +171,11 @@ func testGovModule(chain gov_impl.BlockChain) *gov_impl.GovModule {
 	config.Governance = params.GetDefaultGovernanceConfig()
 	config.Istanbul = params.GetDefaultIstanbulConfig()
 	// chain can be a mock, this prevents reading all headers in an epoch.
-	headergov_impl.WriteLowestVoteScannedEpochIdx(db.GetMiscDB(), 0)
+	headergov_impl.WriteLowestVoteScannedEpochIdx(db.Table(database.MiscDB), 0)
 	govModule := gov_impl.NewGovModule()
 	govModule.Init(&gov_impl.InitOpts{
 		ChainConfig: config,
-		ChainKv:     db.GetMiscDB(),
+		ChainKv:     db.Table(database.MiscDB),
 		Chain:       chain,
 	})
 	return govModule
@@ -774,7 +774,7 @@ func headerGovSetHeadTest(t *testing.T, tt *rewindTest) {
 		_                         = govModule.Init(&gov_impl.InitOpts{
 			Chain:       chain,
 			ChainConfig: testCfg(epoch),
-			ChainKv:     db.GetMiscDB(),
+			ChainKv:     db.Table(database.MiscDB),
 			NodeAddress: addrs[0],
 		})
 		gpo = gasprice.NewOracle(api, gasprice.Config{}, nil, govModule)

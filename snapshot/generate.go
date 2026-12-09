@@ -144,12 +144,12 @@ func generateSnapshot(db database.DBManager, triedb *statedb.Database, cache int
 	// Create a new disk layer with an initialized state marker at zero
 	var (
 		stats     = &generatorStats{start: time.Now()}
-		batch     = db.NewSnapshotDBBatch()
+		batch     = newBatch(db)
 		genMarker = []byte{} // Initialized but empty!
 	)
 	defer batch.Release()
 
-	batch.WriteSnapshotRoot(root)
+	writeSnapshotRoot(batch, root)
 	journalProgress(batch, genMarker, stats)
 	if err := batch.Write(); err != nil {
 		logger.Crit("Failed to write initialized state marker", "err", err)
@@ -200,7 +200,7 @@ func journalProgress(db database.KeyValueWriter, marker []byte, stats *generator
 	logger.Debug("Journalled generator progress", "progress", logstr)
 
 	// TODO-Kaia-Snapshot refactor the following db write
-	if err := db.Put(database.SnapshotGeneratorKey, blob); err != nil {
+	if err := db.Put(snapshotGeneratorKey, blob); err != nil {
 		logger.Crit("Failed to store snapshot generator", "err", err)
 	}
 }
@@ -258,7 +258,7 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix 
 		diskMore = false
 	)
 
-	iter := dl.diskdb.NewSnapshotDBIterator(prefix, origin)
+	iter := dl.diskdb.Table(database.SnapshotDB).NewIterator(prefix, origin)
 	defer iter.Release()
 
 	start := time.Now()
@@ -365,7 +365,7 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix 
 	}
 	// Verify the snapshot segment with range prover, ensure that all flat states
 	// in this range correspond to merkle trie.
-	cont, err := statedb.VerifyRangeProof(root, origin, last, keys, vals, proof)
+	cont, err := statedb.VerifyRangeProof(root, origin, last, keys, vals, statedb.NodeReader(proof))
 	return &proofResult{
 			keys:     keys,
 			vals:     vals,
@@ -557,7 +557,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 	}
 
 	var (
-		batch     = dl.diskdb.NewSnapshotDBBatch()
+		batch     = newBatch(dl.diskdb)
 		logged    = time.Now()
 		accOrigin = common.CopyBytes(accMarker)
 		abort     chan *generatorStats
@@ -609,12 +609,12 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			accountHash = common.BytesToHash(key)
 		)
 		if delete {
-			batch.DeleteAccountSnapshot(accountHash)
+			deleteAccountSnapshot(batch, accountHash)
 			snapWipedAccountMeter.Mark(1)
 
 			// Ensure that any previous snapshot storage values are cleared
-			prefix := append(database.SnapshotStoragePrefix, accountHash.Bytes()...)
-			keyLen := len(database.SnapshotStoragePrefix) + 2*common.HashLength
+			prefix := append(snapshotStoragePrefix, accountHash.Bytes()...)
+			keyLen := len(snapshotStoragePrefix) + 2*common.HashLength
 			if err := wipeKeyRange(dl.diskdb, "storage", prefix, nil, nil, keyLen, snapWipedStorageMeter, false); err != nil {
 				return err
 			}
@@ -632,7 +632,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			if !write {
 				snapRecoveredAccountMeter.Mark(1)
 			} else {
-				batch.WriteAccountSnapshot(accountHash, val)
+				writeAccountSnapshot(batch, accountHash, val)
 				snapGeneratedAccountMeter.Mark(1)
 			}
 			stats.storage += common.StorageSize(1 + common.HashLength + dataLen)
@@ -654,8 +654,8 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 		if programAcc == nil {
 			// If the root is empty, we still need to ensure that any previous snapshot
 			// storage values are cleared
-			prefix := append(database.SnapshotStoragePrefix, accountHash.Bytes()...)
-			keyLen := len(database.SnapshotStoragePrefix) + 2*common.HashLength
+			prefix := append(snapshotStoragePrefix, accountHash.Bytes()...)
+			keyLen := len(snapshotStoragePrefix) + 2*common.HashLength
 			if err := wipeKeyRange(dl.diskdb, "storage", prefix, nil, nil, keyLen, snapWipedStorageMeter, false); err != nil {
 				return err
 			}
@@ -667,8 +667,8 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 
 		rootHash := programAcc.GetStorageRoot().Unextend()
 		if rootHash == types.EmptyRootHash {
-			prefix := append(database.SnapshotStoragePrefix, accountHash.Bytes()...)
-			keyLen := len(database.SnapshotStoragePrefix) + 2*common.HashLength
+			prefix := append(snapshotStoragePrefix, accountHash.Bytes()...)
+			keyLen := len(snapshotStoragePrefix) + 2*common.HashLength
 			if err := wipeKeyRange(dl.diskdb, "storage", prefix, nil, nil, keyLen, snapWipedStorageMeter, false); err != nil {
 				return err
 			}
@@ -686,12 +686,12 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 				}(time.Now())
 
 				if delete {
-					batch.DeleteStorageSnapshot(accountHash, common.BytesToHash(key))
+					deleteStorageSnapshot(batch, accountHash, common.BytesToHash(key))
 					snapWipedStorageMeter.Mark(1)
 					return nil
 				}
 				if write {
-					batch.WriteStorageSnapshot(accountHash, common.BytesToHash(key), val)
+					writeStorageSnapshot(batch, accountHash, common.BytesToHash(key), val)
 					snapGeneratedStorageMeter.Mark(1)
 				} else {
 					snapRecoveredStorageMeter.Mark(1)
@@ -707,7 +707,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			}
 			storeOrigin := common.CopyBytes(storeMarker)
 			for {
-				exhausted, last, err := dl.generateRange(rootHash, append(database.SnapshotStoragePrefix, accountHash.Bytes()...), "storage", storeOrigin, storageCheckRange, stats, onStorage, nil)
+				exhausted, last, err := dl.generateRange(rootHash, append(snapshotStoragePrefix, accountHash.Bytes()...), "storage", storeOrigin, storageCheckRange, stats, onStorage, nil)
 				if err != nil {
 					return err
 				}
@@ -726,7 +726,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 
 	// Global loop for regerating the entire state trie + all layered storage tries.
 	for {
-		exhausted, last, err := dl.generateRange(dl.root, database.SnapshotAccountPrefix, "account", accOrigin, accountRange, stats, onAccount, nil)
+		exhausted, last, err := dl.generateRange(dl.root, snapshotAccountPrefix, "account", accOrigin, accountRange, stats, onAccount, nil)
 		// The procedure it aborted, either by external signal or internal error
 		if err != nil {
 			if abort == nil { // aborted by internal error, wait the signal

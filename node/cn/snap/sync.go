@@ -42,6 +42,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/networks/p2p/msgrate"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"golang.org/x/crypto/sha3"
@@ -391,7 +392,9 @@ type SyncPeer interface {
 //   - The peer delivers a stale response after a previous timeout
 //   - The peer delivers a refusal to serve the requested state
 type Syncer struct {
-	db database.DBManager // Database to store the trie nodes into (and dedup)
+	db     database.DBManager // Database to store the trie nodes into (and dedup)
+	trieDB *statedb.Database  // State trie table of db, to store the trie nodes and codes into
+	snapDB *snapshot.DB       // Snapshot table of db, to store the raw states into
 
 	root    common.Hash    // Current state trie root being synced
 	tasks   []*accountTask // Current account task set being synced
@@ -439,11 +442,11 @@ type Syncer struct {
 	bytecodeHealDups   uint64             // Number of bytecodes already processed
 	bytecodeHealNops   uint64             // Number of bytecodes not requested
 
-	stateWriter        database.SnapshotDBBatch // Shared batch writer used for persisting raw states
-	accountHealed      uint64                   // Number of accounts downloaded during the healing stage
-	accountHealedBytes common.StorageSize       // Number of raw account bytes persisted to disk during the healing stage
-	storageHealed      uint64                   // Number of storage slots downloaded during the healing stage
-	storageHealedBytes common.StorageSize       // Number of raw storage bytes persisted to disk during the healing stage
+	stateWriter        *snapshot.Batch    // Shared batch writer used for persisting raw states
+	accountHealed      uint64             // Number of accounts downloaded during the healing stage
+	accountHealedBytes common.StorageSize // Number of raw account bytes persisted to disk during the healing stage
+	storageHealed      uint64             // Number of storage slots downloaded during the healing stage
+	storageHealedBytes common.StorageSize // Number of raw storage bytes persisted to disk during the healing stage
 
 	startTime time.Time // Time instance when snapshot sync started
 	logTime   time.Time // Time instance when status was last reported
@@ -455,8 +458,11 @@ type Syncer struct {
 // NewSyncer creates a new snapshot syncer to download the Ethereum state over the
 // snap protocol.
 func NewSyncer(db database.DBManager) *Syncer {
+	snapDB := snapshot.NewDB(db)
 	return &Syncer{
-		db: db,
+		db:     db,
+		trieDB: statedb.NewDatabase(db),
+		snapDB: snapDB,
 
 		peers:    make(map[string]SyncPeer),
 		peerJoin: new(event.Feed),
@@ -477,7 +483,7 @@ func NewSyncer(db database.DBManager) *Syncer {
 
 		trienodeHealReqs: make(map[uint64]*trienodeHealRequest),
 		bytecodeHealReqs: make(map[uint64]*bytecodeHealRequest),
-		stateWriter:      db.NewSnapshotDBBatch(),
+		stateWriter:      snapDB.NewBatch(),
 
 		extProgress: new(SyncProgress),
 	}
@@ -695,7 +701,7 @@ func (s *Syncer) Sync(root common.Hash, cancel chan struct{}) error {
 func (s *Syncer) loadSyncStatus() {
 	var progress SyncProgress
 
-	if status := s.db.ReadSnapshotSyncStatus(); status != nil {
+	if status := readSnapshotSyncStatus(s.db); status != nil {
 		if err := json.Unmarshal(status, &progress); err != nil {
 			logger.Error("Failed to decode snap sync status", "err", err)
 		} else {
@@ -803,7 +809,7 @@ func (s *Syncer) saveSyncStatus() {
 	if err != nil {
 		panic(err) // This can only fail during implementation
 	}
-	s.db.WriteSnapshotSyncStatus(status)
+	writeSnapshotSyncStatus(s.db, status)
 }
 
 // Progress returns the snap sync status statistics.
@@ -1774,7 +1780,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		pacc := account.GetProgramAccount(acc)
 		// Check if the account is a contract with an unknown code
 		if pacc != nil && !bytes.Equal(pacc.GetCodeHash(), types.EmptyCodeHash.Bytes()) {
-			if !s.db.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
+			if !s.trieDB.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
 				res.task.codeTasks[common.BytesToHash(pacc.GetCodeHash())] = struct{}{}
 				res.task.needCode[i] = true
 				res.task.pend++
@@ -1782,7 +1788,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		}
 		// Check if the account is a contract with an unknown storage trie
 		if pacc != nil && pacc.GetStorageRoot().Unextend() != types.EmptyRootHash {
-			if ok, err := s.db.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
+			if ok, err := s.trieDB.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
 				// If there was a previous large state retrieval in progress,
 				// don't restart it from scratch. This happens if a sync cycle
 				// is interrupted and resumed later. However, *do* update the
@@ -1824,7 +1830,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 // processBytecodeResponse integrates an already validated bytecode response
 // into the account tasks.
 func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 
 	var codes uint64
@@ -1846,7 +1852,7 @@ func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
 		}
 		// Push the bytecode into a database batch
 		codes++
-		s.db.PutCodeToBatch(batch, hash, code)
+		s.trieDB.PutCodeToBatch(batch, hash, code)
 	}
 	bytes := common.StorageSize(batch.ValueSize())
 	if err := batch.Write(); err != nil {
@@ -1874,7 +1880,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 	if res.subTask != nil {
 		res.subTask.req = nil
 	}
-	batch := s.db.NewSnapshotDBBatch()
+	batch := s.snapDB.NewBatch()
 	defer batch.Release()
 	var (
 		slots           int
@@ -2022,7 +2028,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 		// snapshot generation.
 		for j := 0; j < len(res.hashes[i]); j++ {
 			batch.WriteStorageSnapshot(accountHash, res.hashes[i][j], res.slots[i][j])
-			s.storageBytes += common.StorageSize(len(database.StorageSnapshotKey(accountHash, res.hashes[i][j])) + len(res.slots[i][j]))
+			s.storageBytes += common.StorageSize(batch.StorageKeySize() + len(res.slots[i][j]))
 
 			// If we're storing large contracts, generate the trie nodes
 			// on the fly to not trash the gluing points
@@ -2094,7 +2100,7 @@ func (s *Syncer) processTrienodeHealResponse(res *trienodeHealResponse) {
 			logger.Error("Invalid trienode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)
@@ -2131,7 +2137,7 @@ func (s *Syncer) processBytecodeHealResponse(res *bytecodeHealResponse) {
 			logger.Error("Invalid bytecode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)
@@ -2158,7 +2164,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 	// snapshot generation.
 	oldAccountBytes := s.accountBytes
 
-	batch := s.db.NewSnapshotDBBatch()
+	batch := s.snapDB.NewBatch()
 	defer batch.Release()
 	for i, hash := range res.hashes {
 		if task.needCode[i] || task.needState[i] {
@@ -2170,7 +2176,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 			logger.Error("Failed to encode account")
 		}
 		batch.WriteAccountSnapshot(hash, bytes)
-		s.accountBytes += common.StorageSize(len(database.AccountSnapshotKey(hash)) + len(bytes))
+		s.accountBytes += common.StorageSize(batch.AccountKeySize() + len(bytes))
 
 		// If the task is complete, drop it into the trie to generate
 		// account trie nodes for it

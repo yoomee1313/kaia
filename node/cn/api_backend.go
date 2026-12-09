@@ -234,6 +234,17 @@ func (b *CNAPIBackend) GetTxAndLookupInfo(hash common.Hash) (*types.Transaction,
 	return b.cn.blockchain.GetTxAndLookupInfo(hash)
 }
 
+// GetTxHashFromSenderTxHash retrieves the hash of the transaction whose sender
+// transaction hash is senderTxHash.
+func (b *CNAPIBackend) GetTxHashFromSenderTxHash(senderTxHash common.Hash) common.Hash {
+	return blockchain.NewChainDB(b.ChainDB()).ReadTxHashFromSenderTxHash(senderTxHash)
+}
+
+// BadBlocks returns the bad blocks the node has seen.
+func (b *CNAPIBackend) BadBlocks() ([]blockchain.BadBlockArgs, error) {
+	return b.cn.blockchain.BadBlocks()
+}
+
 // GetBlockReceipts retrieves the receipts for all transactions with given block hash.
 func (b *CNAPIBackend) GetBlockReceipts(ctx context.Context, hash common.Hash) types.Receipts {
 	return b.cn.blockchain.GetReceiptsByBlockHash(hash)

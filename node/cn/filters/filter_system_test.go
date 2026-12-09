@@ -25,7 +25,6 @@ package filters
 import (
 	"context"
 	"math/big"
-	"math/rand"
 	"reflect"
 	"runtime"
 	"strings"
@@ -58,18 +57,31 @@ type testBackend struct {
 	pendingBlock    *types.Block
 	pendingReceipts types.Receipts
 	sealer          consensus.Sealer
+	chain           *testChain
 }
 
-/*
-head := rawdb.ReadCanonicalHash(klay.chainDb, (section+1)*params.BloomBitsBlocks-1)
-head := klay.chainDB.ReadCanonicalHash((section+1)*params.BloomBitsBlocks-1)
+// testChain is the chain the test backend serves, kept in memory.
+type testChain struct {
+	headers   map[common.Hash]*types.Header
+	canonical map[uint64]common.Hash
+	receipts  map[common.Hash]types.Receipts
+	head      common.Hash
+}
 
-rawdb.ReadBloomBits(klay.chainDb, task.Bit, section, head)
-klay.chainDB.ReadBloomBits(database.BloomBitsKey(task.Bit, section, head))
-*/
-
-func (b *testBackend) ChainDB() database.DBManager {
-	return b.db
+// insertBlock makes block, with its receipts, the head of the chain the
+// backend serves.
+func (b *testBackend) insertBlock(block *types.Block, receipts types.Receipts) {
+	if b.chain == nil {
+		b.chain = &testChain{
+			headers:   make(map[common.Hash]*types.Header),
+			canonical: make(map[uint64]common.Hash),
+			receipts:  make(map[common.Hash]types.Receipts),
+		}
+	}
+	b.chain.headers[block.Hash()] = block.Header()
+	b.chain.canonical[block.NumberU64()] = block.Hash()
+	b.chain.receipts[block.Hash()] = receipts
+	b.chain.head = block.Hash()
 }
 
 func (b *testBackend) EventMux() *event.TypeMux {
@@ -77,45 +89,35 @@ func (b *testBackend) EventMux() *event.TypeMux {
 }
 
 func (b *testBackend) HeaderByNumber(ctx context.Context, blockNr rpc.BlockNumber) (*types.Header, error) {
-	var (
-		hash common.Hash
-		num  uint64
-	)
-	if blockNr == rpc.LatestBlockNumber {
-		hash = b.db.ReadHeadBlockHash()
-		number := b.db.ReadHeaderNumber(hash)
-		if number == nil {
-			return nil, nil
-		}
-		num = *number
-	} else {
-		num = uint64(blockNr)
-		hash = b.db.ReadCanonicalHash(num)
+	if b.chain == nil {
+		return nil, nil
 	}
-	return b.db.ReadHeader(hash, num), nil
+	hash := b.chain.head
+	if blockNr != rpc.LatestBlockNumber {
+		hash = b.chain.canonical[uint64(blockNr)]
+	}
+	return b.chain.headers[hash], nil
 }
 
 func (b *testBackend) HeaderByHash(ctx context.Context, hash common.Hash) (*types.Header, error) {
-	number := b.db.ReadHeaderNumber(hash)
-	if number == nil {
+	if b.chain == nil {
 		return nil, nil
 	}
-	return b.db.ReadHeader(hash, *number), nil
+	return b.chain.headers[hash], nil
 }
 
 func (b *testBackend) GetBlockReceipts(ctx context.Context, hash common.Hash) types.Receipts {
-	if number := b.db.ReadHeaderNumber(hash); number != nil {
-		return b.db.ReadReceipts(hash, *number)
+	if b.chain == nil {
+		return nil
 	}
-	return nil
+	return b.chain.receipts[hash]
 }
 
 func (b *testBackend) GetLogs(ctx context.Context, hash common.Hash) ([][]*types.Log, error) {
-	number := b.db.ReadHeaderNumber(hash)
-	if number == nil {
+	if b.chain == nil || b.chain.headers[hash] == nil {
 		return nil, nil
 	}
-	receipts := b.db.ReadReceipts(hash, *number)
+	receipts := b.chain.receipts[hash]
 
 	logs := make([][]*types.Log, len(receipts))
 	for i, receipt := range receipts {
@@ -162,13 +164,8 @@ func (b *testBackend) ServiceFilter(ctx context.Context, session *bloombits.Matc
 			case request := <-requests:
 				task := <-request
 
+				// No bloom bits are indexed in these tests, so every section is delivered empty.
 				task.Bitsets = make([][]byte, len(task.Sections))
-				for i, section := range task.Sections {
-					if rand.Int()%4 != 0 { // Handle occasional missing deliveries
-						head := b.db.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						task.Bitsets[i], _ = b.db.ReadBloomBits(database.BloomBitsKey(task.Bit, section, head))
-					}
-				}
 				request <- task
 			}
 		}
@@ -214,7 +211,7 @@ func TestBlockSubscription(t *testing.T) {
 		rmLogsFeed  = new(event.Feed)
 		logsFeed    = new(event.Feed)
 		chainFeed   = new(event.Feed)
-		backend     = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend     = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		api         = NewKaiaFilterAPI(backend)
 		genesis     = new(blockchain.Genesis).MustCommit(db)
 		chain, _    = blockchain.GenerateChain(params.TestChainConfig, genesis, faker.NewFaker(), db, 10, func(i int, gen *blockchain.BlockGen) {})
@@ -271,7 +268,7 @@ func TestPendingTxFilter(t *testing.T) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		api        = NewKaiaFilterAPI(backend)
 
 		transactions = []*types.Transaction{
@@ -331,7 +328,7 @@ func TestLogFilterCreation(t *testing.T) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		api        = NewKaiaFilterAPI(backend)
 
 		testCases = []struct {
@@ -385,7 +382,7 @@ func TestInvalidLogFilterCreation(t *testing.T) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		api        = NewKaiaFilterAPI(backend)
 	)
 
@@ -415,7 +412,7 @@ func TestInvalidGetLogsRequest(t *testing.T) {
 		logsFeed         = new(event.Feed)
 		chainFeed        = new(event.Feed)
 		engine           = faker.NewFaker()
-		backend          = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, engine.Sealer()}
+		backend          = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, engine.Sealer(), nil}
 		api              = NewKaiaFilterAPI(backend)
 		blockHash        = blocks[0].Hash()
 		unknownBlockHash = common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111")
@@ -472,7 +469,7 @@ func TestLogFilter(t *testing.T) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		api        = NewKaiaFilterAPI(backend)
 
 		firstAddr      = common.HexToAddress("0x1111111111111111111111111111111111111111")
@@ -584,7 +581,7 @@ func TestPendingTxFilterDeadlock(t *testing.T) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		done       = make(chan struct{})
 	)
 

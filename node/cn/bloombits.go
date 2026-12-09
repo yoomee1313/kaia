@@ -55,6 +55,7 @@ const (
 // startBloomHandlers starts a batch of goroutines to accept bloom bit database
 // retrievals from possibly a range of filters and serving the data to satisfy.
 func (cn *CN) startBloomHandlers() {
+	cdb := blockchain.NewChainDB(cn.chainDB)
 	for range bloomServiceThreads {
 		go func() {
 			for {
@@ -66,8 +67,8 @@ func (cn *CN) startBloomHandlers() {
 					task := <-request
 					task.Bitsets = make([][]byte, len(task.Sections))
 					for i, section := range task.Sections {
-						head := cn.chainDB.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						if compVector, err := cn.chainDB.ReadBloomBits(database.BloomBitsKey(task.Bit, section, head)); err == nil {
+						head := cdb.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
+						if compVector, err := readBloomBits(cn.chainDB, bloomBitsKey(task.Bit, section, head)); err == nil {
 							if blob, err := bitutil.DecompressBytes(compVector, int(params.BloomBitsBlocks)/8); err == nil {
 								task.Bitsets[i] = blob
 							} else {
@@ -143,7 +144,7 @@ func (b *BloomIndexer) Commit() error {
 		if err != nil {
 			return err
 		}
-		err = batch.Put(database.BloomBitsKey(uint(i), b.section, b.head), bitutil.CompressBytes(bits))
+		err = batch.Put(bloomBitsKey(uint(i), b.section, b.head), bitutil.CompressBytes(bits))
 		if err != nil {
 			logger.Crit("Failed to store bloom bits", "err", err)
 		}

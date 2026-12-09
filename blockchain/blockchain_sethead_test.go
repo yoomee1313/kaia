@@ -302,12 +302,12 @@ func testSetHeadEarlyExit(t *testing.T, tt *rewindTest) {
 		t.Fatalf("Failed to import canonical chain start: %v", err)
 	}
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
+	chain.stateCache.TrieDB().WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock)
+	chain.stateCache.TrieDB().WriteLastPrunedBlockNumber(tt.setheadBlock)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
+	chain.stateCache.TrieDB().WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
 	assert.Nil(t, chain.SetHead(tt.setheadBlock))
 }

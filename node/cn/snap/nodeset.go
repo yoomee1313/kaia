@@ -30,6 +30,7 @@ import (
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 // NodeSet stores a set of trie nodes. It implements trie.Database and can also
@@ -50,7 +51,7 @@ func NewNodeSet() *NodeSet {
 }
 
 func (db *NodeSet) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
-	return db.Get(database.TrieNodeKey(hash))
+	return db.Get(statedb.TrieNodeKey(hash))
 }
 
 func (db *NodeSet) WriteMerkleProof(key, value []byte) {

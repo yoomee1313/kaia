@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus/faker"
@@ -77,15 +78,15 @@ func TestBlockChain_migrateState(t *testing.T) {
 	// write code while statedb migration
 	expectedCode := []byte{0x60, 0x80, 0x60, 0x40}
 	codeHash := common.BytesToHash(expectedCode)
-	chain.stateCache.TrieDB().DiskDB().WriteCode(codeHash, expectedCode)
+	chain.stateCache.TrieDB().WriteCode(codeHash, expectedCode)
 
-	for chain.db.InMigration() {
+	for chain.stateCache.TrieDB().InMigration() {
 		t.Log("It is in migration, sleeping 1 second")
 		time.Sleep(1 * time.Second)
 	}
 
 	// read code after deleting the original db
-	actualCode := chain.db.ReadCode(codeHash)
+	actualCode, _ := state.NewDatabase(chain.db).ContractCode(codeHash)
 	if actualCode == nil || bytes.Compare(expectedCode, actualCode) != 0 {
 		t.Fatalf("mismatch bytecodes: (expected: %v, actual: %v)", common.Bytes2Hex(expectedCode), common.Bytes2Hex(actualCode))
 	}

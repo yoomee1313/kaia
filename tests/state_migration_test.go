@@ -31,6 +31,7 @@ import (
 	"github.com/kaiachain/kaia/node"
 	"github.com/kaiachain/kaia/node/cn"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/syndtr/goleveldb/leveldb"
 )
@@ -54,14 +55,14 @@ func TestMigration_ContinuousRestartAndMigration(t *testing.T) {
 		startMigration(t, node)
 		waitNextBlock(t, node, 5*time.Second)
 
-		t.Log("migration state before restart", node.ChainDB().InMigration())
+		t.Log("migration state before restart", statedb.NewDatabase(node.ChainDB()).InMigration())
 		fullNode, node = restartNode(t, fullNode, node, workspace, validator)
 
 		waitMigrationEnds(t, node)
 
 		// check if migration succeeds (StateTrieDB changes when migration finishes)
 		newPathKey := append([]byte("databaseDirectory"), common.Int64ToByteBigEndian(uint64(database.StateTrieDB))...)
-		newStateTriePath, err := node.ChainDB().GetMiscDB().Get(newPathKey)
+		newStateTriePath, err := node.ChainDB().Table(database.MiscDB).Get(newPathKey)
 		assert.NoError(t, err)
 		assert.NotEqual(t, stateTriePath, newStateTriePath, "migration failed")
 		stateTriePath = newStateTriePath
@@ -82,7 +83,7 @@ func TestMigration_StartMigrationByMiscDB(t *testing.T) {
 	// use the default StateTrie DB if it is not set on miscDB
 	{
 		// check if stateDB value is not stored in miscDB
-		key, err := cn.ChainDB().GetMiscDB().Get(stateTriePathKey)
+		key, err := cn.ChainDB().Table(database.MiscDB).Get(stateTriePathKey)
 		assert.Error(t, err)
 		assert.Len(t, key, 0)
 
@@ -97,7 +98,7 @@ func TestMigration_StartMigrationByMiscDB(t *testing.T) {
 	{
 		// change stateDB value in miscDB
 		newDBPath := "NEW_STATE_TRIE_DB_PATH"
-		err := cn.ChainDB().GetMiscDB().Put(stateTriePathKey, []byte(newDBPath))
+		err := cn.ChainDB().Table(database.MiscDB).Put(stateTriePathKey, []byte(newDBPath))
 		assert.NoError(t, err)
 
 		// no error expected on node start, even if the state trie db has no data
@@ -109,12 +110,13 @@ func TestMigration_StartMigrationByMiscDB(t *testing.T) {
 }
 
 func writeRandomValueToStateTrieDB(t *testing.T, dbm database.DBManager) map[string]string {
-	batch := dbm.NewBatch(database.StateTrieDB)
+	trieDB := statedb.NewDatabase(dbm)
+	batch := statedb.NewBatch(dbm)
 	entries := make(map[string]string, 10)
 
 	for range 10 {
 		key, value := common.MakeRandomBytes(common.HashLength), common.MakeRandomBytes(400)
-		dbm.PutTrieNodeToBatch(batch, common.BytesToExtHash(key), value)
+		trieDB.PutTrieNodeToBatch(batch, common.BytesToExtHash(key), value)
 		entries[string(key)] = string(value)
 	}
 	assert.NoError(t, batch.Write())
@@ -145,7 +147,7 @@ func TestMigration_StartMigrationByMiscDBOnRestart(t *testing.T) {
 
 	fullNode, node, validator, chainID, workspace, richAccount, _, _ := newSimpleBlockchain(t, 10)
 	defer os.RemoveAll(workspace)
-	miscDB := node.ChainDB().GetMiscDB()
+	miscDB := node.ChainDB().Table(database.MiscDB)
 
 	// size up state trie to be prepared for migration
 	deployRandomTxs(t, node.TxPool(), chainID, richAccount, 100)
@@ -163,15 +165,17 @@ func TestMigration_StartMigrationByMiscDBOnRestart(t *testing.T) {
 	assert.NoError(t, err)
 
 	// check migration Status in cache before restart
-	assert.False(t, node.ChainDB().InMigration(), "migration has not started yet")
-	assert.NotEqual(t, migrationBlockNum, node.ChainDB().MigrationBlockNumber(), "migration has not started yet")
+	trieDB := statedb.NewDatabase(node.ChainDB())
+	assert.False(t, trieDB.InMigration(), "migration has not started yet")
+	assert.NotEqual(t, migrationBlockNum, trieDB.MigrationBlockNumber(), "migration has not started yet")
 
 	fullNode, node = restartNode(t, fullNode, node, workspace, validator)
-	miscDB = node.ChainDB().GetMiscDB()
+	miscDB = node.ChainDB().Table(database.MiscDB)
 
 	// check migration Status in cache after restart
-	if node.ChainDB().InMigration() {
-		assert.Equal(t, migrationBlockNum, node.ChainDB().MigrationBlockNumber(), "migration block number should match")
+	trieDB = statedb.NewDatabase(node.ChainDB())
+	if trieDB.InMigration() {
+		assert.Equal(t, migrationBlockNum, trieDB.MigrationBlockNumber(), "migration block number should match")
 		t.Log("Checked migration status while migration in on process")
 	}
 
@@ -192,7 +196,7 @@ func TestMigration_RemoveOldDBOnRestart(t *testing.T) {
 
 	fullNode, node, validator, _, workspace, _, _, _ := newSimpleBlockchain(t, 1)
 	defer os.RemoveAll(workspace)
-	miscDB := node.ChainDB().GetMiscDB()
+	miscDB := node.ChainDB().Table(database.MiscDB)
 
 	// set old db path in miscDB
 	d, err := os.MkdirTemp("", "test_old_db_path")
@@ -204,7 +208,7 @@ func TestMigration_RemoveOldDBOnRestart(t *testing.T) {
 	assert.NoError(t, err)
 
 	fullNode, node = restartNode(t, fullNode, node, workspace, validator)
-	miscDB = node.ChainDB().GetMiscDB()
+	miscDB = node.ChainDB().Table(database.MiscDB)
 
 	waitOldDBCleanup(t, miscDB, migrationOldDBPathKey, d, 5*time.Second)
 
@@ -260,7 +264,7 @@ func stopNode(t *testing.T, fullNode *node.Node) {
 
 func waitMigrationEnds(t *testing.T, node *cn.CN) {
 	waitUntil(t, 30*time.Second, 200*time.Millisecond, func() bool {
-		return !node.ChainDB().InMigration()
+		return !statedb.NewDatabase(node.ChainDB()).InMigration()
 	}, "state trie migration did not complete within timeout")
 }
 

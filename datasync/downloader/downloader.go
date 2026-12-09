@@ -208,6 +208,9 @@ type BlockChain interface {
 	// GetBlockByHash retrieves a block from the local chain.
 	GetBlockByHash(common.Hash) *types.Block
 
+	// GetCanonicalHash retrieves the hash of the canonical block at a number.
+	GetCanonicalHash(uint64) common.Hash
+
 	// CurrentBlock retrieves the head block from the local chain.
 	CurrentBlock() *types.Block
 
@@ -264,7 +267,7 @@ func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloo
 		SnapSyncer:                snap.NewSyncer(stateDB),
 		stateSyncStart:            make(chan *stateSync),
 		syncStatsState: stateSyncStats{
-			processed: stateDB.ReadFastTrieProgress(),
+			processed: readFastTrieProgress(stateDB),
 		},
 		trackStateReq: make(chan *stateReq),
 	}
@@ -610,7 +613,7 @@ func (d *Downloader) SyncStakingInfo(id string, from, to uint64) error {
 	}
 	from = calcStakingBlockNumber(from, stakingUpdateInterval)
 	for i := from; i <= to; i += stakingUpdateInterval {
-		blockHash := d.stateDB.ReadCanonicalHash(i)
+		blockHash := d.blockchain.GetCanonicalHash(i)
 		if blockHash == (common.Hash{}) {
 			d.isStakingInfoRecovery = false
 			return fmt.Errorf("failed to retrieve block hash by number (blockNumber: %v)", i)

@@ -56,6 +56,9 @@ var dynamoBatchWriteTimeMeter metrics.Meter = &metrics.NilMeter{}
 // errors
 var dataNotFoundErr = errors.New("data is not found with the given key")
 
+// ErrDataNotFound is the error the databases return for a key they do not have.
+var ErrDataNotFound = dataNotFoundErr
+
 var (
 	nilDynamoConfigErr = errors.New("attempt to create DynamoDB with nil configuration")
 	noTableNameErr     = errors.New("dynamoDB table name not provided")

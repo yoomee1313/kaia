@@ -34,6 +34,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -350,4 +351,18 @@ func randHash(r *rand.Rand) common.Hash {
 	h := make([]byte, 32)
 	r.Read(h)
 	return common.BytesToHash(h)
+}
+
+// TestOpenFlatTrie tests that the flat trie is attached to a database whose
+// config uses it, and is closed with the database.
+func TestOpenFlatTrie(t *testing.T) {
+	db := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB, UseFlatTrie: true})
+	OpenFlatTrie(db)
+	assert.NotNil(t, FlatTrie(db))
+	db.Close()
+
+	db = database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	OpenFlatTrie(db)
+	assert.Nil(t, FlatTrie(db))
+	db.Close()
 }

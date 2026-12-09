@@ -71,7 +71,7 @@ type ChainIndexerChain interface {
 // after an entire section has been finished or in case of rollbacks that might
 // affect already finished sections.
 type ChainIndexer struct {
-	chainDB  database.DBManager  // Chain database to index the data from
+	chainDB  *ChainDB            // Chain database to index the data from
 	indexDB  database.DBManager  // Prefixed table-view of the db to write index metadata into
 	backend  ChainIndexerBackend // Background processor generating the index data content
 	children []*ChainIndexer     // Child indexers to cascade chain updates to
@@ -98,7 +98,7 @@ type ChainIndexer struct {
 // The throttling parameter might be used to prevent database thrashing.
 func NewChainIndexer(chainDB, indexDB database.DBManager, backend ChainIndexerBackend, section, confirm uint64, throttling time.Duration, kind string) *ChainIndexer {
 	c := &ChainIndexer{
-		chainDB:     chainDB,
+		chainDB:     NewChainDB(chainDB),
 		indexDB:     indexDB,
 		backend:     backend,
 		update:      make(chan struct{}, 1),
@@ -211,7 +211,7 @@ func (c *ChainIndexer) eventLoop(currentHeader *types.Header, events chan ChainE
 				// TODO(karalabe, zsfelfoldi): This seems a bit brittle, can we detect this case explicitly?
 
 				if c.chainDB.ReadCanonicalHash(prevHeader.Number.Uint64()) != prevHash {
-					if h := c.chainDB.FindCommonAncestor(prevHeader, header); h != nil {
+					if h := c.chainDB.findCommonAncestor(prevHeader, header); h != nil {
 						c.newHead(h.Number.Uint64(), true)
 					}
 				}
@@ -359,7 +359,7 @@ func (c *ChainIndexer) processSection(section uint64, lastHead common.Hash) (com
 		if hash == (common.Hash{}) {
 			return common.Hash{}, fmt.Errorf("canonical block #%d unknown", number)
 		}
-		header := c.chainDB.ReadHeader(hash, number)
+		header := c.chainDB.readHeader(hash, number)
 		if header == nil {
 			return common.Hash{}, fmt.Errorf("block #%d [%x…] not found", number, hash[:4])
 		} else if header.ParentHash != lastHead {
@@ -401,7 +401,7 @@ func (c *ChainIndexer) AddChildIndexer(indexer *ChainIndexer) {
 // loadValidSections reads the number of valid sections from the index database
 // and caches is into the local state.
 func (c *ChainIndexer) loadValidSections() {
-	data, _ := c.indexDB.ReadValidSections()
+	data, _ := readValidSections(c.indexDB)
 	if len(data) == 8 {
 		c.storedSections = binary.BigEndian.Uint64(data[:])
 	}
@@ -412,7 +412,7 @@ func (c *ChainIndexer) setValidSections(sections uint64) {
 	// Set the current number of valid sections in the database
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], sections)
-	c.indexDB.WriteValidSections(data[:])
+	writeValidSections(c.indexDB, data[:])
 
 	// Remove any reorged sections, caching the valids in the mean time
 	for c.storedSections > sections {
@@ -428,7 +428,7 @@ func (c *ChainIndexer) SectionHead(section uint64) common.Hash {
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], section)
 
-	hash, _ := c.indexDB.ReadSectionHead(data[:])
+	hash, _ := readSectionHead(c.indexDB, data[:])
 	if len(hash) == len(common.Hash{}) {
 		return common.BytesToHash(hash)
 	}
@@ -441,7 +441,7 @@ func (c *ChainIndexer) setSectionHead(section uint64, hash common.Hash) {
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], section)
 
-	c.indexDB.WriteSectionHead(data[:], hash)
+	writeSectionHead(c.indexDB, data[:], hash)
 }
 
 // removeSectionHead removes the reference to a processed section from the index
@@ -450,5 +450,44 @@ func (c *ChainIndexer) removeSectionHead(section uint64) {
 	var data [8]byte
 	binary.BigEndian.PutUint64(data[:], section)
 
-	c.indexDB.DeleteSectionHead(data[:])
+	deleteSectionHead(c.indexDB, data[:])
+}
+
+// Keys of the index metadata in the index database.
+var (
+	validSectionKey      = []byte("count")
+	sectionHeadKeyPrefix = []byte("shead") // sectionHeadKeyPrefix + section -> section head hash
+)
+
+// sectionHeadKey = sectionHeadKeyPrefix + section
+func sectionHeadKey(encodedSection []byte) []byte {
+	return append(sectionHeadKeyPrefix, encodedSection...)
+}
+
+// ValidSections operation.
+func readValidSections(db database.DBManager) ([]byte, error) {
+	return db.Table(database.MiscDB).Get(validSectionKey)
+}
+
+func writeValidSections(db database.DBManager, encodedSections []byte) {
+	if err := db.Table(database.MiscDB).Put(validSectionKey, encodedSections); err != nil {
+		logger.Crit("Failed to write section data", "err", err)
+	}
+}
+
+// SectionHead operation.
+func readSectionHead(db database.DBManager, encodedSection []byte) ([]byte, error) {
+	return db.Table(database.MiscDB).Get(sectionHeadKey(encodedSection))
+}
+
+func writeSectionHead(db database.DBManager, encodedSection []byte, hash common.Hash) {
+	if err := db.Table(database.MiscDB).Put(sectionHeadKey(encodedSection), hash.Bytes()); err != nil {
+		logger.Crit("Failed to write section head", "err", err)
+	}
+}
+
+func deleteSectionHead(db database.DBManager, encodedSection []byte) {
+	if err := db.Table(database.MiscDB).Delete(sectionHeadKey(encodedSection)); err != nil {
+		logger.Crit("Failed to delete section head", "err", err)
+	}
 }

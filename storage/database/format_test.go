@@ -17,21 +17,11 @@
 package database
 
 import (
-	"encoding/hex"
 	"flag"
-	"fmt"
-	"math/big"
-	"os"
-	"path/filepath"
-	"sort"
-	"strconv"
-	"strings"
+	"sync"
 	"testing"
 
-	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/crypto"
-	"github.com/kaiachain/kaia/params"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,9 +33,6 @@ const diskFormatFile = "testdata/disk-format.txt"
 var (
 	formatNumber = uint64(20190815)
 	formatHash1  = common.HexToHash("0x1341655")
-	formatHash2  = common.HexToHash("0x1343a3f")
-	formatAddr   = common.HexToAddress("0x1234")
-	formatExt    = common.BytesToExtHash(append(formatHash1.Bytes(), 1, 2, 3, 4, 5, 6, 7))
 )
 
 // TestDiskFormat writes one value through each writing accessor and compares
@@ -55,114 +42,19 @@ func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	writeFormatFixture(t, NewDBManager(&DBConfig{Dir: dir, DBType: LevelDB}))
 
-	var lines []string
-	for i := DBEntryType(0); i < databaseEntryTypeSize; i++ {
-		d := dbBaseDirs[i]
-		if d == "" {
-			continue
-		}
-		path := filepath.Join(dir, d)
-		if i == StateTrieMigrationDB {
-			path += "_" + strconv.FormatUint(formatNumber, 10)
-		}
-		db, err := NewLevelDB(&DBConfig{Dir: path, DBType: LevelDB}, MiscDB)
-		require.NoError(t, err)
-		it := db.NewIterator(nil, nil)
-		for it.Next() {
-			v := hex.EncodeToString(it.Value())
-			if v == "" {
-				v = "-"
-			}
-			lines = append(lines, fmt.Sprintf("%s %x %s", d, it.Key(), v))
-		}
-		it.Release()
-		require.NoError(t, it.Error())
-		db.Close()
-	}
-	sort.Strings(lines)
-	got := strings.Join(lines, "\n") + "\n"
-
-	if *updateDiskFormat {
-		require.NoError(t, os.WriteFile(diskFormatFile, []byte(got), 0o644))
-	}
-	want, err := os.ReadFile(diskFormatFile)
+	got, want, err := CheckDiskFormatForTest(dir, diskFormatFile, *updateDiskFormat)
 	require.NoError(t, err)
-	assert.Equal(t, string(want), got, "the disk format changed; if on purpose, run with -update")
+	assert.Equal(t, want, got, "the disk format changed; if on purpose, run with -update")
 }
 
 func writeFormatFixture(t *testing.T, dbm DBManager) {
 	var (
-		n     = formatNumber
-		h1    = formatHash1
-		h2    = formatHash2
-		addr  = formatAddr
-		ext   = formatExt
-		tx    = formatSignedTx(t)
-		block = types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(n)}).WithBody(types.Transactions{tx})
-		rs    = types.Receipts{{Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), GasUsed: 21000, Logs: []*types.Log{}}}
+		n  = formatNumber
+		h1 = formatHash1
 	)
-	// Chain
-	dbm.WriteHeader(block.Header())
-	dbm.WriteCanonicalHash(block.Hash(), n)
-	dbm.WriteBody(block.Hash(), n, block.Body())
-	dbm.WriteReceipts(block.Hash(), n, rs)
-	dbm.WriteTd(block.Hash(), n, big.NewInt(77))
 	// State
-	dbm.WriteTrieNode(h2.ExtendZero(), []byte{0xc0}) // a legacy 32-byte key
-	dbm.WriteTrieNode(ext, []byte{0xc1, 0x80})
-	dbm.WriteCode(h1, []byte{0x60, 0x00})
-	dbm.WritePreimages(n, map[common.Hash][]byte{h2: []byte("preimage")})
-	dbm.WriteAccountSnapshot(h1, []byte{0xc1, 0x01})
-	dbm.WriteStorageSnapshot(h1, h2, []byte{0x02})
-	dbm.WriteSnapshotRoot(h2)
-	dbm.WriteSnapshotJournal([]byte("journal"))
-	dbm.WriteSnapshotGenerator([]byte("generator"))
-	dbm.WriteSnapshotDisabled()
-	dbm.WriteSnapshotRecoveryNumber(n)
-	dbm.WriteSnapshotSyncStatus([]byte("status"))
-	dbm.WritePruningEnabled()
-	dbm.WritePruningMarks([]PruningMark{{Number: n, Hash: ext}})
-	dbm.WriteLastPrunedBlockNumber(n)
 	dbm.WriteMerkleProof(h1.Bytes(), []byte{0xc0})
-	// Index
-	dbm.WriteTxLookupEntries(block)
-	batch := dbm.NewSenderTxHashToTxHashBatch()
-	dbm.PutSenderTxHashToTxHashToBatch(batch, h1, h2)
-	require.NoError(t, batch.Write())
-	dbm.WriteBloomBits(BloomBitsKey(3, 5, h1), []byte{0x01, 0x02})
-	dbm.WriteValidSections([]byte{0x00, 0x05})
-	dbm.WriteSectionHead([]byte{0x00, 0x05}, h2)
 	// Metadata
-	dbm.WriteHeadHeaderHash(h1)
-	dbm.WriteHeadFastBlockHash(h2)
-	for i := 0; i < 130; i++ { // the backup is the hash written 128 writes earlier
-		dbm.WriteHeadBlockHash(common.BigToHash(big.NewInt(int64(i + 1))))
-		dbm.WriteHeadFastBlockHash(common.BigToHash(big.NewInt(int64(i + 1))))
-	}
-	dbm.WriteFastTrieProgress(300)
-	dbm.WriteDatabaseVersion(3)
-	require.NoError(t, dbm.CreateMigrationDBAndSetStatus(n))
-	dbm.WriteChainConfig(h1, params.TestChainConfig)
-	dbm.WriteBadBlock(block)
-	dbm.WriteChainDataFetcherCheckpoint(n)
-	dbm.WriteIstanbulSnapshot(h1, []byte(`{"number":1}`))
-	require.NoError(t, dbm.WriteGovernance(map[string]interface{}{"governance.unitprice": 25}, n))
-	dbm.WriteGovernanceState([]byte("state"))
-	dbm.WriteChildChainTxHash(h1, h2)
-	dbm.WriteLastIndexedBlockNumber(n)
-	dbm.WriteAnchoredBlockNumber(n)
-	dbm.WriteReceiptFromParentChain(h1, rs[0])
-	dbm.WriteHandleTxHashFromRequestTxHash(h1, h2)
-	dbm.WriteParentOperatorFeePayer(addr)
-	dbm.WriteChildOperatorFeePayer(addr)
+	require.NoError(t, dbm.CreateMigrationDBAndSetStatus(n, &sync.Mutex{}, func() {}))
 	dbm.Close()
-}
-
-func formatSignedTx(t *testing.T) *types.Transaction {
-	key, err := crypto.HexToECDSA("45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8")
-	require.NoError(t, err)
-	tx, err := types.SignTx(types.NewTransaction(0, formatAddr, big.NewInt(1), 21000, big.NewInt(1), nil),
-		types.LatestSignerForChainID(big.NewInt(18)), key)
-	require.NoError(t, err)
-	return tx
 }

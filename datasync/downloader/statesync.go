@@ -415,7 +415,7 @@ func (s *stateSync) commit(force bool) error {
 		return nil
 	}
 	start := time.Now()
-	stateTrieBatch := s.d.stateDB.NewBatch(database.StateTrieDB)
+	stateTrieBatch := statedb.NewBatch(s.d.stateDB)
 	defer stateTrieBatch.Release()
 	if written, err := s.sched.Commit(stateTrieBatch); written == 0 || err != nil {
 		return err
@@ -613,6 +613,6 @@ func (s *stateSync) updateStats(written, duplicate, unexpected int, duration tim
 		logger.Info("Imported new state entries", "count", written, "elapsed", common.PrettyDuration(duration), "processed", s.d.syncStatsState.processed, "pending", s.d.syncStatsState.pending, "trieretry", len(s.trieTasks), "coderetry", len(s.codeTasks), "duplicate", s.d.syncStatsState.duplicate, "unexpected", s.d.syncStatsState.unexpected)
 	}
 	if written > 0 {
-		s.d.stateDB.WriteFastTrieProgress(s.d.syncStatsState.processed)
+		writeFastTrieProgress(s.d.stateDB, s.d.syncStatsState.processed)
 	}
 }

@@ -94,7 +94,7 @@ type Database struct {
 	newest common.ExtHash                 // Newest tracked node, flush-list tail
 
 	preimages    map[common.Hash][]byte // Preimages of nodes from the secure trie
-	pruningMarks []database.PruningMark // Trie node pruning marks from the pruning trie
+	pruningMarks []PruningMark          // Trie node pruning marks from the pruning trie
 
 	gctime  time.Duration      // Time spent on garbage collection since last commit
 	gcnodes uint64             // Nodes garbage collected since last commit
@@ -350,6 +350,43 @@ func (db *Database) DiskDB() database.DBManager {
 	return db.diskDB
 }
 
+// PutTrieNodeToBatch puts the trie node into batch.
+func (db *Database) PutTrieNodeToBatch(batch database.Batch, hash common.ExtHash, node []byte) {
+	putTrieNodeToBatch(db.diskDB, batch, hash, node)
+}
+
+// DeleteTrieNode deletes the trie node of hash. It is used only for testing.
+func (db *Database) DeleteTrieNode(hash common.ExtHash) { deleteTrieNode(db.diskDB, hash) }
+
+// ReadPruningEnabled reports whether the live pruning is enabled.
+func (db *Database) ReadPruningEnabled() bool { return readPruningEnabled(db.diskDB) }
+
+// WritePruningEnabled enables the live pruning.
+func (db *Database) WritePruningEnabled() { writePruningEnabled(db.diskDB) }
+
+// ReadPruningMarks returns the pruning marks in the block number range [startNumber, endNumber).
+func (db *Database) ReadPruningMarks(startNumber, endNumber uint64) []PruningMark {
+	return readPruningMarks(db.diskDB, startNumber, endNumber)
+}
+
+// DeletePruningMarks deletes the pruning marks.
+func (db *Database) DeletePruningMarks(marks []PruningMark) {
+	deletePruningMarks(db.diskDB, marks)
+}
+
+// PruneTrieNodes deletes the trie nodes of the pruning marks.
+func (db *Database) PruneTrieNodes(marks []PruningMark) { pruneTrieNodes(db.diskDB, marks) }
+
+// WriteLastPrunedBlockNumber stores the last pruned block number.
+func (db *Database) WriteLastPrunedBlockNumber(blockNumber uint64) {
+	writeLastPrunedBlockNumber(db.diskDB, blockNumber)
+}
+
+// ReadLastPrunedBlockNumber returns the last pruned block number.
+func (db *Database) ReadLastPrunedBlockNumber() (uint64, error) {
+	return readLastPrunedBlockNumber(db.diskDB)
+}
+
 // TrieNodeCache retrieves the trieNodeCache of the trie database.
 func (db *Database) TrieNodeCache() TrieNodeCache {
 	return db.trieNodeCache
@@ -464,7 +501,7 @@ func (db *Database) insertPreimage(hash common.Hash, preimage []byte) {
 // insertPruningMark writes a new pruning mark to the memory database.
 // Note, this method assumes that the database's lock is held!
 func (db *Database) insertPruningMark(hash common.ExtHash, blockNum uint64) {
-	db.pruningMarks = append(db.pruningMarks, database.PruningMark{
+	db.pruningMarks = append(db.pruningMarks, PruningMark{
 		Number: blockNum,
 		Hash:   hash,
 	})
@@ -515,7 +552,7 @@ func (db *Database) node(hash common.ExtHash) (n node, fromDB bool) {
 	}
 
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
+	enc, err := readTrieNode(db.diskDB, hash)
 	if err != nil || enc == nil {
 		return nil, true
 	}
@@ -544,7 +581,7 @@ func (db *Database) Node(hash common.ExtHash) ([]byte, error) {
 		return node.rlp(), nil
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
+	enc, err := readTrieNode(db.diskDB, hash)
 	if err == nil && enc != nil {
 		db.setCachedNode(hash, enc)
 		recordTrieCacheMiss()
@@ -572,7 +609,7 @@ func (db *Database) NodeFromOld(hash common.ExtHash) ([]byte, error) {
 		return node.rlp(), nil
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNodeFromOld(hash)
+	enc, err := readTrieNodeFromOld(db.diskDB, hash)
 	if err == nil && enc != nil {
 		db.setCachedNode(hash, enc)
 		recordTrieCacheMiss()
@@ -597,7 +634,7 @@ func (db *Database) DoesExistNodeInPersistent(hash common.ExtHash) bool {
 	}
 
 	// Content unavailable in DB cache, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
+	enc, err := readTrieNode(db.diskDB, hash)
 	if err == nil && enc != nil {
 		return true
 	}
@@ -617,7 +654,7 @@ func (db *Database) preimage(hash common.Hash) []byte {
 		return preimage
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	return db.diskDB.ReadPreimage(hash)
+	return readPreimage(db.diskDB, hash)
 }
 
 // Nodes retrieves the hashes of all the nodes cached within the memory database.
@@ -764,21 +801,21 @@ func (db *Database) Cap(limit common.StorageSize) error {
 	flushPreimages := db.preimagesSize > 4*1024*1024
 	numPreimages := 0
 	if flushPreimages {
-		db.diskDB.WritePreimages(0, db.preimages)
+		writePreimages(db.diskDB, 0, db.preimages)
 		numPreimages = len(db.preimages)
 	}
-	db.diskDB.WritePruningMarks(db.pruningMarks)
+	writePruningMarks(db.diskDB, db.pruningMarks)
 	numPruningMarks := len(db.pruningMarks)
 
 	// Keep committing nodes from the flush-list until we're below allowance
 	oldest := db.oldest
-	batch := db.diskDB.NewBatch(database.StateTrieDB)
+	batch := NewBatch(db.diskDB)
 	defer batch.Release()
 	for size > limit && !common.EmptyExtHash(oldest) {
 		// Fetch the oldest referenced node and push into the batch
 		node := db.nodes[oldest]
 		enc := node.rlp()
-		db.diskDB.PutTrieNodeToBatch(batch, oldest, enc)
+		putTrieNodeToBatch(db.diskDB, batch, oldest, enc)
 		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
 			db.lock.RUnlock()
 			return err
@@ -809,7 +846,7 @@ func (db *Database) Cap(limit common.StorageSize) error {
 		db.preimages = make(map[common.Hash][]byte)
 		db.preimagesSize = 0
 	}
-	db.pruningMarks = []database.PruningMark{}
+	db.pruningMarks = []PruningMark{}
 
 	for db.oldest != oldest {
 		node := db.nodes[db.oldest]
@@ -864,7 +901,7 @@ func (db *Database) writeBatchNodes(node common.ExtHash) error {
 		go db.concurrentCommit(child, resultCh, i)
 	}
 
-	batch := db.diskDB.NewBatch(database.StateTrieDB)
+	batch := NewBatch(db.diskDB)
 	defer batch.Release()
 	for numGoRoutines > 0 {
 		result := <-resultCh
@@ -873,14 +910,14 @@ func (db *Database) writeBatchNodes(node common.ExtHash) error {
 			continue
 		}
 
-		db.diskDB.PutTrieNodeToBatch(batch, result.hash, result.val)
+		putTrieNodeToBatch(db.diskDB, batch, result.hash, result.val)
 		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
 			return err
 		}
 	}
 
 	enc := rootNode.rlp()
-	db.diskDB.PutTrieNodeToBatch(batch, node, enc)
+	putTrieNodeToBatch(db.diskDB, batch, node, enc)
 	if err := batch.Write(); err != nil {
 		logger.Error("Failed to write trie to disk", "err", err)
 		return err
@@ -911,8 +948,8 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 	db.lock.RLock()
 
 	commitStart := time.Now()
-	db.diskDB.WritePreimages(0, db.preimages)
-	db.diskDB.WritePruningMarks(db.pruningMarks)
+	writePreimages(db.diskDB, 0, db.preimages)
+	writePruningMarks(db.diskDB, db.pruningMarks)
 	numPreimages := len(db.preimages)
 	numPruningMarks := len(db.pruningMarks)
 
@@ -931,7 +968,7 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 
 	db.preimages = make(map[common.Hash][]byte)
 	db.preimagesSize = 0
-	db.pruningMarks = []database.PruningMark{}
+	db.pruningMarks = []PruningMark{}
 
 	uncacheStart := time.Now()
 	db.uncache(hash)
@@ -1181,4 +1218,50 @@ func (db *Database) CollectChildrenStats(node common.ExtHash, depth int, resultC
 	for _, child := range childrenNodes {
 		db.CollectChildrenStats(child, depth+1, resultCh)
 	}
+}
+
+// ReadCode retrieves the contract code of hash. It looks the code up with the
+// legacy scheme first, then with the current one, since most of the code is
+// found with the legacy scheme.
+//
+// TODO-Kaia-Snapsync change the order when we forcibly upgrade the code scheme with snapshot.
+func (db *Database) ReadCode(hash common.Hash) []byte {
+	codes := db.diskDB.Table(database.StateTrieDB)
+	code, _ := codes.Get(hash[:])
+	if len(code) == 0 {
+		code, _ = codes.Get(codeKey(hash))
+	}
+	return code
+}
+
+// ReadCodeWithPrefix retrieves the contract code of hash with the current
+// scheme only.
+func (db *Database) ReadCodeWithPrefix(hash common.Hash) []byte {
+	code, _ := db.diskDB.Table(database.StateTrieDB).Get(codeKey(hash))
+	return code
+}
+
+// HasCodeWithPrefix checks if the contract code of hash is present with the
+// current scheme.
+func (db *Database) HasCodeWithPrefix(hash common.Hash) bool {
+	return hasCodeWithPrefix(db.diskDB, hash)
+}
+
+// DeleteCode deletes the contract code of hash.
+func (db *Database) DeleteCode(hash common.Hash) {
+	if err := db.diskDB.Table(database.StateTrieDB).Delete(codeKey(hash)); err != nil {
+		logger.Crit("Failed to delete contract code", "err", err)
+	}
+}
+
+// PutCodeToBatch puts the contract code of hash into batch.
+func (db *Database) PutCodeToBatch(batch database.Batch, hash common.Hash, code []byte) {
+	if err := batch.Put(codeKey(hash), code); err != nil {
+		logger.Crit("Failed to store contract code", "err", err)
+	}
+}
+
+// NewBatch returns a batch of the state trie table.
+func (db *Database) NewBatch() database.Batch {
+	return NewBatch(db.diskDB)
 }

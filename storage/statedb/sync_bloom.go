@@ -67,8 +67,9 @@ type SyncBloom struct {
 }
 
 // NewSyncBloom creates a new bloom filter of the given size (in megabytes) and
-// initializes it from the database. The bloom is hard coded to use 3 filters.
-func NewSyncBloom(memory uint64, database database.Iteratee) *SyncBloom {
+// initializes it from the state trie table of db. The bloom is hard coded to use
+// 3 filters.
+func NewSyncBloom(memory uint64, db database.DBManager) *SyncBloom {
 	// Create the bloom filter to track known trie nodes
 	bloom, err := bloomfilter.New(memory*1024*1024*8, 3)
 	if err != nil {
@@ -83,7 +84,7 @@ func NewSyncBloom(memory uint64, database database.Iteratee) *SyncBloom {
 	b.pend.Add(2)
 	go func() {
 		defer b.pend.Done()
-		b.init(database)
+		b.init(db.Table(database.StateTrieDB))
 	}()
 	go func() {
 		defer b.pend.Done()
@@ -115,7 +116,7 @@ func (b *SyncBloom) init(db database.Iteratee) {
 			bloomLoadMeter.Mark(1)
 		}
 		// If the database entry is a contract code, add it to the bloom
-		if ok, hash := database.IsCodeKey(key); ok {
+		if ok, hash := isCodeKey(key); ok {
 			b.bloom.Add(syncBloomHasher(hash))
 			bloomLoadMeter.Mark(1)
 		}

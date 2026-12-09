@@ -167,7 +167,7 @@ type cachingDB struct {
 
 // OpenTrie opens the main account trie at a specific root hash.
 func (db *cachingDB) OpenTrie(root common.Hash, opts *statedb.TrieOpts) (Trie, error) {
-	if dm := db.db.DiskDB().GetDomainsManager(); dm != nil {
+	if dm := db.db.FlatTrie(); dm != nil {
 		return statedb.NewFlatAccountTrie(dm, root, opts)
 	} else {
 		return statedb.NewSecureTrie(root, db.db, opts)
@@ -176,7 +176,7 @@ func (db *cachingDB) OpenTrie(root common.Hash, opts *statedb.TrieOpts) (Trie, e
 
 // OpenStorageTrie opens the storage trie of an account.
 func (db *cachingDB) OpenStorageTrie(addr common.Address, root common.ExtHash, opts *statedb.TrieOpts) (Trie, error) {
-	if dm := db.db.DiskDB().GetDomainsManager(); dm != nil {
+	if dm := db.db.FlatTrie(); dm != nil {
 		return statedb.NewFlatStorageTrie(dm, addr, root.Unextend(), opts)
 	} else {
 		return statedb.NewSecureStorageTrie(root, db.db, opts)
@@ -202,7 +202,7 @@ func (db *cachingDB) ContractCode(codeHash common.Hash) ([]byte, error) {
 	if code, _ := db.codeCache.Get(codeHash); len(code) > 0 {
 		return code, nil
 	}
-	code := db.db.DiskDB().ReadCode(codeHash)
+	code := db.db.ReadCode(codeHash)
 	if len(code) > 0 {
 		db.codeCache.Add(codeHash, code)
 		db.codeSizeCache.Add(codeHash, len(code))
@@ -214,7 +214,7 @@ func (db *cachingDB) ContractCode(codeHash common.Hash) ([]byte, error) {
 // DeleteCode deletes a particular contract's code.
 func (db *cachingDB) DeleteCode(codeHash common.Hash) {
 	db.codeCache.DeleteCode(codeHash)
-	db.db.DiskDB().DeleteCode(codeHash)
+	db.db.DeleteCode(codeHash)
 }
 
 // ContractCodeWithPrefix retrieves a particular contract's code. If the
@@ -224,7 +224,7 @@ func (db *cachingDB) ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error
 	if code, _ := db.codeCache.Get(codeHash); len(code) > 0 {
 		return code, nil
 	}
-	code := db.db.DiskDB().ReadCodeWithPrefix(codeHash)
+	code := db.db.ReadCodeWithPrefix(codeHash)
 	if len(code) > 0 {
 		db.codeCache.Add(codeHash, code)
 		db.codeSizeCache.Add(codeHash, len(code))

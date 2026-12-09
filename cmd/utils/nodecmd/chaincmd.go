@@ -37,6 +37,7 @@ import (
 	headergov_impl "github.com/kaiachain/kaia/kaiax/gov/headergov/impl"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/urfave/cli/v2"
 )
 
@@ -191,6 +192,7 @@ func initGenesis(ctx *cli.Context) error {
 			UseFlatTrie: useFlatTrie,
 		}
 		chainDB := stack.OpenDatabase(dbc)
+		statedb.OpenFlatTrie(chainDB)
 
 		// Initialize DeriveSha implementation
 		blockchain.InitDeriveSha(genesis.Config)
@@ -203,7 +205,7 @@ func initGenesis(ctx *cli.Context) error {
 		// Write the live pruning flag to database
 		if livePruning {
 			logger.Info("Writing live pruning flag to database")
-			chainDB.WritePruningEnabled()
+			statedb.NewDatabase(chainDB).WritePruningEnabled()
 		}
 
 		logger.Info("Successfully wrote genesis state", "database", name, "hash", hash.String())

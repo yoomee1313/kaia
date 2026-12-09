@@ -903,21 +903,6 @@ func (mr *MockBlockChainMockRecorder) StateAt(arg0 interface{}) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StateAt", reflect.TypeOf((*MockBlockChain)(nil).StateAt), arg0)
 }
 
-// StateAtWithGCLock mocks base method.
-func (m *MockBlockChain) StateAtWithGCLock(arg0 common.Hash) (*state.StateDB, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StateAtWithGCLock", arg0)
-	ret0, _ := ret[0].(*state.StateDB)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// StateAtWithGCLock indicates an expected call of StateAtWithGCLock.
-func (mr *MockBlockChainMockRecorder) StateAtWithGCLock(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StateAtWithGCLock", reflect.TypeOf((*MockBlockChain)(nil).StateAtWithGCLock), arg0)
-}
-
 // StateAtWithPersistent mocks base method.
 func (m *MockBlockChain) StateAtWithPersistent(arg0 common.Hash) (*state.StateDB, error) {
 	m.ctrl.T.Helper()
@@ -1147,4 +1132,18 @@ func (m *MockBlockChain) WriteBlockWithState(arg0 *types.Block, arg1 []*types.Re
 func (mr *MockBlockChainMockRecorder) WriteBlockWithState(arg0, arg1, arg2 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteBlockWithState", reflect.TypeOf((*MockBlockChain)(nil).WriteBlockWithState), arg0, arg1, arg2)
+}
+
+// GetCanonicalHash mocks base method.
+func (m *MockBlockChain) GetCanonicalHash(arg0 uint64) common.Hash {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetCanonicalHash", arg0)
+	ret0, _ := ret[0].(common.Hash)
+	return ret0
+}
+
+// GetCanonicalHash indicates an expected call of GetCanonicalHash.
+func (mr *MockBlockChainMockRecorder) GetCanonicalHash(arg0 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCanonicalHash", reflect.TypeOf((*MockBlockChain)(nil).GetCanonicalHash), arg0)
 }

@@ -31,7 +31,7 @@ func TestGetProposers_GetRemoveVotesInInterval(t *testing.T) {
 		removeVotesCache, _ = lru.New(128)
 		v                   = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
+				ChainKv:       database.NewMemoryDBManager().Table(database.MiscDB),
 				Chain:         mockChain,
 				StakingModule: mockStaking,
 				GovModule:     mockGovModule,
@@ -268,7 +268,7 @@ func TestCalcBaseProposers_PinnedToUpdateNumPlus1(t *testing.T) {
 		rVoteCache, _ = lru.New(128)
 		v             = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
+				ChainKv:       database.NewMemoryDBManager().Table(database.MiscDB),
 				Chain:         mockChain,
 				GovModule:     mockGov,
 				StakingModule: mockStaking,

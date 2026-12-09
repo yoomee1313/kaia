@@ -63,7 +63,7 @@ var (
 // ChainReader, ChainStateReader, ContractBackend, ContractCaller, ContractFilterer, ContractTransactor,
 // DeployBackend, GasEstimator, GasPricer, LogFilterer, PendingContractCaller, TransactionReader, and TransactionSender
 type SimulatedBackend struct {
-	database   database.DBManager     // In memory database to store our testing data
+	database   database.DBManager     // In memory database of the chain, for GenerateChain
 	blockchain *blockchain.BlockChain // Kaia blockchain to handle the consensus
 
 	mu              sync.Mutex
@@ -88,7 +88,7 @@ func NewSimulatedBackendWithDatabase(database database.DBManager, alloc blockcha
 		blockchain: blockchain,
 		config:     genesis.Config,
 	}
-	backend.events = filters.NewEventSystem(new(event.TypeMux), &filterBackend{database, blockchain, backend})
+	backend.events = filters.NewEventSystem(new(event.TypeMux), &filterBackend{blockchain, backend})
 	backend.rollback()
 	return backend
 }
@@ -210,7 +210,7 @@ func (b *SimulatedBackend) TransactionReceipt(_ context.Context, txHash common.H
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	receipt, _, _, _ := b.database.ReadReceipt(txHash)
+	receipt, _, _, _ := b.blockchain.ChainDB().ReadReceipt(txHash)
 	return receipt, nil
 }
 
@@ -226,7 +226,7 @@ func (b *SimulatedBackend) TransactionByHash(ctx context.Context, txHash common.
 	if tx != nil {
 		return tx, true, nil
 	}
-	tx, _, _, _ = b.database.ReadTxAndLookupInfo(txHash)
+	tx, _, _, _ = b.blockchain.ChainDB().ReadTxAndLookupInfo(txHash)
 	if tx != nil {
 		return tx, false, nil
 	}
@@ -561,7 +561,7 @@ func (b *SimulatedBackend) FilterLogs(ctx context.Context, query kaia.FilterQuer
 		to = query.ToBlock.Int64()
 	}
 	// Construct and execute the filter
-	filter := filters.NewRangeFilter(&filterBackend{b.database, b.blockchain, b}, from, to, query.Addresses, query.Topics)
+	filter := filters.NewRangeFilter(&filterBackend{b.blockchain, b}, from, to, query.Addresses, query.Topics)
 
 	// Run the filter and return all the logs
 	logs, err := filter.Logs(ctx)
@@ -680,13 +680,11 @@ func (b *SimulatedBackend) PendingBlock() *types.Block {
 // filterBackend implements filters.Backend to support filtering for logs without
 // taking bloom-bits acceleration structures into account.
 type filterBackend struct {
-	db      database.DBManager
 	bc      *blockchain.BlockChain
 	backend *SimulatedBackend
 }
 
-func (fb *filterBackend) ChainDB() database.DBManager { return fb.db }
-func (fb *filterBackend) EventMux() *event.TypeMux    { panic("not supported") }
+func (fb *filterBackend) EventMux() *event.TypeMux { panic("not supported") }
 
 func (fb *filterBackend) HeaderByHash(ctx context.Context, hash common.Hash) (*types.Header, error) {
 	return fb.bc.GetHeaderByHash(hash), nil

@@ -70,6 +70,7 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work"
 )
 
@@ -178,14 +179,14 @@ func (s *CN) AddLesServer(ls LesServer) {
 }
 
 // senderTxHashIndexer subscribes chainEvent and stores senderTxHash to txHash mapping information.
-func senderTxHashIndexer(db database.DBManager, chainEvent <-chan blockchain.ChainEvent, subscription event.Subscription) {
+func senderTxHashIndexer(cdb *blockchain.ChainDB, chainEvent <-chan blockchain.ChainEvent, subscription event.Subscription) {
 	defer subscription.Unsubscribe()
 
 	for {
 		select {
 		case event := <-chainEvent:
 			var err error
-			batch := db.NewSenderTxHashToTxHashBatch()
+			batch := cdb.NewSenderTxHashToTxHashBatch()
 			for _, tx := range event.Block.Transactions() {
 				senderTxHash, ok := tx.SenderTxHash()
 
@@ -196,7 +197,7 @@ func senderTxHashIndexer(db database.DBManager, chainEvent <-chan blockchain.Cha
 				}
 
 				txHash := tx.Hash()
-				db.PutSenderTxHashToTxHashToBatch(batch, senderTxHash, txHash)
+				cdb.PutSenderTxHashToTxHashToBatch(batch, senderTxHash, txHash)
 			}
 
 			if err == nil {
@@ -299,20 +300,21 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	bc.SetCanonicalBlock(config.StartBlockNumber)
 
 	// Write the live pruning flag to database if the node is started for the first time
-	if config.LivePruning && !chainDB.ReadPruningEnabled() {
+	trieDB := bc.StateCache().TrieDB()
+	if config.LivePruning && !trieDB.ReadPruningEnabled() {
 		if bc.CurrentBlock().NumberU64() > 0 {
 			return nil, errors.New("cannot enable live pruning after chain has advanced")
 		}
 		logger.Info("Writing live pruning flag to database")
-		chainDB.WritePruningEnabled()
+		trieDB.WritePruningEnabled()
 	}
 
 	// Live pruning is enabled according to the flag in database
 	// regardless of the command line flag --state.live-pruning
 	// But live pruning is disabled when --state.live-pruning-retention=0
-	if chainDB.ReadPruningEnabled() && config.LivePruningRetention != 0 {
+	if trieDB.ReadPruningEnabled() && config.LivePruningRetention != 0 {
 		logger.Info("Live pruning is enabled", "retention", config.LivePruningRetention)
-	} else if !chainDB.ReadPruningEnabled() {
+	} else if !trieDB.ReadPruningEnabled() {
 		logger.Info("Live pruning is disabled because flag not stored in database")
 	} else if config.LivePruningRetention == 0 {
 		logger.Info("Live pruning is disabled because retention is set to zero")
@@ -338,14 +340,14 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	if config.SenderTxHashIndexing {
 		ch := make(chan blockchain.ChainEvent, 255)
 		chainEventSubscription := cn.blockchain.SubscribeChainEvent(ch)
-		go senderTxHashIndexer(chainDB, ch, chainEventSubscription)
+		go senderTxHashIndexer(bc.ChainDB(), ch, chainEventSubscription)
 	}
 
 	// Rewind the chain in case of an incompatible config upgrade.
 	if compat, ok := genesisErr.(*params.ConfigCompatError); ok {
 		logger.Error("Rewinding chain to upgrade configuration", "err", compat)
 		cn.blockchain.SetHead(compat.RewindTo)
-		chainDB.WriteChainConfig(genesisHash, cn.chainConfig)
+		bc.ChainDB().WriteChainConfig(genesisHash, cn.chainConfig)
 	}
 	cn.bloomIndexer.Start(cn.blockchain)
 
@@ -510,20 +512,20 @@ func (s *CN) InitGovModule(mStaking *staking_impl.StakingModule, mGov *gov_impl.
 	// Initialize modules
 	return errors.Join(
 		mStaking.Init(&staking_impl.InitOpts{
-			ChainKv:      s.chainDB.GetMiscDB(),
+			ChainKv:      s.chainDB.Table(database.MiscDB),
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			ValsetModule: mValset,
 		}),
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: s.chainConfig,
-			ChainKv:     s.chainDB.GetMiscDB(),
+			ChainKv:     s.chainDB.Table(database.MiscDB),
 			Chain:       s.blockchain,
 			Valset:      mValset,
 			NodeAddress: s.nodeAddress,
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       s.chainDB.GetMiscDB(),
+			ChainKv:       s.chainDB.Table(database.MiscDB),
 			Chain:         s.blockchain,
 			GovModule:     mGov,
 			StakingModule: mStaking,
@@ -552,7 +554,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			Rewardbase:    s.rewardbase,
 		}),
 		mSupply.Init(&supply_impl.InitOpts{
-			ChainKv:      s.chainDB.GetMiscDB(),
+			ChainKv:      s.chainDB.Table(database.MiscDB),
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			RewardModule: mReward,
@@ -589,7 +591,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			BlsKey:      ctx.BlsNodeKey(),
 			ChainConfig: s.chainConfig,
 			Chain:       s.blockchain,
-			ChainKv:     s.chainDB.GetMiscDB(),
+			ChainKv:     s.chainDB.Table(database.MiscDB),
 		}),
 	)
 	if err != nil {
@@ -684,7 +686,9 @@ func CreateDB(ctx *node.ServiceContext, config *Config, name string) database.DB
 		LevelDBBufferPool: config.LevelDBBufferPool, EnableDBPerfMetrics: config.EnableDBPerfMetrics, RocksDBConfig: &config.RocksDBConfig, DynamoDBConfig: &config.DynamoDBConfig,
 		UseFlatTrie: config.UseFlatTrie,
 	}
-	return ctx.OpenDatabase(dbc)
+	db := ctx.OpenDatabase(dbc)
+	statedb.OpenFlatTrie(db)
+	return db
 }
 
 // APIs returns the collection of RPC services the ethereum package offers.

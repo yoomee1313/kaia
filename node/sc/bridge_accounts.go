@@ -34,6 +34,7 @@ import (
 	"github.com/kaiachain/kaia/cmd/homi/setup"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/storage/database"
 )
 
 const (
@@ -44,13 +45,6 @@ const (
 )
 
 var errUnlockDurationTooLarge = errors.New("unlock duration too large")
-
-type feePayerDB interface {
-	WriteParentOperatorFeePayer(feePayer common.Address)
-	WriteChildOperatorFeePayer(feePayer common.Address)
-	ReadParentOperatorFeePayer() common.Address
-	ReadChildOperatorFeePayer() common.Address
-}
 
 // accountInfo has bridge account's information to make and sign a transaction.
 type accountInfo struct {
@@ -73,7 +67,7 @@ type accountInfo struct {
 type BridgeAccounts struct {
 	pAccount *accountInfo
 	cAccount *accountInfo
-	db       feePayerDB
+	db       database.DBManager
 }
 
 // GetBridgeOperators returns the information of bridgeOperator.
@@ -94,7 +88,7 @@ func (ba *BridgeAccounts) GetParentOperatorFeePayer() common.Address {
 // SetParentOperatorFeePayer can set the fee payer of parent operator.
 func (ba *BridgeAccounts) SetParentOperatorFeePayer(feePayer common.Address) error {
 	ba.pAccount.feePayer = feePayer
-	ba.db.WriteParentOperatorFeePayer(feePayer)
+	writeParentOperatorFeePayer(ba.db, feePayer)
 	return nil
 }
 
@@ -106,7 +100,7 @@ func (ba *BridgeAccounts) GetChildOperatorFeePayer() common.Address {
 // SetChildOperatorFeePayer can set the fee payer of child operator.
 func (ba *BridgeAccounts) SetChildOperatorFeePayer(feePayer common.Address) error {
 	ba.cAccount.feePayer = feePayer
-	ba.db.WriteChildOperatorFeePayer(feePayer)
+	writeChildOperatorFeePayer(ba.db, feePayer)
 	return nil
 }
 
@@ -147,7 +141,7 @@ func (ba *BridgeAccounts) GetParentKIP71Config() params.KIP71Config {
 }
 
 // NewBridgeAccounts returns bridgeAccounts created by main/service bridge account keys.
-func NewBridgeAccounts(am *accounts.Manager, dataDir string, db feePayerDB, parentOperatorGaslimit, childOperatorGaslimit uint64) (*BridgeAccounts, error) {
+func NewBridgeAccounts(am *accounts.Manager, dataDir string, db database.DBManager, parentOperatorGaslimit, childOperatorGaslimit uint64) (*BridgeAccounts, error) {
 	pKS, pAccAddr, isLock, err := InitializeBridgeAccountKeystore(path.Join(dataDir, ParentBridgeAccountName))
 	if err != nil {
 		return nil, err
@@ -176,7 +170,7 @@ func NewBridgeAccounts(am *accounts.Manager, dataDir string, db feePayerDB, pare
 		chainID:  nil,
 		gasPrice: nil,
 		gasLimit: parentOperatorGaslimit,
-		feePayer: db.ReadParentOperatorFeePayer(),
+		feePayer: readParentOperatorFeePayer(db),
 	}
 
 	cAccInfo := &accountInfo{
@@ -187,7 +181,7 @@ func NewBridgeAccounts(am *accounts.Manager, dataDir string, db feePayerDB, pare
 		chainID:  nil,
 		gasPrice: nil,
 		gasLimit: childOperatorGaslimit,
-		feePayer: db.ReadChildOperatorFeePayer(),
+		feePayer: readChildOperatorFeePayer(db),
 	}
 
 	return &BridgeAccounts{

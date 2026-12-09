@@ -379,7 +379,7 @@ func newBlockChain(t *testing.T, n int, items ...interface{}) (*blockchain.Block
 	if err = errors.Join(
 		mGov.Init(&gov_impl.InitOpts{
 			Chain:       bc,
-			ChainKv:     bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+			ChainKv:     bc.StateCache().TrieDB().DiskDB().Table(database.MiscDB),
 			ChainConfig: genesis.Config,
 			Valset:      mValset,
 			NodeAddress: b.address,
@@ -394,7 +394,7 @@ func newBlockChain(t *testing.T, n int, items ...interface{}) (*blockchain.Block
 		}),
 		mValset.Init(&valset_impl.InitOpts{
 			Chain:         bc,
-			ChainKv:       bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+			ChainKv:       bc.StateCache().TrieDB().DiskDB().Table(database.MiscDB),
 			GovModule:     mGov,
 			StakingModule: mStaking,
 			VRankModule:   mVRank,
@@ -416,12 +416,12 @@ func newBlockChain(t *testing.T, n int, items ...interface{}) (*blockchain.Block
 			BlsKey:      blsSecretKey,
 			ChainConfig: genesis.Config,
 			Chain:       bc,
-			ChainKv:     bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+			ChainKv:     bc.StateCache().TrieDB().DiskDB().Table(database.MiscDB),
 		}),
 		func() error {
 			if stakingImpl, ok := mStaking.(*staking_impl.StakingModule); ok {
 				return stakingImpl.Init(&staking_impl.InitOpts{
-					ChainKv:      bc.StateCache().TrieDB().DiskDB().GetMiscDB(),
+					ChainKv:      bc.StateCache().TrieDB().DiskDB().Table(database.MiscDB),
 					ChainConfig:  genesis.Config,
 					Chain:        bc,
 					ValsetModule: mValset,

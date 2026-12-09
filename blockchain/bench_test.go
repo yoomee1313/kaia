@@ -287,6 +287,7 @@ func BenchmarkChainWrite_full_100k_badgerDB(b *testing.B) {
 // makeChainForBench writes a given number of headers or empty blocks/receipts
 // into a database.
 func makeChainForBench(db database.DBManager, full bool, count uint64) {
+	cdb := NewChainDB(db)
 	var hash common.Hash
 	for n := range count {
 		num := new(big.Int).SetUint64(n)
@@ -299,15 +300,15 @@ func makeChainForBench(db database.DBManager, full bool, count uint64) {
 		}
 		hash = header.Hash()
 
-		db.WriteHeader(header)
-		db.WriteCanonicalHash(hash, n)
-		db.WriteTd(hash, n, big.NewInt(int64(n+1)))
+		cdb.writeHeader(header)
+		cdb.writeCanonicalHash(hash, n)
+		cdb.writeTd(hash, n, big.NewInt(int64(n+1)))
 
 		if full || n == 0 {
-			db.WriteHeadBlockHash(hash)
+			cdb.writeHeadBlockHash(hash)
 			block := types.NewBlockWithHeader(header)
-			db.WriteBody(hash, n, block.Body())
-			db.WriteReceipts(hash, n, nil)
+			cdb.writeBody(hash, n, block.Body())
+			cdb.writeReceipts(hash, n, nil)
 		}
 	}
 }
@@ -350,8 +351,8 @@ func benchReadChain(b *testing.B, full bool, databaseType database.DBType, count
 			header := chain.GetHeaderByNumber(n)
 			if full {
 				hash := header.Hash()
-				db.ReadBody(hash, n)
-				db.ReadReceipts(hash, n)
+				chain.cdb.readBody(hash, n)
+				chain.cdb.readReceipts(hash, n)
 			}
 		}
 		chain.Stop()

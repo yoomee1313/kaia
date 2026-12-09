@@ -40,6 +40,19 @@ type ProofDBReader interface {
 	ReadTrieNode(hash common.ExtHash) ([]byte, error)
 }
 
+// NodeReader returns a ProofDBReader that reads the trie nodes of dbm.
+func NodeReader(dbm database.DBManager) ProofDBReader {
+	return nodeReader{dbm}
+}
+
+type nodeReader struct {
+	dbm database.DBManager
+}
+
+func (r nodeReader) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
+	return readTrieNode(r.dbm, hash)
+}
+
 // Prove constructs a merkle proof for key. The result contains all encoded nodes
 // on the path to the value at key. The value itself is also included in the last
 // node and can be retrieved by verifying the proof.
@@ -97,7 +110,7 @@ func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
 				if !ok {
 					hash = hasher.hashData(enc, false)
 				}
-				dbKey := database.TrieNodeKey(common.BytesToExtHash(hash))
+				dbKey := TrieNodeKey(common.BytesToExtHash(hash))
 				proofDB.WriteMerkleProof(dbKey, enc)
 			}
 		}
@@ -124,7 +137,7 @@ func VerifyProof(rootHash common.Hash, key []byte, proofDB database.DBManager) (
 	key = keybytesToHex(key)
 	wantHash := rootHash
 	for i := 0; ; i++ {
-		buf, _ := proofDB.ReadTrieNode(wantHash.ExtendZero()) // only works with hash32
+		buf, _ := readTrieNode(proofDB, wantHash.ExtendZero()) // only works with hash32
 		if buf == nil {
 			return nil, fmt.Errorf("proof node %d (hash %064x) missing", i, wantHash), i
 		}

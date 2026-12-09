@@ -144,7 +144,7 @@ func TestNodeIteratorCoverage(t *testing.T) {
 // NodeIterator yields exact same result for Trie and StroageTrie
 func TestNodeIteratorStorageTrie(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	writePruningEnabled(dbm)
 	triedb := NewDatabase(dbm)
 
 	trie1, _ := NewTrie(common.Hash{}, triedb, nil)
@@ -386,8 +386,8 @@ func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 			robj = triedb.nodes[nodehash]
 			delete(triedb.nodes, nodehash)
 		} else {
-			rval, _ = dbm.ReadTrieNode(nodehash)
-			dbm.DeleteTrieNode(nodehash)
+			rval, _ = readTrieNode(dbm, nodehash)
+			deleteTrieNode(dbm, nodehash)
 		}
 		// Iterate until the error is hit.
 		seen := make(map[string]bool)
@@ -402,7 +402,7 @@ func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 		if memonly {
 			triedb.nodes[nodehash] = robj
 		} else {
-			dbm.WriteTrieNode(nodehash, rval)
+			writeTrieNode(dbm, nodehash, rval)
 		}
 		checkIteratorNoDups(t, it, seen)
 		if it.Error() != nil {
@@ -448,8 +448,8 @@ func testIteratorContinueAfterSeekError(t *testing.T, memonly bool) {
 		barNodeObj = triedb.nodes[nodehash]
 		delete(triedb.nodes, nodehash)
 	} else {
-		barNodeBlob, _ = dbm.ReadTrieNode(nodehash)
-		dbm.DeleteTrieNode(nodehash)
+		barNodeBlob, _ = readTrieNode(dbm, nodehash)
+		deleteTrieNode(dbm, nodehash)
 	}
 	// Create a new iterator that seeks to "bars". Seeking can't proceed because
 	// the node is missing.
@@ -465,7 +465,7 @@ func testIteratorContinueAfterSeekError(t *testing.T, memonly bool) {
 	if memonly {
 		triedb.nodes[nodehash] = barNodeObj
 	} else {
-		dbm.WriteTrieNode(nodehash, barNodeBlob)
+		writeTrieNode(dbm, nodehash, barNodeBlob)
 	}
 	// Check that iteration produces the right set of values.
 	if err := checkIteratorOrder(testdata1[2:], NewIterator(it)); err != nil {

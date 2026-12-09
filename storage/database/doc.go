@@ -21,21 +21,18 @@ This package is used to read/write data from/to the persistent layer.
 # Overview of database package
 
 DBManager is the interface used by the consumers of database package.
-databaseManager is the implementation of DBManager interface. It contains cacheManager and a list of Database interfaces.
-cacheManager caches data stored in the persistent layer, to decrease the direct access to the persistent layer.
+databaseManager is the implementation of DBManager interface. It contains a list of Database interfaces.
 Database is the interface for persistent layer implementation. Currently there are 4 implementations, levelDB, memDB,
 badgerDB, dynamoDB and shardedDB.
 
 Source Files
 
   - badger_database.go       : implementation of badgerDB, which wraps github.com/dgraph-io/badger
-  - cache_manager.go         : implementation of cacheManager, which manages cache layer over persistent layer
   - db_manager.go            : contains DBManager and databaseManager
   - dynamodb.go              : implementation of dynamoDB, which wraps github.com/aws/aws-sdk-go/service/dynamodb
   - interface.go             : interfaces used outside database package
   - leveldb_database.go      : implementation of levelDB, which wraps github.com/syndtr/goleveldb
   - memory_database.go       : implementation of MemDB, which wraps go native map structure
-  - metrics.go               : metrics used in database package, mostly related to cacheManager
   - sharded_database.go      : implementation of shardedDB, which wraps a list of Database interface
   - schema.go                : prefixes and suffixes for database keys and database key generating functions
 */

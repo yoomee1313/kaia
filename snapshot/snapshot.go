@@ -279,14 +279,14 @@ func (t *Tree) Disable() {
 	t.layers = map[common.Hash]snapshot{}
 
 	// Delete all snapshot liveness information from the database
-	batch := t.diskdb.NewSnapshotDBBatch()
+	batch := newBatch(t.diskdb)
 	defer batch.Release()
 
-	batch.WriteSnapshotDisabled()
-	batch.DeleteSnapshotRoot()
-	batch.DeleteSnapshotJournal()
-	batch.DeleteSnapshotGenerator()
-	batch.DeleteSnapshotRecoveryNumber()
+	writeSnapshotDisabled(batch)
+	deleteSnapshotRoot(batch)
+	deleteSnapshotJournal(batch)
+	deleteSnapshotGenerator(batch)
+	deleteSnapshotRecoveryNumber(batch)
 	// Note, we don't delete the sync progress
 
 	if err := batch.Write(); err != nil {
@@ -522,7 +522,7 @@ func (t *Tree) cap(diff *diffLayer, layers int) *diskLayer {
 func diffToDisk(bottom *diffLayer) *diskLayer {
 	var (
 		base  = bottom.parent.(*diskLayer)
-		batch = base.diskdb.NewSnapshotDBBatch()
+		batch = newBatch(base.diskdb)
 		stats *generatorStats
 	)
 	defer batch.Release()
@@ -533,7 +533,7 @@ func diffToDisk(bottom *diffLayer) *diskLayer {
 		stats = <-abort
 	}
 	// Put the deletion in the batch writer, flush all updates in the final step.
-	batch.DeleteSnapshotRoot()
+	deleteSnapshotRoot(batch)
 
 	// Mark the original base as stale as we're going to create a new wrapper
 	base.lock.Lock()
@@ -550,10 +550,10 @@ func diffToDisk(bottom *diffLayer) *diskLayer {
 			continue
 		}
 		// Remove all storage slots
-		batch.DeleteAccountSnapshot(hash)
+		deleteAccountSnapshot(batch, hash)
 		base.cache.Set(hash[:], nil)
 
-		it := base.diskdb.NewSnapshotDBIterator(database.StorageSnapshotsKey(hash), nil)
+		it := base.diskdb.Table(database.SnapshotDB).NewIterator(storageSnapshotsKey(hash), nil)
 		for it.Next() {
 			if key := it.Key(); len(key) == 65 { // TODO(karalabe): Yuck, we should move this into the iterator
 				batch.Delete(key)
@@ -580,7 +580,7 @@ func diffToDisk(bottom *diffLayer) *diskLayer {
 			continue
 		}
 		// Push the account to disk
-		batch.WriteAccountSnapshot(hash, data)
+		writeAccountSnapshot(batch, hash, data)
 		base.cache.Set(hash[:], data)
 		snapshotCleanAccountWriteMeter.Mark(int64(len(data)))
 
@@ -612,11 +612,11 @@ func diffToDisk(bottom *diffLayer) *diskLayer {
 				continue
 			}
 			if len(data) > 0 {
-				batch.WriteStorageSnapshot(accountHash, storageHash, data)
+				writeStorageSnapshot(batch, accountHash, storageHash, data)
 				base.cache.Set(append(accountHash[:], storageHash[:]...), data)
 				snapshotCleanStorageWriteMeter.Mark(int64(len(data)))
 			} else {
-				batch.DeleteStorageSnapshot(accountHash, storageHash)
+				deleteStorageSnapshot(batch, accountHash, storageHash)
 				base.cache.Set(append(accountHash[:], storageHash[:]...), nil)
 			}
 			snapshotFlushStorageItemMeter.Mark(1)
@@ -624,7 +624,7 @@ func diffToDisk(bottom *diffLayer) *diskLayer {
 		}
 	}
 	// Update the snapshot block marker and write any remainder data
-	batch.WriteSnapshotRoot(bottom.root)
+	writeSnapshotRoot(batch, bottom.root)
 
 	// Write out the generator progress marker and report
 	journalProgress(batch, base.genMarker, stats)
@@ -699,7 +699,7 @@ func (t *Tree) Journal(root common.Hash) (common.Hash, error) {
 		return common.Hash{}, err
 	}
 	// Store the journal into the database and return
-	t.diskdb.WriteSnapshotJournal(journal.Bytes())
+	writeSnapshotJournal(t.diskdb.Table(database.SnapshotDB), journal.Bytes())
 	return base, nil
 }
 
@@ -712,8 +712,8 @@ func (t *Tree) Rebuild(root common.Hash) {
 
 	// Firstly delete any recovery flag in the database. Because now we are
 	// building a brand new snapshot. Also reenable the snapshot feature.
-	t.diskdb.DeleteSnapshotRecoveryNumber()
-	t.diskdb.DeleteSnapshotDisabled()
+	deleteSnapshotRecoveryNumber(t.diskdb.Table(database.SnapshotDB))
+	deleteSnapshotDisabled(t.diskdb.Table(database.SnapshotDB))
 
 	// Iterate over and mark all layers stale
 	for _, layer := range t.layers {

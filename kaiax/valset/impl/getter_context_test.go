@@ -96,7 +96,7 @@ func TestGetCommittee(t *testing.T) {
 		rVoteCache, _ = lru.New(128)
 		v             = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
+				ChainKv:       database.NewMemoryDBManager().Table(database.MiscDB),
 				Chain:         mockChain,
 				GovModule:     mockGov,
 				StakingModule: mockStaking,
@@ -250,7 +250,7 @@ func TestGetProposer(t *testing.T) {
 		rVoteCache, _ = lru.New(128)
 		v             = &ValsetModule{
 			InitOpts: InitOpts{
-				ChainKv:       database.NewMemoryDBManager().GetMiscDB(),
+				ChainKv:       database.NewMemoryDBManager().Table(database.MiscDB),
 				Chain:         mockChain,
 				GovModule:     mockGov,
 				StakingModule: mockStaking,

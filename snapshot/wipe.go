@@ -39,14 +39,14 @@ import (
 func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []byte, limit []byte, keylen int, meter metrics.Meter, report bool) error {
 	// Batch deletions together to avoid holding an iterator for too long
 	var (
-		batch = db.NewSnapshotDBBatch()
+		batch = newBatch(db)
 		items int
 	)
 	defer batch.Release()
 	// Iterate over the key-range and delete all of them
 	start, logged := time.Now(), time.Now()
 
-	it := db.NewSnapshotDBIterator(prefix, origin)
+	it := db.Table(database.SnapshotDB).NewIterator(prefix, origin)
 	var stop []byte
 	if limit != nil {
 		stop = append(prefix, limit...)
@@ -75,7 +75,7 @@ func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []by
 			}
 			batch.Reset()
 			seekPos := key[len(prefix):]
-			it = db.NewSnapshotDBIterator(prefix, seekPos)
+			it = db.Table(database.SnapshotDB).NewIterator(prefix, seekPos)
 
 			if time.Since(logged) > 8*time.Second && report {
 				logger.Info("Deleting state snapshot leftovers", "kind", kind, "wiped", items, "elapsed", common.PrettyDuration(time.Since(start)))

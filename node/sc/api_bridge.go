@@ -242,7 +242,7 @@ func (sb *SubBridgeAPI) UnsubscribeBridge(cBridgeAddrOrAlias, pBridgeAddrOrEmpty
 }
 
 func (sb *SubBridgeAPI) ConvertRequestTxHashToHandleTxHash(hash common.Hash) common.Hash {
-	return sb.subBridge.chainDB.ReadHandleTxHashFromRequestTxHash(hash)
+	return readHandleTxHashFromRequestTxHash(sb.subBridge.chainDB, hash)
 }
 
 func (sb *SubBridgeAPI) TxPendingCount() int {

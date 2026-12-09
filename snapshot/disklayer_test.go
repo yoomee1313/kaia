@@ -76,32 +76,32 @@ func TestDiskMerge(t *testing.T) {
 		diffRoot            = randomHash()
 	)
 
-	db.WriteAccountSnapshot(accNoModNoCache, accNoModNoCache[:])
-	db.WriteAccountSnapshot(accNoModCache, accNoModCache[:])
-	db.WriteAccountSnapshot(accModNoCache, accModNoCache[:])
-	db.WriteAccountSnapshot(accModCache, accModCache[:])
-	db.WriteAccountSnapshot(accDelNoCache, accDelNoCache[:])
-	db.WriteAccountSnapshot(accDelCache, accDelCache[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accNoModNoCache, accNoModNoCache[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accNoModCache, accNoModCache[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accModNoCache, accModNoCache[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accModCache, accModCache[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accDelNoCache, accDelNoCache[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accDelCache, accDelCache[:])
 
-	db.WriteAccountSnapshot(conNoModNoCache, conNoModNoCache[:])
-	db.WriteStorageSnapshot(conNoModNoCache, conNoModNoCacheSlot, conNoModNoCacheSlot[:])
-	db.WriteAccountSnapshot(conNoModCache, conNoModCache[:])
-	db.WriteStorageSnapshot(conNoModCache, conNoModCacheSlot, conNoModCacheSlot[:])
-	db.WriteAccountSnapshot(conModNoCache, conModNoCache[:])
-	db.WriteStorageSnapshot(conModNoCache, conModNoCacheSlot, conModNoCacheSlot[:])
-	db.WriteAccountSnapshot(conModCache, conModCache[:])
-	db.WriteStorageSnapshot(conModCache, conModCacheSlot, conModCacheSlot[:])
-	db.WriteAccountSnapshot(conDelNoCache, conDelNoCache[:])
-	db.WriteStorageSnapshot(conDelNoCache, conDelNoCacheSlot, conDelNoCacheSlot[:])
-	db.WriteAccountSnapshot(conDelCache, conDelCache[:])
-	db.WriteStorageSnapshot(conDelCache, conDelCacheSlot, conDelCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conNoModNoCache, conNoModNoCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conNoModNoCache, conNoModNoCacheSlot, conNoModNoCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conNoModCache, conNoModCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conNoModCache, conNoModCacheSlot, conNoModCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conModNoCache, conModNoCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conModNoCache, conModNoCacheSlot, conModNoCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conModCache, conModCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conModCache, conModCacheSlot, conModCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conDelNoCache, conDelNoCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conDelNoCache, conDelNoCacheSlot, conDelNoCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conDelCache, conDelCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conDelCache, conDelCacheSlot, conDelCacheSlot[:])
 
-	db.WriteAccountSnapshot(conNukeNoCache, conNukeNoCache[:])
-	db.WriteStorageSnapshot(conNukeNoCache, conNukeNoCacheSlot, conNukeNoCacheSlot[:])
-	db.WriteAccountSnapshot(conNukeCache, conNukeCache[:])
-	db.WriteStorageSnapshot(conNukeCache, conNukeCacheSlot, conNukeCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conNukeNoCache, conNukeNoCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conNukeNoCache, conNukeNoCacheSlot, conNukeNoCacheSlot[:])
+	writeAccountSnapshot(db.Table(database.SnapshotDB), conNukeCache, conNukeCache[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), conNukeCache, conNukeCacheSlot, conNukeCacheSlot[:])
 
-	db.WriteSnapshotRoot(baseRoot)
+	writeSnapshotRoot(db.Table(database.SnapshotDB), baseRoot)
 
 	// Create a disk layer based on the above and cache in some data
 	snaps := &Tree{
@@ -189,7 +189,7 @@ func TestDiskMerge(t *testing.T) {
 	// assertDatabaseAccount ensures that an account from the database matches the given blob.
 	assertDatabaseAccount := func(account common.Hash, data []byte) {
 		t.Helper()
-		if blob := db.ReadAccountSnapshot(account); !bytes.Equal(blob, data) {
+		if blob := readAccountSnapshot(db, account); !bytes.Equal(blob, data) {
 			t.Errorf("account database access (%x) mismatch: have %x, want %x", account, blob, data)
 		}
 	}
@@ -203,7 +203,7 @@ func TestDiskMerge(t *testing.T) {
 	// assertDatabaseStorage ensures that a storage slot from the database matches the given blob.
 	assertDatabaseStorage := func(account common.Hash, slot common.Hash, data []byte) {
 		t.Helper()
-		if blob := db.ReadStorageSnapshot(account, slot); !bytes.Equal(blob, data) {
+		if blob := readStorageSnapshot(db, account, slot); !bytes.Equal(blob, data) {
 			t.Errorf("storage database access (%x:%x) mismatch: have %x, want %x", account, slot, blob, data)
 		}
 	}
@@ -260,7 +260,7 @@ func TestDiskPartialMerge(t *testing.T) {
 		// database with a valid starting snapshot.
 		insertAccount := func(account common.Hash, data []byte) {
 			if bytes.Compare(account[:], genMarker) <= 0 {
-				db.WriteAccountSnapshot(account, data[:])
+				writeAccountSnapshot(db.Table(database.SnapshotDB), account, data[:])
 			}
 		}
 		insertAccount(accNoModNoCache, accNoModNoCache[:])
@@ -275,7 +275,7 @@ func TestDiskPartialMerge(t *testing.T) {
 		// the  database with a valid starting snapshot.
 		insertStorage := func(account common.Hash, slot common.Hash, data []byte) {
 			if bytes.Compare(append(account[:], slot[:]...), genMarker) <= 0 {
-				db.WriteStorageSnapshot(account, slot, data[:])
+				writeStorageSnapshot(db.Table(database.SnapshotDB), account, slot, data[:])
 			}
 		}
 		insertAccount(conNoModNoCache, conNoModNoCache[:])
@@ -296,7 +296,7 @@ func TestDiskPartialMerge(t *testing.T) {
 		insertAccount(conNukeCache, conNukeCache[:])
 		insertStorage(conNukeCache, conNukeCacheSlot, conNukeCacheSlot[:])
 
-		db.WriteSnapshotRoot(baseRoot)
+		writeSnapshotRoot(db.Table(database.SnapshotDB), baseRoot)
 
 		// Create a disk layer based on the above using a random progress marker
 		// and cache in some data.
@@ -393,7 +393,7 @@ func TestDiskPartialMerge(t *testing.T) {
 		// exist otherwise.
 		assertDatabaseAccount := func(account common.Hash, data []byte) {
 			t.Helper()
-			blob := db.ReadAccountSnapshot(account)
+			blob := readAccountSnapshot(db, account)
 			if bytes.Compare(account[:], genMarker) > 0 && blob != nil {
 				t.Fatalf("test %d: post-marker (%x) account database access (%x) succeeded: %x", i, genMarker, account, blob)
 			}
@@ -413,7 +413,7 @@ func TestDiskPartialMerge(t *testing.T) {
 		// and does not exist otherwise.
 		assertDatabaseStorage := func(account common.Hash, slot common.Hash, data []byte) {
 			t.Helper()
-			blob := db.ReadStorageSnapshot(account, slot)
+			blob := readStorageSnapshot(db, account, slot)
 			if bytes.Compare(append(account[:], slot[:]...), genMarker) > 0 && blob != nil {
 				t.Fatalf("test %d: post-marker (%x) storage database access (%x:%x) succeeded: %x", i, genMarker, account, slot, blob)
 			}
@@ -451,10 +451,10 @@ func TestDiskGeneratorPersistence(t *testing.T) {
 	// Testing scenario 1, the disk layer is still under the construction.
 	db := database.NewMemoryDBManager()
 
-	db.WriteAccountSnapshot(accOne, accOne[:])
-	db.WriteStorageSnapshot(accOne, accOneSlotOne, accOneSlotOne[:])
-	db.WriteStorageSnapshot(accOne, accOneSlotTwo, accOneSlotTwo[:])
-	db.WriteSnapshotRoot(baseRoot)
+	writeAccountSnapshot(db.Table(database.SnapshotDB), accOne, accOne[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), accOne, accOneSlotOne, accOneSlotOne[:])
+	writeStorageSnapshot(db.Table(database.SnapshotDB), accOne, accOneSlotTwo, accOneSlotTwo[:])
+	writeSnapshotRoot(db.Table(database.SnapshotDB), baseRoot)
 
 	// Create a disk layer based on all above updates
 	snaps := &Tree{
@@ -476,7 +476,7 @@ func TestDiskGeneratorPersistence(t *testing.T) {
 	if err := snaps.Cap(diffRoot, 0); err != nil {
 		t.Fatalf("failed to flatten snapshot tree: %v", err)
 	}
-	blob := db.ReadSnapshotGenerator()
+	blob := readSnapshotGenerator(db)
 	var generator journalGenerator
 	if err := rlp.DecodeBytes(blob, &generator); err != nil {
 		t.Fatalf("Failed to decode snapshot generator %v", err)
@@ -498,7 +498,7 @@ func TestDiskGeneratorPersistence(t *testing.T) {
 	if err := snaps.Cap(diffTwoRoot, 0); err != nil {
 		t.Fatalf("failed to flatten snapshot tree: %v", err)
 	}
-	blob = db.ReadSnapshotGenerator()
+	blob = readSnapshotGenerator(db)
 	if err := rlp.DecodeBytes(blob, &generator); err != nil {
 		t.Fatalf("Failed to decode snapshot generator %v", err)
 	}
@@ -531,15 +531,15 @@ func TestDiskSeek(t *testing.T) {
 	// Fill even keys [0,2,4...]
 	for i := 0; i < 0xff; i += 2 {
 		acc := common.Hash{byte(i)}
-		db.WriteAccountSnapshot(acc, acc[:])
+		writeAccountSnapshot(db.Table(database.SnapshotDB), acc, acc[:])
 	}
 	// Add an 'higher' key, with incorrect (higher) prefix
-	highKey := []byte{database.SnapshotAccountPrefix[0] + 1}
-	memDb := db.GetSnapshotDB()
+	highKey := []byte{snapshotAccountPrefix[0] + 1}
+	memDb := db.Table(database.SnapshotDB)
 	memDb.Put(highKey, []byte{0xff, 0xff})
 
 	baseRoot := randomHash()
-	db.WriteSnapshotRoot(baseRoot)
+	writeSnapshotRoot(db.Table(database.SnapshotDB), baseRoot)
 
 	snaps := &Tree{
 		layers: map[common.Hash]snapshot{

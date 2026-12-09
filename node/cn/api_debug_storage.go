@@ -75,7 +75,7 @@ func NewDebugStorageCNAPI(config *params.ChainConfig, cn *CN) *DebugStorageCNAPI
 
 // Preimage is a debug API function that returns the preimage for a sha3 hash, if known.
 func (api *DebugStorageCNAPI) Preimage(ctx context.Context, hash common.Hash) (hexutil.Bytes, error) {
-	if preimage := api.cn.ChainDB().ReadPreimage(hash); preimage != nil {
+	if preimage := api.cn.BlockChain().StateCache().TrieDB().ReadPreimage(hash); preimage != nil {
 		return preimage, nil
 	}
 	return nil, errors.New("unknown preimage")

@@ -18,7 +18,6 @@ import (
 	event "github.com/kaiachain/kaia/event"
 	rpc "github.com/kaiachain/kaia/networks/rpc"
 	params "github.com/kaiachain/kaia/params"
-	database "github.com/kaiachain/kaia/storage/database"
 )
 
 // MockBackend is a mock of Backend interface.
@@ -71,20 +70,6 @@ func (m *MockBackend) ChainConfig() *params.ChainConfig {
 func (mr *MockBackendMockRecorder) ChainConfig() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChainConfig", reflect.TypeOf((*MockBackend)(nil).ChainConfig))
-}
-
-// ChainDB mocks base method.
-func (m *MockBackend) ChainDB() database.DBManager {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ChainDB")
-	ret0, _ := ret[0].(database.DBManager)
-	return ret0
-}
-
-// ChainDB indicates an expected call of ChainDB.
-func (mr *MockBackendMockRecorder) ChainDB() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChainDB", reflect.TypeOf((*MockBackend)(nil).ChainDB))
 }
 
 // Sealer mocks base method.

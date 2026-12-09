@@ -24,6 +24,9 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -183,4 +186,147 @@ func (dbm *databaseManager) StartDBMigration(dstdbm DBManager) error {
 	}
 
 	return nil
+}
+
+func (dbm *databaseManager) getMigrationOldDBPath() string {
+	miscDB := dbm.getDatabase(MiscDB)
+	enc, _ := miscDB.Get(migrationOldDBPathKey)
+	if len(enc) == 0 {
+		return ""
+	}
+	return string(enc)
+}
+
+func (dbm *databaseManager) setMigrationOldDBPath(dbDir string) {
+	miscDB := dbm.getDatabase(MiscDB)
+	if err := miscDB.Put(migrationOldDBPathKey, []byte(dbDir)); err != nil {
+		logger.Crit("Failed to put migration cleanup dir", "err", err)
+	}
+}
+
+func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (Database, string) {
+	dbDir := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatUint(blockNum, 10)
+	newDBConfig := getDBEntryConfig(dbc, StateTrieMigrationDB, dbDir)
+	var newDB Database
+	var err error
+	if newDBConfig.NumStateTrieShards > 1 {
+		newDB, err = newShardedDB(newDBConfig, StateTrieMigrationDB, newDBConfig.NumStateTrieShards)
+	} else {
+		newDB, err = newDatabase(newDBConfig, StateTrieMigrationDB)
+	}
+	if err != nil {
+		logger.Crit("Failed to create a new database for state trie migration", "err", err)
+	}
+
+	newDB.Meter(dbMetricPrefix + dbBaseDirs[StateTrieMigrationDB] + "/") // Each database collects metrics independently.
+	logger.Info("Created a new database for state trie migration", "newStateTrieDB", newDBConfig.Dir)
+
+	return newDB, dbDir
+}
+
+// CreateMigrationDBAndSetStatus create migrationDB and set migration status.
+func (dbm *databaseManager) CreateMigrationDBAndSetStatus(blockNum uint64, lock sync.Locker, setStatus func()) error {
+	if dbm.config.SingleDB {
+		logger.Warn("Setting a new database for state trie migration is allowed for non-single database only")
+		return errors.New("singleDB does not support state trie migration")
+	}
+
+	logger.Info("Start setting a new database for state trie migration", "blockNum", blockNum)
+
+	// Create a new database for migration process.
+	newDB, newDBDir := newStateTrieMigrationDB(dbm.config, blockNum)
+
+	// lock to prevent from a conflict of reading state DB and changing state DB
+	lock.Lock()
+	defer lock.Unlock()
+
+	// Store migration db path in misc db
+	dbm.setDBDir(StateTrieMigrationDB, newDBDir)
+
+	// Set migration db
+	dbm.dbs[StateTrieMigrationDB] = newDB
+
+	// Store the migration status
+	setStatus()
+
+	return nil
+}
+
+// FinishStateMigration updates stateTrieDB and removes the old one.
+// The function should be called only after when state trie migration is finished.
+// It returns a channel that closes when removeOldDB is finished.
+func (dbm *databaseManager) FinishStateMigration(succeed bool, lock sync.Locker, setStatus func()) chan struct{} {
+	// lock to prevent from a conflict of reading state DB and changing state DB
+	lock.Lock()
+	defer lock.Unlock()
+
+	dbRemoved := StateTrieDB
+	dbUsed := StateTrieMigrationDB
+
+	if !succeed {
+		dbRemoved, dbUsed = dbUsed, dbRemoved
+	}
+
+	dbToBeRemoved := dbm.dbs[dbRemoved]
+	dbToBeUsed := dbm.dbs[dbUsed]
+	dbDirToBeRemoved := dbm.getDBDir(dbRemoved)
+	dbDirToBeUsed := dbm.getDBDir(dbUsed)
+
+	dbPathToBeRemoved := filepath.Join(dbm.config.Dir, dbDirToBeRemoved)
+	dbToBeRemoved.Close()
+
+	// Replace StateTrieDB with new one
+	dbm.setDBDir(StateTrieDB, dbDirToBeUsed)
+	dbm.dbs[StateTrieDB] = dbToBeUsed
+
+	// Set the completion mark.
+	// If the old database is not removed, it will be removed when the node is restarted.
+	setStatus()
+	dbm.setMigrationOldDBPath(dbPathToBeRemoved)
+
+	dbm.setDBDir(StateTrieMigrationDB, "")
+	dbm.dbs[StateTrieMigrationDB] = nil
+
+	endCheck := make(chan struct{})
+	go dbm.removeOldDBAndPath(dbPathToBeRemoved, endCheck)
+
+	// Used only for testing. Closing it takes time due to the large size of the database
+	return endCheck
+}
+
+// removeOldDBAndPath removes the old database at dbPath, and then the path kept
+// to remove it on the next start.
+func (dbm *databaseManager) removeOldDBAndPath(dbPath string, endCheck chan struct{}) {
+	defer func() {
+		// The DB manager can be closed while the old DB is being removed.
+		// Then the path stays in MiscDB and the removal is retried on the next start.
+		dbm.lockClose.RLock()
+		if dbm.closed {
+			logger.Warn("Database closed before old database removal finished", "dir", dbPath)
+		} else {
+			dbm.setMigrationOldDBPath("")
+		}
+		dbm.lockClose.RUnlock()
+		if endCheck != nil {
+			close(endCheck)
+		}
+	}()
+	if _, err := os.Stat(dbPath); err != nil {
+		if os.IsNotExist(err) {
+			logger.Info("Database already removed", "dir", dbPath)
+			return
+		}
+		logger.Error("Failed to remove the database due to an error", "err", err, "dir", dbPath)
+		return
+	}
+	dbm.removeOldDB(dbPath)
+}
+
+// Remove old database. This is called once migration(copy) is done.
+func (dbm *databaseManager) removeOldDB(dbPath string) {
+	if err := os.RemoveAll(dbPath); err != nil {
+		logger.Error("Failed to remove the database due to an error", "err", err, "dir", dbPath)
+		return
+	}
+	logger.Info("Successfully removed database", "path", dbPath)
 }

@@ -100,6 +100,7 @@ type Backend interface {
 	RPCGasCap() *big.Int
 	ChainConfig() *params.ChainConfig
 	ChainDB() database.DBManager
+	BadBlocks() ([]blockchain.BadBlockArgs, error)
 	Sealer() consensus.Sealer
 	// StateAtBlock returns the state corresponding to the stateroot of the block.
 	// N.B: For executing transactions on block N, the required stateRoot is block N-1,
@@ -675,13 +676,13 @@ func (api *UnsafeAPI) TraceBlockFromFile(ctx context.Context, file string, confi
 // EVM against a block pulled from the pool of bad ones and returns them as a JSON
 // object.
 func (api *API) TraceBadBlock(ctx context.Context, hash common.Hash, config *TraceConfig) ([]*txTraceResult, error) {
-	blocks, err := api.backend.ChainDB().ReadAllBadBlocks()
+	blocks, err := api.backend.BadBlocks()
 	if err != nil {
 		return nil, err
 	}
-	for _, block := range blocks {
-		if block.Hash() == hash {
-			return api.traceBlock(ctx, block, config)
+	for _, bad := range blocks {
+		if bad.Hash == hash {
+			return api.traceBlock(ctx, bad.Block, config)
 		}
 	}
 	return nil, fmt.Errorf("bad block %#x not found", hash)
@@ -702,13 +703,13 @@ func (api *UnsafeAPI) StandardTraceBlockToFile(ctx context.Context, hash common.
 // execution of EVM against a block pulled from the pool of bad ones to the
 // local file system and returns a list of files to the caller.
 func (api *UnsafeAPI) StandardTraceBadBlockToFile(ctx context.Context, hash common.Hash, config *StdTraceConfig) ([]string, error) {
-	blocks, err := api.backend.ChainDB().ReadAllBadBlocks()
+	blocks, err := api.backend.BadBlocks()
 	if err != nil {
 		return nil, err
 	}
-	for _, block := range blocks {
-		if block.Hash() == hash {
-			return api.standardTraceBlockToFile(ctx, block, config)
+	for _, bad := range blocks {
+		if bad.Hash == hash {
+			return api.standardTraceBlockToFile(ctx, bad.Block, config)
 		}
 	}
 	return nil, fmt.Errorf("bad block %#x not found", hash)

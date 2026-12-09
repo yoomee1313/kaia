@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/erigontech/erigon-lib/kaiatrie"
 	"github.com/kaiachain/kaia/common"
@@ -27,6 +28,56 @@ import (
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
 )
+
+// flatTrieKey is the key of the flat trie attached to a database.
+type flatTrieKey struct{}
+
+// flatTrie is the flat trie of a database, closed with the database.
+type flatTrie struct {
+	dm *kaiatrie.DomainsManager
+}
+
+func (f *flatTrie) Close() {
+	if f == nil {
+		return
+	}
+	logger.Info("Closing MDBX domains manager")
+	f.dm.Close()
+}
+
+// OpenFlatTrie opens the flat trie in the directory "flattrie" of db if the
+// config of db uses it, and attaches it to db, which closes it. A single
+// database has no flat trie.
+func OpenFlatTrie(db database.DBManager) {
+	dbc := db.GetDBConfig()
+	if !dbc.UseFlatTrie || dbc.SingleDB {
+		return
+	}
+	dmDir := filepath.Join(dbc.Dir, "flattrie")
+	logger.Info("Opening DomainsManager", "dir", dmDir)
+	dm, err := kaiatrie.NewDomainsManager(dmDir, logger, nil)
+	if err != nil {
+		logger.Crit("Failed to create domains manager", "err", err)
+	}
+	f := &flatTrie{dm: dm}
+	if db.Attach(flatTrieKey{}, func() any { return f }) != f {
+		dm.Close()
+		logger.Crit("The flat trie is opened after the database was used without it")
+	}
+}
+
+// FlatTrie returns the flat trie of the disk database, or nil if it has none.
+func (db *Database) FlatTrie() *kaiatrie.DomainsManager {
+	return FlatTrie(db.diskDB)
+}
+
+// FlatTrie returns the flat trie of db, or nil if it has none.
+func FlatTrie(db database.DBManager) *kaiatrie.DomainsManager {
+	if f, ok := db.Attach(flatTrieKey{}, func() any { return (*flatTrie)(nil) }).(*flatTrie); ok && f != nil {
+		return f.dm
+	}
+	return nil
+}
 
 type FlatAccountTrie struct {
 	dm *kaiatrie.DomainsManager

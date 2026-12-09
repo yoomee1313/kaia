@@ -41,7 +41,6 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/snapshot"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 )
 
@@ -132,7 +131,7 @@ func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.Trie
 	if opts == nil {
 		opts = &statedb.TrieOpts{}
 	}
-	if blockNum, err := blockNumberFromRoot(db.TrieDB().DiskDB(), root); err != nil {
+	if blockNum, err := blockNumberFromRoot(db.TrieDB(), root); err != nil {
 		return nil, err
 	} else {
 		opts.BaseBlockNumber = blockNum
@@ -176,9 +175,9 @@ func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.Trie
 	return sdb, nil
 }
 
-func blockNumberFromRoot(dbm database.DBManager, root common.Hash) (uint64, error) {
+func blockNumberFromRoot(db *statedb.Database, root common.Hash) (uint64, error) {
 	// Skip if not FlatTrie.
-	dm := dbm.GetDomainsManager()
+	dm := db.FlatTrie()
 	if dm == nil {
 		return 0, nil
 	}
@@ -224,7 +223,7 @@ func (s *StateDB) Error() error {
 // Reset clears out all ephemeral state objects from the state db, but keeps
 // the underlying state trie to avoid reloading data for the next operations.
 func (s *StateDB) Reset(root common.Hash) error {
-	blockNum, err := blockNumberFromRoot(s.db.TrieDB().DiskDB(), root)
+	blockNum, err := blockNumberFromRoot(s.db.TrieDB(), root)
 	if err != nil {
 		return err
 	}
@@ -1167,7 +1166,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 		case isDirty:
 			// Write any contract code associated with the state object.
 			if stateObject.code != nil && stateObject.dirtyCode {
-				s.db.TrieDB().DiskDB().WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
+				s.db.TrieDB().WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
 				stateObject.dirtyCode = false
 			}
 			// Write any storage changes in the state object to its storage trie.

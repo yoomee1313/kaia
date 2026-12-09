@@ -175,17 +175,17 @@ func getDatabase(dbm database.DBManager, dbName string) (database.Database, erro
 	var db database.Database
 	switch dbName {
 	case "misc":
-		db = dbm.GetMiscDB()
+		db = dbm.Table(database.MiscDB)
 	case "header":
-		db = dbm.GetHeaderDB()
+		db = dbm.Table(database.HeaderDB)
 	case "body":
-		db = dbm.GetBodyDB()
+		db = dbm.Table(database.BodyDB)
 	case "receipts":
-		db = dbm.GetReceiptsDB()
+		db = dbm.Table(database.ReceiptsDB)
 	case "txlookup":
-		db = dbm.GetTxLookupEntryDB()
+		db = dbm.Table(database.TxLookUpEntryDB)
 	case "statetrie":
-		db = dbm.GetStateTrieDB()
+		db = dbm.Table(database.StateTrieDB)
 	default:
 		return nil, fmt.Errorf("unknown database name: %s", dbName)
 	}
