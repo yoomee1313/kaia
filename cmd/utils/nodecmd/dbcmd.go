@@ -128,6 +128,7 @@ every batch, and writes a chain database of a live pruned node to DIR: the
 block data of this node with the rebuilt state. It works in DIR.rebuild and
 resumes from there after a restart.`,
 		},
+		dbRepackCommand,
 		dbRegenCommand,
 		dbBuildTrieCommand,
 		{

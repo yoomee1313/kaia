@@ -81,6 +81,7 @@ type rebuildOptions struct {
 	dirtyMiB, cacheMiB, workers       int
 	stateShards                       uint
 	dbType                            database.DBType
+	compression                       database.LevelDBCompressionType
 	genesis                           *blockchain.Genesis // nil: Mainnet or Kairos, by the genesis hash
 }
 
@@ -92,6 +93,7 @@ func dbRebuild(ctx *cli.Context) error {
 		retention: ctx.Uint64(rebuildRetentionFlag.Name), dirtyMiB: ctx.Int(rebuildDirtyFlag.Name),
 		cacheMiB: ctx.Int(rebuildCacheFlag.Name), workers: ctx.Int(rebuildWorkersFlag.Name),
 		stateShards: src.GetDBConfig().NumStateTrieShards, dbType: src.GetDBConfig().DBType,
+		compression: src.GetDBConfig().LevelDBCompression,
 	}
 	if src.GetDBConfig().SingleDB {
 		src.Close()
@@ -421,17 +423,26 @@ func assembleRebuilt(srcDir, work string, o rebuildOptions, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A LevelDB is copied in key order (database.RepackChainData): the copy
+	// takes no compaction and is made of a few large tables, which a node
+	// reads faster than the many small ones compactions leave.
+	copyDir := func(from, name string) (int64, error) {
+		if o.dbType == database.LevelDB {
+			return database.RepackChainData(from, tmp, name, o.compression, w)
+		}
+		return copyTree(filepath.Join(from, name), filepath.Join(tmp, name))
+	}
 	for _, e := range entries {
 		if !e.IsDir() || isStateDir(e.Name()) {
 			continue
 		}
-		n, err := copyTree(filepath.Join(srcDir, e.Name()), filepath.Join(tmp, e.Name()))
+		n, err := copyDir(srcDir, e.Name())
 		if err != nil {
 			return fmt.Errorf("copy %s: %w", e.Name(), err)
 		}
 		fmt.Fprintf(w, "copied %s: %s\n", e.Name(), common.StorageSize(n))
 	}
-	n, err := copyTree(filepath.Join(work, "statetrie"), filepath.Join(tmp, "statetrie"))
+	n, err := copyDir(work, "statetrie")
 	if err != nil {
 		return fmt.Errorf("copy statetrie: %w", err)
 	}

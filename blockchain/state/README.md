@@ -172,6 +172,7 @@ A node may switch modes on the same database. A database started as full or arch
 - `ken db regen`: regenerates the BALs of past blocks, by executing them from the stored states or the genesis, or by importing those of another node checked against the hash chain; it can also verify stored BALs or add their reads.
 - `ken db build-trie N`: builds the state trie of block `N` from the BAL history and keeps it from pruning.
 - `ken db rebuild`: applies the stored BALs from the genesis without executing, into a new live pruned chain database.
+- `ken db repack`: copies a LevelDB chain database in key order, so that the copy is built without compaction, out of a few large tables that read faster; `ken db rebuild` writes its output this way.
 - `ken db hashchain`: builds, signs or checks the BAL hash chain.
 - `ken db stat`: summarizes the stored BALs.
 
