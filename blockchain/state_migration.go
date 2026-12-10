@@ -89,7 +89,8 @@ func (bc *BlockChain) concurrentRead(db state.Database, quitCh chan struct{}, ha
 //
 // Before this function is called, StateTrieMigrationDB should be set.
 // After the migration finish, the original StateTrieDB is removed and StateTrieMigrationDB becomes a new StateTrieDB.
-func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
+func (bc *BlockChain) migrateState(rootHash common.Hash, stop chan struct{}) (returnErr error) {
+	bc.readCnt, bc.committedCnt, bc.pendingCnt, bc.progress = 0, 0, 0, 0
 	bc.migrationErr = nil
 	defer func() {
 		bc.migrationErr = returnErr
@@ -182,7 +183,7 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		stats.stateMigrationReport(false, trieSync.Pending(), trieSync.CalcProgressPercentage())
 
 		select {
-		case <-bc.stopStateMigration:
+		case <-stop:
 			logger.Info("State migration terminated by request")
 			return errors.New("stop state migration")
 		case <-bc.quit:
@@ -303,9 +304,7 @@ func (bc *BlockChain) restartStateMigration() {
 		root := block.Root()
 		logger.Warn("State migration : Restarted", "blockNumber", number, "root", root.String())
 
-		bc.wg.Go(func() {
-			bc.migrateState(root)
-		})
+		bc.runStateMigration(root)
 	}
 }
 
@@ -351,11 +350,28 @@ func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error
 		return err
 	}
 
-	bc.wg.Go(func() {
-		bc.migrateState(root)
-	})
+	bc.runStateMigration(root)
 
 	return nil
+}
+
+// runStateMigration runs the migration of root in the background, until it
+// finishes or StopStateMigration stops it.
+func (bc *BlockChain) runStateMigration(root common.Hash) {
+	stop := make(chan struct{})
+	bc.migrationMu.Lock()
+	bc.stopStateMigration = stop
+	bc.migrationMu.Unlock()
+
+	bc.wg.Go(func() {
+		bc.migrateState(root, stop)
+
+		bc.migrationMu.Lock()
+		if bc.stopStateMigration == stop {
+			bc.stopStateMigration = nil
+		}
+		bc.migrationMu.Unlock()
+	})
 }
 
 func (bc *BlockChain) StopStateMigration() error {
@@ -363,7 +379,13 @@ func (bc *BlockChain) StopStateMigration() error {
 		return errors.New("not in migration")
 	}
 
-	bc.stopStateMigration <- struct{}{}
+	bc.migrationMu.Lock()
+	defer bc.migrationMu.Unlock()
+	if bc.stopStateMigration == nil {
+		return errors.New("state migration is not running")
+	}
+	close(bc.stopStateMigration)
+	bc.stopStateMigration = nil
 
 	return nil
 }

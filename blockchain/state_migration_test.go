@@ -91,3 +91,37 @@ func TestBlockChain_migrateState(t *testing.T) {
 		t.Fatalf("mismatch bytecodes: (expected: %v, actual: %v)", common.Bytes2Hex(expectedCode), common.Bytes2Hex(actualCode))
 	}
 }
+
+// TestBlockChain_StopStateMigrationNotRunning tests that stopping a migration
+// returns an error, instead of blocking, when the database is in migration but
+// no migration runs, as after a restart that could not find the migration block.
+func TestBlockChain_StopStateMigrationNotRunning(t *testing.T) {
+	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
+
+	dir, testdb := createLocalTestDB(t)
+	defer os.RemoveAll(dir)
+
+	gspec := &Genesis{Config: params.TestChainConfig}
+	gspec.MustCommit(testdb)
+
+	chain, err := NewBlockChain(testdb, nil, gspec.Config, faker.NewFaker(), vm.Config{})
+	if err != nil {
+		t.Fatalf("Failed to create local chain, %v", err)
+	}
+	defer chain.Stop()
+
+	if err := chain.stateCache.TrieDB().CreateMigrationDBAndSetStatus(100); err != nil {
+		t.Fatalf("failed to set the migration status: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- chain.StopStateMigration() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error as no migration runs")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StopStateMigration blocked")
+	}
+}

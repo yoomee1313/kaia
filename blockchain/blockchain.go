@@ -210,7 +210,8 @@ type BlockChain struct {
 
 	// State migration
 	prepareStateMigration bool
-	stopStateMigration    chan struct{}
+	migrationMu           sync.Mutex
+	stopStateMigration    chan struct{} // closed to stop the running migration, nil if none runs
 	readCnt               int
 	committedCnt          int
 	pendingCnt            int
@@ -267,21 +268,20 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 	}
 
 	bc := &BlockChain{
-		chainConfig:        chainConfig,
-		cacheConfig:        cacheConfig,
-		db:                 db,
-		cdb:                NewChainDB(db),
-		triegc:             prque.New(),
-		chBlock:            make(chan gcBlock, 2048), // downloader.maxResultsProcess
-		chPrune:            make(chan uint64, 2048),  // downloader.maxResultsProcess
-		stateCache:         state.NewDatabaseWithNewCache(db, cacheConfig.TrieNodeCacheConfig),
-		quit:               make(chan struct{}),
-		futureBlocks:       futureBlocks,
-		sealer:             sealer,
-		vmConfig:           vmConfig,
-		parallelDBWrite:    db.GetDBConfig().ParallelDBWrite,
-		stopStateMigration: make(chan struct{}),
-		prefetchTxCh:       make(chan prefetchTx, MaxPrefetchTxs),
+		chainConfig:     chainConfig,
+		cacheConfig:     cacheConfig,
+		db:              db,
+		cdb:             NewChainDB(db),
+		triegc:          prque.New(),
+		chBlock:         make(chan gcBlock, 2048), // downloader.maxResultsProcess
+		chPrune:         make(chan uint64, 2048),  // downloader.maxResultsProcess
+		stateCache:      state.NewDatabaseWithNewCache(db, cacheConfig.TrieNodeCacheConfig),
+		quit:            make(chan struct{}),
+		futureBlocks:    futureBlocks,
+		sealer:          sealer,
+		vmConfig:        vmConfig,
+		parallelDBWrite: db.GetDBConfig().ParallelDBWrite,
+		prefetchTxCh:    make(chan prefetchTx, MaxPrefetchTxs),
 	}
 
 	// set hardForkBlockNumberConfig which will be used as a global variable
