@@ -381,7 +381,7 @@ func NewProtocolManager(config *params.ChainConfig, mode downloader.SyncMode, ne
 		// indexing the entire trie
 		var stateBloom *statedb.SyncBloom
 		if atomic.LoadUint32(&manager.fastSync) == 1 && atomic.LoadUint32(&manager.snapSync) == 0 {
-			stateBloom = statedb.NewSyncBloom(uint64(cacheLimit), chainDB.GetStateTrieDB())
+			stateBloom = statedb.NewSyncBloom(uint64(cacheLimit), chainDB)
 		}
 		var proposerPolicy uint64
 		if config.Istanbul != nil {
@@ -583,7 +583,7 @@ func (pm *ProtocolManager) handleSnapPeer(peer *snap.Peer) error {
 		return err
 	}
 
-	return snap.Handle(pm.blockchain, pm.downloader, peer)
+	return snap.Handle(pm.blockchain.States(), pm.downloader, peer)
 }
 
 // handle is the callback invoked to manage the life cycle of a Kaia peer. When
@@ -1154,11 +1154,7 @@ func handleNodeDataRequestMsg(pm *ProtocolManager, p Peer, msg p2p.Msg) error {
 		lookups++
 		// Retrieve the requested state entry, stopping if enough was found
 		// TODO-Kaia-Snapsync now the code and trienode is mixed in the protocol level, separate these two types.
-		entry, err := pm.blockchain.TrieNode(hash)
-		if len(entry) == 0 || err != nil {
-			// Read the contract code with prefix only to save unnecessary lookups.
-			entry, err = pm.blockchain.ContractCodeWithPrefix(hash)
-		}
+		entry, err := pm.blockchain.NodeData(hash)
 		if err == nil && len(entry) > 0 {
 			data = append(data, entry)
 			bytes += len(entry)

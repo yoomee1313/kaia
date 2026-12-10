@@ -12,7 +12,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/kerrors"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -38,7 +37,7 @@ func runPrecompiledContractTestWithHFCondition(t *testing.T, config *params.Chai
 	for _, tc := range testData {
 		// Make StateDB
 		callerAddr := common.BytesToAddress([]byte("contract"))
-		statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		statedb := state.NewMemory()
 		statedb.CreateSmartContractAccount(callerAddr, params.CodeFormatEVM, params.Rules{IsIstanbul: tc.isDeployedAfterIstanbulHF})
 
 		// Make EVM environment
@@ -147,7 +146,7 @@ func blake2FInput(rounds uint32) []byte {
 // can be made arbitrarily expensive.
 func callBlake2F(config *params.ChainConfig, rounds uint32) (usedGas, computationCost uint64, err error) {
 	callerAddr := common.BytesToAddress([]byte("caller"))
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	// Post-Istanbul caller, so 0x09 maps to blake2F rather than vmLog.
 	statedb.CreateSmartContractAccount(callerAddr, params.CodeFormatEVM, params.Rules{IsIstanbul: true})
 

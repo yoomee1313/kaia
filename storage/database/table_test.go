@@ -119,6 +119,9 @@ func TestCheckTables(t *testing.T) {
 	assert.Error(t, checkTables([]table{a, a}, nil), "equal prefixes")
 	assert.Error(t, checkTables([]table{c, a, b}, nil), "one starts with the other, across directories")
 	assert.NoError(t, checkTables([]table{c, a, b}, [][2]TableID{{2, 1}}), "a known overlap")
+
+	none := table{"none", "storage", MiscDB, "", ""}
+	assert.NoError(t, checkTables([]table{a, none, none}, nil), "tables without a prefix are left out")
 }
 
 func TestTablesBatch(t *testing.T) {

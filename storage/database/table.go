@@ -19,6 +19,9 @@ package database
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strconv"
+	"time"
 )
 
 // Tables opens the tables by TableID. Owners outside storage take Tables and
@@ -38,6 +41,22 @@ type Tables interface {
 	// database, such as caches, in it. A value with a Close method is closed
 	// before the database.
 	Attach(key any, init func() any) any
+
+	// Replace makes each table of olds hold the data of the matching table of
+	// news at once, and drops the old data; news become empty. olds must be
+	// the tables of one directory and news those of another with the same
+	// keys: only the state trie migration directory replaces the state trie
+	// directory. The channel closes when the old data is removed.
+	Replace(olds, news []TableID) (chan struct{}, error)
+
+	// Truncate drops the data of the tables, which must be those of one
+	// directory: only the state trie migration directory is truncated. The
+	// channel closes when the data is removed.
+	Truncate(ids ...TableID) (chan struct{}, error)
+
+	// RemoveLeftovers removes, in the background, the data an earlier Replace
+	// or Truncate left when the database was closed before removing it.
+	RemoveLeftovers()
 
 	// TryCatchUpWithPrimary makes the secondary database catch up with the
 	// primary.
@@ -90,11 +109,161 @@ func (dbm *databaseManager) dirDB(id TableID) kvStore {
 
 // tableIO returns the database to read and write table id in. The caller
 // calls doneIO when done with it.
+//
+// The engines of the state trie directories do not change until then; the
+// state trie migration directory is opened on its first use.
 func (dbm *databaseManager) tableIO(id TableID) Database {
+	dir := tables[id].dir
+	if !isStateTrieDir(dir) {
+		return dbm.dirDB(id)
+	}
+	dbm.lockDirs.RLock()
+	if dbm.getDatabase(dir) == nil {
+		dbm.lockDirs.RUnlock()
+		dbm.openMigrationDB()
+		dbm.lockDirs.RLock()
+	}
 	return dbm.dirDB(id)
 }
 
 func (dbm *databaseManager) doneIO(id TableID) {
+	if isStateTrieDir(tables[id].dir) {
+		dbm.lockDirs.RUnlock()
+	}
+}
+
+func isStateTrieDir(dir DBEntryType) bool {
+	return dir == StateTrieDB || dir == StateTrieMigrationDB
+}
+
+func (dbm *databaseManager) Replace(olds, news []TableID) (chan struct{}, error) {
+	from, ok1 := dirOf(olds)
+	to, ok2 := dirOf(news)
+	if !ok1 || !ok2 || from != StateTrieDB || to != StateTrieMigrationDB || len(olds) != len(news) {
+		return nil, errors.New("storage: only the state trie migration directory replaces the state trie directory")
+	}
+	for i := range olds {
+		a, b := tables[olds[i]], tables[news[i]]
+		if a.prefix != b.prefix || a.suffix != b.suffix {
+			return nil, fmt.Errorf("storage: %s does not match %s", a.name, b.name)
+		}
+	}
+	shared, err := dbm.sharedStateTrieDirs()
+	if err != nil || shared {
+		return closedChan(), err
+	}
+
+	dbm.lockDirs.Lock()
+	defer dbm.lockDirs.Unlock()
+	if dbm.dbs[StateTrieMigrationDB] == nil {
+		return nil, errors.New("storage: no state trie migration directory to replace with")
+	}
+	oldPath := filepath.Join(dbm.config.Dir, dbm.getDBDir(StateTrieDB))
+	dbm.dbs[StateTrieDB].Close()
+
+	// If the old database is not removed, it is removed when the node starts.
+	dbm.setDirsAndOldDBPath(map[DBEntryType]string{
+		StateTrieDB:          dbm.getDBDir(StateTrieMigrationDB),
+		StateTrieMigrationDB: "",
+	}, oldPath)
+	dbm.dbs[StateTrieDB] = dbm.dbs[StateTrieMigrationDB]
+	dbm.dbs[StateTrieMigrationDB] = nil
+	done := make(chan struct{})
+	go dbm.RemoveOldDB(oldPath, done)
+	return done, nil
+}
+
+func (dbm *databaseManager) Truncate(ids ...TableID) (chan struct{}, error) {
+	if dir, ok := dirOf(ids); !ok || dir != StateTrieMigrationDB {
+		return nil, errors.New("storage: only the state trie migration directory is truncated")
+	}
+	shared, err := dbm.sharedStateTrieDirs()
+	if err != nil || shared {
+		return closedChan(), err
+	}
+
+	dbm.lockDirs.Lock()
+	defer dbm.lockDirs.Unlock()
+	if dbm.dbs[StateTrieMigrationDB] == nil {
+		return closedChan(), nil
+	}
+	path := filepath.Join(dbm.config.Dir, dbm.getDBDir(StateTrieMigrationDB))
+	dbm.dbs[StateTrieMigrationDB].Close()
+	dbm.setDirsAndOldDBPath(map[DBEntryType]string{StateTrieMigrationDB: ""}, path)
+	dbm.dbs[StateTrieMigrationDB] = nil
+	done := make(chan struct{})
+	go dbm.RemoveOldDB(path, done)
+	return done, nil
+}
+
+func (dbm *databaseManager) RemoveLeftovers() {
+	if path := dbm.getMigrationOldDBPath(); path != "" {
+		go dbm.RemoveOldDB(path, nil)
+	}
+}
+
+// dirOf returns the directory of all the tables of ids, and false if they are
+// not all the tables of one directory.
+func dirOf(ids []TableID) (DBEntryType, bool) {
+	if len(ids) == 0 {
+		return 0, false
+	}
+	dir := tables[ids[0]].dir
+	n := 0
+	for _, id := range ids {
+		if tables[id].dir != dir {
+			return 0, false
+		}
+	}
+	for _, t := range tables {
+		if t.dir == dir {
+			n++
+		}
+	}
+	return dir, n == len(ids)
+}
+
+// sharedStateTrieDirs reports an error if the state trie directories cannot be
+// told apart, and true if they share one engine (a memory database), where the
+// migration has nothing to move.
+func (dbm *databaseManager) sharedStateTrieDirs() (shared bool, err error) {
+	if dbm.config.SingleDB {
+		return false, errors.New("singleDB does not support state trie migration")
+	}
+	return dbm.config.DBType == MemoryDB, nil
+}
+
+func closedChan() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+// openMigrationDB opens a new engine for the state trie migration directory if
+// none is open.
+func (dbm *databaseManager) openMigrationDB() {
+	dbm.lockDirs.Lock()
+	defer dbm.lockDirs.Unlock()
+	if dbm.dbs[StateTrieMigrationDB] != nil {
+		return
+	}
+	dbDir := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	newDBConfig := getDBEntryConfig(dbm.config, StateTrieMigrationDB, dbDir)
+	var newDB kvStore
+	var err error
+	if newDBConfig.NumStateTrieShards > 1 {
+		newDB, err = newShardedDB(newDBConfig, StateTrieMigrationDB, newDBConfig.NumStateTrieShards)
+	} else {
+		newDB, err = newDatabase(newDBConfig, StateTrieMigrationDB)
+	}
+	if err != nil {
+		logger.Crit("Failed to create a new database for state trie migration", "err", err)
+	}
+	newDB.Meter(dbMetricPrefix + dbBaseDirs[StateTrieMigrationDB] + "/") // Each database collects metrics independently.
+	logger.Info("Created a new database for state trie migration", "newStateTrieDB", newDBConfig.Dir)
+
+	dbm.setDBDir(StateTrieMigrationDB, dbDir)
+	dbm.dbs[StateTrieMigrationDB] = newDB
 }
 
 // tableDB is the Database of one table, given by DBManager.Table. It looks up

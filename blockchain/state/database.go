@@ -43,38 +43,62 @@ const (
 	shardsCodeSizeCache = 4096
 )
 
-// Database wraps access to tries and contract code.
-type Database interface {
-	// OpenTrie opens the main account trie.
-	OpenTrie(root common.Hash, opts *statedb.TrieOpts) (Trie, error)
+// stateDatabase wraps access to tries and contract code.
+type stateDatabase interface {
+	// openTrie opens the main account trie.
+	openTrie(root common.Hash, opts *statedb.TrieOpts) (stateTrie, error)
 
-	// OpenStorageTrie opens the storage trie of an account.
-	OpenStorageTrie(addr common.Address, root common.ExtHash, opts *statedb.TrieOpts) (Trie, error)
+	// openStorageTrie opens the storage trie of an account.
+	openStorageTrie(addr common.Address, root common.ExtHash, opts *statedb.TrieOpts) (stateTrie, error)
 
-	// CopyTrie returns an independent copy of the given trie.
-	CopyTrie(Trie) Trie
+	// copyTrie returns an independent copy of the given trie.
+	copyTrie(stateTrie) stateTrie
 
 	// ContractCode retrieves a particular contract's code.
 	ContractCode(codeHash common.Hash) ([]byte, error)
 
-	// DeleteCode deletes a particular contract's code.
-	DeleteCode(codeHash common.Hash)
+	// deleteCode deletes a particular contract's code.
+	deleteCode(codeHash common.Hash)
 
-	// ContractCodeSize retrieves a particular contracts code's size.
-	ContractCodeSize(codeHash common.Hash) (int, error)
+	// ContractCodeWithPrefix retrieves a particular contract's code with the new db scheme.
+	ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error)
+
+	// contractCodeSize retrieves a particular contracts code's size.
+	contractCodeSize(codeHash common.Hash) (int, error)
 
 	// TrieDB retrieves the low level trie database used for data storage.
 	TrieDB() *statedb.Database
 
-	// RLockGCCachedNode locks the GC lock of CachedNode.
-	RLockGCCachedNode()
+	// isolated returns a new state database that shares only the trie node cache.
+	isolated() stateDatabase
 
-	// RUnlockGCCachedNode unlocks the GC lock of CachedNode.
-	RUnlockGCCachedNode()
+	// OpenRawTrie opens the Merkle account trie of root, even if the flat trie is used.
+	OpenRawTrie(root common.Hash) (*statedb.Trie, error)
+
+	// OpenRawStorageTrie opens the Merkle storage trie of root, even if the flat trie is used.
+	OpenRawStorageTrie(root common.ExtHash) (*statedb.Trie, error)
+
+	// OpenSecureTrie opens the secure account trie of root, even if the flat trie is used.
+	OpenSecureTrie(root common.Hash) (*statedb.SecureTrie, error)
+
+	// OpenSecureStorageTrie opens the secure storage trie of root, even if the flat trie is used.
+	OpenSecureStorageTrie(root common.ExtHash) (*statedb.SecureTrie, error)
+
+	// Commit writes the state trie of root in memory, and the preimages, to disk.
+	Commit(root common.Hash, report bool, blockNum uint64) error
+
+	// Size returns the sizes of the trie nodes and the preimages in memory.
+	Size() (common.StorageSize, common.StorageSize, common.StorageSize)
+
+	// rLockGCCachedNode locks the GC lock of CachedNode.
+	rLockGCCachedNode()
+
+	// rUnlockGCCachedNode unlocks the GC lock of CachedNode.
+	rUnlockGCCachedNode()
 }
 
-// Trie is a Kaia Merkle Patricia trie.
-type Trie interface {
+// stateTrie is a Kaia Merkle Patricia trie.
+type stateTrie interface {
 	// GetKey returns the sha3 preimage of a hashed key that was previously used
 	// to store a value.
 	//
@@ -106,11 +130,11 @@ type Trie interface {
 	NodeIterator(startKey []byte) statedb.NodeIterator
 }
 
-// NewDatabase creates a backing store for state. The returned database is safe for
+// newDatabase creates a backing store for state. The returned database is safe for
 // concurrent use, but does not retain any recent trie nodes in memory. To keep some
-// historical state in memory, use the NewDatabaseWithNewCache constructor.
-func NewDatabase(db database.DBManager) Database {
-	return NewDatabaseWithNewCache(db, statedb.GetEmptyTrieNodeCacheConfig())
+// historical state in memory, use the newDatabaseWithNewCache constructor.
+func newDatabase(db database.Tables) stateDatabase {
+	return newDatabaseWithNewCache(db, statedb.GetEmptyTrieNodeCacheConfig())
 }
 
 func getCodeSizeCache() common.Cache {
@@ -129,10 +153,10 @@ func getCodeSizeCache() common.Cache {
 	return common.NewCache(cacheConfig)
 }
 
-// NewDatabaseWithNewCache creates a backing store for state. The returned database
+// newDatabaseWithNewCache creates a backing store for state. The returned database
 // is safe for concurrent use and retains a lot of collapsed RLP trie nodes in a
 // large memory cache.
-func NewDatabaseWithNewCache(db database.DBManager, cacheConfig *statedb.TrieNodeCacheConfig) Database {
+func newDatabaseWithNewCache(db database.Tables, cacheConfig *statedb.TrieNodeCacheConfig) stateDatabase {
 	return &cachingDB{
 		db:            statedb.NewDatabaseWithNewCache(db, cacheConfig),
 		codeSizeCache: getCodeSizeCache(),
@@ -140,10 +164,10 @@ func NewDatabaseWithNewCache(db database.DBManager, cacheConfig *statedb.TrieNod
 	}
 }
 
-// NewDatabaseWithExistingCache creates a backing store for state with given cache. The returned database
+// newDatabaseWithExistingCache creates a backing store for state with given cache. The returned database
 // is safe for concurrent use and retains a lot of collapsed RLP trie nodes in a
 // large memory cache.
-func NewDatabaseWithExistingCache(db database.DBManager, cache statedb.TrieNodeCache) Database {
+func newDatabaseWithExistingCache(db database.Tables, cache statedb.TrieNodeCache) stateDatabase {
 	return &cachingDB{
 		db:            statedb.NewDatabaseWithExistingCache(db, cache),
 		codeSizeCache: getCodeSizeCache(),
@@ -157,26 +181,26 @@ type cachingDB struct {
 	codeCache     *lru.SizeConstrainedCache[common.Hash, []byte]
 }
 
-// OpenTrie opens the main account trie at a specific root hash.
-func (db *cachingDB) OpenTrie(root common.Hash, opts *statedb.TrieOpts) (Trie, error) {
-	if dm := db.db.DiskDB().GetDomainsManager(); dm != nil {
+// openTrie opens the main account trie at a specific root hash.
+func (db *cachingDB) openTrie(root common.Hash, opts *statedb.TrieOpts) (stateTrie, error) {
+	if dm := db.db.FlatTrie(); dm != nil {
 		return statedb.NewFlatAccountTrie(dm, root, opts)
 	} else {
 		return statedb.NewSecureTrie(root, db.db, opts)
 	}
 }
 
-// OpenStorageTrie opens the storage trie of an account.
-func (db *cachingDB) OpenStorageTrie(addr common.Address, root common.ExtHash, opts *statedb.TrieOpts) (Trie, error) {
-	if dm := db.db.DiskDB().GetDomainsManager(); dm != nil {
+// openStorageTrie opens the storage trie of an account.
+func (db *cachingDB) openStorageTrie(addr common.Address, root common.ExtHash, opts *statedb.TrieOpts) (stateTrie, error) {
+	if dm := db.db.FlatTrie(); dm != nil {
 		return statedb.NewFlatStorageTrie(dm, addr, root.Unextend(), opts)
 	} else {
 		return statedb.NewSecureStorageTrie(root, db.db, opts)
 	}
 }
 
-// CopyTrie returns an independent copy of the given trie.
-func (db *cachingDB) CopyTrie(t Trie) Trie {
+// copyTrie returns an independent copy of the given trie.
+func (db *cachingDB) copyTrie(t stateTrie) stateTrie {
 	switch t := t.(type) {
 	case *statedb.SecureTrie:
 		return t.Copy()
@@ -194,7 +218,7 @@ func (db *cachingDB) ContractCode(codeHash common.Hash) ([]byte, error) {
 	if code, _ := db.codeCache.Get(codeHash); len(code) > 0 {
 		return code, nil
 	}
-	code := db.db.DiskDB().ReadCode(codeHash)
+	code := db.db.ReadCode(codeHash)
 	if len(code) > 0 {
 		db.codeCache.Add(codeHash, code)
 		db.codeSizeCache.Add(codeHash, len(code))
@@ -203,10 +227,10 @@ func (db *cachingDB) ContractCode(codeHash common.Hash) ([]byte, error) {
 	return nil, errors.New("not found")
 }
 
-// DeleteCode deletes a particular contract's code.
-func (db *cachingDB) DeleteCode(codeHash common.Hash) {
+// deleteCode deletes a particular contract's code.
+func (db *cachingDB) deleteCode(codeHash common.Hash) {
 	db.codeCache.DeleteCode(codeHash)
-	db.db.DiskDB().DeleteCode(codeHash)
+	db.db.DeleteCode(codeHash)
 }
 
 // ContractCodeWithPrefix retrieves a particular contract's code. If the
@@ -216,7 +240,7 @@ func (db *cachingDB) ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error
 	if code, _ := db.codeCache.Get(codeHash); len(code) > 0 {
 		return code, nil
 	}
-	code := db.db.DiskDB().ReadCodeWithPrefix(codeHash)
+	code := db.db.ReadCodeWithPrefix(codeHash)
 	if len(code) > 0 {
 		db.codeCache.Add(codeHash, code)
 		db.codeSizeCache.Add(codeHash, len(code))
@@ -225,8 +249,8 @@ func (db *cachingDB) ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error
 	return nil, errors.New("not found")
 }
 
-// ContractCodeSize retrieves a particular contracts code's size.
-func (db *cachingDB) ContractCodeSize(codeHash common.Hash) (int, error) {
+// contractCodeSize retrieves a particular contracts code's size.
+func (db *cachingDB) contractCodeSize(codeHash common.Hash) (int, error) {
 	if cached, ok := db.codeSizeCache.Get(codeHash); ok {
 		return cached.(int), nil
 	}
@@ -239,12 +263,54 @@ func (db *cachingDB) TrieDB() *statedb.Database {
 	return db.db
 }
 
-// RLockGCCachedNode locks the GC lock of CachedNode.
-func (db *cachingDB) RLockGCCachedNode() {
+// isolated returns a new state database on the same disk database that shares
+// only the trie node cache, so that what is written to it stays out of this one.
+func (db *cachingDB) isolated() stateDatabase {
+	return newDatabaseWithExistingCache(db.db.DiskDB(), db.db.TrieNodeCache())
+}
+
+// OpenRawTrie opens the Merkle account trie of root, keyed by the hashed keys,
+// even if the flat trie is used.
+func (db *cachingDB) OpenRawTrie(root common.Hash) (*statedb.Trie, error) {
+	return statedb.NewTrie(root, db.db, nil)
+}
+
+// OpenRawStorageTrie opens the Merkle storage trie of root, keyed by the hashed
+// keys, even if the flat trie is used.
+func (db *cachingDB) OpenRawStorageTrie(root common.ExtHash) (*statedb.Trie, error) {
+	return statedb.NewStorageTrie(root, db.db, nil)
+}
+
+// OpenSecureTrie opens the Merkle account trie of root, which hashes the keys,
+// even if the flat trie is used.
+func (db *cachingDB) OpenSecureTrie(root common.Hash) (*statedb.SecureTrie, error) {
+	return statedb.NewSecureTrie(root, db.db, nil)
+}
+
+// OpenSecureStorageTrie opens the Merkle storage trie of root, which hashes the
+// keys, even if the flat trie is used.
+func (db *cachingDB) OpenSecureStorageTrie(root common.ExtHash) (*statedb.SecureTrie, error) {
+	return statedb.NewSecureStorageTrie(root, db.db, nil)
+}
+
+// Commit writes the state trie of root in memory, and the preimages collected so
+// far, to disk. blockNum is the block of the state.
+func (db *cachingDB) Commit(root common.Hash, report bool, blockNum uint64) error {
+	return db.db.Commit(root, report, blockNum)
+}
+
+// Size returns the sizes of the trie nodes in memory with and without their
+// flush list, and of the preimages in memory.
+func (db *cachingDB) Size() (common.StorageSize, common.StorageSize, common.StorageSize) {
+	return db.db.Size()
+}
+
+// rLockGCCachedNode locks the GC lock of CachedNode.
+func (db *cachingDB) rLockGCCachedNode() {
 	db.db.RLockGCCachedNode()
 }
 
-// RUnlockGCCachedNode unlocks the GC lock of CachedNode.
-func (db *cachingDB) RUnlockGCCachedNode() {
+// rUnlockGCCachedNode unlocks the GC lock of CachedNode.
+func (db *cachingDB) rUnlockGCCachedNode() {
 	db.db.RUnlockGCCachedNode()
 }

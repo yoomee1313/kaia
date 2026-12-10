@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia/blockchain"
+	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
@@ -268,7 +269,7 @@ func (bcdata *BCData) GenABlockWithTxPoolWithoutAccountMap(txPool *blockchain.Tx
 		return err
 	}
 
-	stateDB, err := bcdata.bc.StateAt(bcdata.bc.CurrentBlock().Root())
+	stateDB, err := bcdata.bc.StateAt(bcdata.bc.CurrentBlock().Header())
 	if err != nil {
 		return err
 	}
@@ -475,18 +476,20 @@ func getChainConfig(chainDB database.DBManager) (*params.ChainConfig, error) {
 // defaultCacheConfig returns cache config for data generation tests.
 func defaultCacheConfig() *blockchain.CacheConfig {
 	return &blockchain.CacheConfig{
-		ArchiveMode:   false,
-		CacheSize:     512,
-		BlockInterval: blockchain.DefaultBlockInterval,
-		TriesInMemory: blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: &statedb.TrieNodeCacheConfig{
-			CacheType:          statedb.CacheTypeLocal,
-			LocalCacheSizeMiB:  4096,
-			FastCacheFileDir:   "",
-			RedisEndpoints:     nil,
-			RedisClusterEnable: false,
+		ManagerConfig: state.ManagerConfig{
+			ArchiveMode:   false,
+			CacheSize:     512,
+			BlockInterval: blockchain.DefaultBlockInterval,
+			TriesInMemory: blockchain.DefaultTriesInMemory,
+			TrieNodeCacheConfig: &statedb.TrieNodeCacheConfig{
+				CacheType:          statedb.CacheTypeLocal,
+				LocalCacheSizeMiB:  4096,
+				FastCacheFileDir:   "",
+				RedisEndpoints:     nil,
+				RedisClusterEnable: false,
+			},
+			SnapshotCacheSize: 512,
 		},
-		SnapshotCacheSize: 512,
 	}
 }
 

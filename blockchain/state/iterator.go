@@ -37,9 +37,9 @@ var (
 	errStopByQuit = errors.New("stopByQuit")
 )
 
-// NodeIterator is an iterator to traverse the entire state trie post-order,
+// nodeIterator is an iterator to traverse the entire state trie post-order,
 // including all of the contract code and contract state tries.
-type NodeIterator struct {
+type nodeIterator struct {
 	state *StateDB // State being iterated
 
 	stateIt statedb.NodeIterator // Primary iterator for the global state trie
@@ -57,9 +57,9 @@ type NodeIterator struct {
 	Error error // Failure set in case of an internal error in the iteratord
 }
 
-// NewNodeIterator creates an post-order state node iterator.
-func NewNodeIterator(state *StateDB) *NodeIterator {
-	return &NodeIterator{
+// newNodeIterator creates an post-order state node iterator.
+func newNodeIterator(state *StateDB) *nodeIterator {
+	return &nodeIterator{
 		state: state,
 	}
 }
@@ -67,7 +67,7 @@ func NewNodeIterator(state *StateDB) *NodeIterator {
 // Next moves the iterator to the next node, returning whether there are any
 // further nodes. In case of an internal error this method returns false and
 // sets the Error field to the encountered failure.
-func (it *NodeIterator) Next() bool {
+func (it *nodeIterator) Next() bool {
 	// If the iterator failed previously, don't do anything
 	if it.Error != nil {
 		return false
@@ -81,7 +81,7 @@ func (it *NodeIterator) Next() bool {
 }
 
 // step moves the iterator to the next entry of the state trie.
-func (it *NodeIterator) step() error {
+func (it *nodeIterator) step() error {
 	// Abort if we reached the end of the iteration
 	if it.state == nil {
 		return nil
@@ -127,7 +127,7 @@ func (it *NodeIterator) step() error {
 
 	if pa := account.GetProgramAccount(obj); pa != nil {
 		// TODO-FlatTrie: Determine the account's address from the LeafKey.
-		dataTrie, err := it.state.db.OpenStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
+		dataTrie, err := it.state.db.openStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
 		if err != nil {
 			return err
 		}
@@ -151,7 +151,7 @@ func (it *NodeIterator) step() error {
 
 // retrieve pulls and caches the current state entry the iterator is traversing.
 // The method returns whether there are any more data left for inspection.
-func (it *NodeIterator) retrieve() bool {
+func (it *nodeIterator) retrieve() bool {
 	// Clear out any previously set values
 	it.Hash = common.Hash{}
 	it.Path = []byte{}
@@ -187,14 +187,14 @@ func (it *NodeIterator) retrieve() bool {
 	return true
 }
 
-// CheckStateConsistencyParallel checks the consistency of all state/storage trie of given two state databases in parallel.
-func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.Hash, quitCh chan struct{}) error {
+// checkStateConsistencyParallel checks the consistency of all state/storage trie of given two state databases in parallel.
+func checkStateConsistencyParallel(oldDB stateDatabase, newDB stateDatabase, root common.Hash, quitCh chan struct{}) error {
 	// Check if the tries can be called
-	_, err := oldDB.OpenTrie(root, nil)
+	_, err := oldDB.openTrie(root, nil)
 	if err != nil {
 		return errors.WithMessage(err, "can not open oldDB trie")
 	}
-	_, err = newDB.OpenTrie(root, nil)
+	_, err = newDB.openTrie(root, nil)
 	if err != nil {
 		return errors.WithMessage(err, "can not open newDB trie")
 	}
@@ -249,24 +249,24 @@ func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.H
 // concurrentIterator checks the consistency of all state/storage trie of given two state database
 // and pass the result via the channel. The 'root' here can be a subtrie root.
 // Does not work with Live Pruning.
-func concurrentIterator(oldDB Database, newDB Database, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
+func concurrentIterator(oldDB stateDatabase, newDB stateDatabase, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
 	defer func() {
 		finishCh <- resultErr
 	}()
 
 	// Create and iterate a state trie rooted in a sub-node
-	oldState, err := New(root.Unextend(), oldDB, nil, nil)
+	oldState, err := openState(root.Unextend(), oldDB, nil, nil)
 	if err != nil {
 		return errors.WithMessage(err, "can not open oldDB trie")
 	}
 
-	newState, err := New(root.Unextend(), newDB, nil, nil)
+	newState, err := openState(root.Unextend(), newDB, nil, nil)
 	if err != nil {
 		return errors.WithMessage(err, "can not open newDB trie")
 	}
 
-	oldIt := NewNodeIterator(oldState)
-	newIt := NewNodeIterator(newState)
+	oldIt := newNodeIterator(oldState)
+	newIt := newNodeIterator(newState)
 
 	for oldIt.Next() {
 		if !newIt.Next() {
@@ -325,21 +325,21 @@ func concurrentIterator(oldDB Database, newDB Database, root common.ExtHash, qui
 	return nil
 }
 
-// CheckStateConsistency checks the consistency of all state/storage trie of given two state database.
-func CheckStateConsistency(oldDB Database, newDB Database, root common.Hash, mapSize int, quit chan struct{}) error {
+// checkStateConsistency checks the consistency of all state/storage trie of given two state database.
+func checkStateConsistency(oldDB stateDatabase, newDB stateDatabase, root common.Hash, mapSize int, quit chan struct{}) error {
 	// Create and iterate a state trie rooted in a sub-node
-	oldState, err := New(root, oldDB, nil, nil)
+	oldState, err := openState(root, oldDB, nil, nil)
 	if err != nil {
 		return err
 	}
 
-	newState, err := New(root, newDB, nil, nil)
+	newState, err := openState(root, newDB, nil, nil)
 	if err != nil {
 		return err
 	}
 
-	oldIt := NewNodeIterator(oldState)
-	newIt := NewNodeIterator(newState)
+	oldIt := newNodeIterator(oldState)
+	newIt := newNodeIterator(newState)
 
 	cnt := 0
 	nodes := make(map[common.Hash]struct{}, mapSize)

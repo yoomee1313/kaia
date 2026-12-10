@@ -25,11 +25,11 @@ import (
 	"testing"
 
 	"github.com/kaiachain/kaia/blockchain/state"
+	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/networks/p2p"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
@@ -47,48 +47,26 @@ type testDownloader struct{}
 
 func (d *testDownloader) DeliverSnapPacket(peer *Peer, packet Packet) error { return nil }
 
-type testSnapshotReader struct {
-	db   state.Database
-	snap *snapshot.Tree
-}
-
 type testKV struct {
 	k []byte
 	v []byte
 }
 
-func NewTestSnapshotReader(items []*testKV) (*testSnapshotReader, common.Hash) {
+// NewTestSnapshotReader returns the states of a database holding a trie of
+// items, with a snapshot of it, and the root of the trie.
+func NewTestSnapshotReader(items []*testKV) (*state.Manager, common.Hash) {
 	memdb := database.NewMemoryDBManager()
-	db := state.NewDatabase(memdb)
-	trie, _ := statedb.NewTrie(common.Hash{}, db.TrieDB(), nil)
+	db := statedb.NewDatabase(memdb)
+	trie, _ := statedb.NewTrie(common.Hash{}, db, nil)
 	for _, kv := range items {
 		trie.Update(kv.k, kv.v)
 	}
 	root, _ := trie.Commit(nil)
-	db.TrieDB().Commit(root, false, 0)
+	db.Commit(root, false, 0)
 
-	snap, _ := snapshot.New(memdb, db.TrieDB(), 256, root, false, true, false)
-
-	return &testSnapshotReader{
-		db,
-		snap,
-	}, root
-}
-
-func (r *testSnapshotReader) StateCache() state.Database {
-	return r.db
-}
-
-func (r *testSnapshotReader) Snapshots() *snapshot.Tree {
-	return r.snap
-}
-
-func (r *testSnapshotReader) ContractCode(hash common.Hash) ([]byte, error) {
-	return r.db.ContractCode(hash)
-}
-
-func (r *testSnapshotReader) ContractCodeWithPrefix(hash common.Hash) ([]byte, error) {
-	return nil, nil
+	states := state.NewManager(memdb, state.ManagerConfig{SnapshotCacheSize: 256})
+	states.OpenSnapshots(&types.Header{Root: root, Number: big.NewInt(0)})
+	return states, root
 }
 
 func createMsg(msgcode uint64, data interface{}) (p2p.Msg, error) {
@@ -200,7 +178,7 @@ func TestMessageDecoding(t *testing.T) {
 }
 
 func TestHandleMessage_ReadMsgErr(t *testing.T) {
-	reader := &testSnapshotReader{}
+	reader := state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{})
 
 	// create test message
 	msg, _ := createMsg(GetAccountRangeMsg, []byte{0x1})
@@ -215,7 +193,7 @@ func TestHandleMessage_ReadMsgErr(t *testing.T) {
 }
 
 func TestHandleMessage_LargeMessageErr(t *testing.T) {
-	reader := &testSnapshotReader{}
+	reader := state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{})
 
 	// create test message
 	msg, _ := createMsg(GetAccountRangeMsg, []byte{0x1})
@@ -228,7 +206,7 @@ func TestHandleMessage_LargeMessageErr(t *testing.T) {
 }
 
 func TestHandleMessage_LargeMessageInvalidMsgErr(t *testing.T) {
-	reader := &testSnapshotReader{}
+	reader := state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{})
 
 	// create test message
 	msg, _ := createMsg(0x08, []byte{0x1})

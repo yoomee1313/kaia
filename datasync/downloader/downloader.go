@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia"
+	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/event"
@@ -38,7 +39,6 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/node/cn/snap"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/rcrowley/go-metrics"
@@ -113,8 +113,9 @@ type Downloader struct {
 	queue *queue   // Scheduler for selecting the hashes to download
 	peers *peerSet // Set of active peers from which download can proceed
 
-	stateDB    database.DBManager // Database to state sync into (and deduplicate via)
-	stateBloom *statedb.SyncBloom // Bloom filter for fast trie node and contract code existence checks
+	stateDB     database.Tables    // Database to state sync into (and deduplicate via)
+	stateTrieDB *statedb.Database  // State trie of stateDB
+	stateBloom  *statedb.SyncBloom // Bloom filter for fast trie node and contract code existence checks
 
 	rttEstimate   uint64 // Round trip time to target for download requests
 	rttConfidence uint64 // Confidence in the estimated RTT (unit: millionths to allow atomic ops)
@@ -227,14 +228,14 @@ type BlockChain interface {
 	InsertReceiptChain(types.Blocks, []types.Receipts) (int, error)
 
 	// Snapshots returns the blockchain snapshot tree.
-	Snapshots() *snapshot.Tree
+	States() *state.Manager
 
 	// Config retrieves the blockchain configuration.
 	Config() *params.ChainConfig
 }
 
 // New creates a new downloader to fetch hashes and blocks from remote peers.
-func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloom, mux *event.TypeMux, chain BlockChain, lightchain LightChain, stakingModule staking.StakingModule, dropPeer peerDropFn, proposerPolicy uint64) *Downloader {
+func New(mode SyncMode, stateDB database.Tables, stateBloom *statedb.SyncBloom, mux *event.TypeMux, chain BlockChain, lightchain LightChain, stakingModule staking.StakingModule, dropPeer peerDropFn, proposerPolicy uint64) *Downloader {
 	if lightchain == nil {
 		lightchain = chain
 	}
@@ -242,6 +243,7 @@ func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloo
 	dl := &Downloader{
 		mode:                      uint32(mode),
 		stateDB:                   stateDB,
+		stateTrieDB:               statedb.NewDatabase(stateDB),
 		stateBloom:                stateBloom,
 		mux:                       mux,
 		isStakingInfoRecovery:     false,
@@ -419,8 +421,7 @@ func (d *Downloader) synchronise(id string, hash common.Hash, td *big.Int, mode 
 			// Snap sync uses the snapshot namespace to store potentially flakey data until
 			// sync completely heals and finishes. Pause snapshot maintenance in the mean
 			// time to prevent access.
-			if snapshots := d.blockchain.Snapshots(); snapshots != nil { // Only nil in tests
-				snapshots.Disable()
+			if states := d.blockchain.States(); states != nil && states.DisableSnapshots() { // Only nil in tests
 				logger.Warn("State snapshot is disabled")
 			}
 			logger.Warn("Enabling snapshot sync prototype")

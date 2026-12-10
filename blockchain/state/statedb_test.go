@@ -51,7 +51,7 @@ func TestUpdateLeaks(t *testing.T) {
 	// Create an empty state database
 	memDBManager := database.NewMemoryDBManager()
 	db := memDBManager.GetMemDB()
-	state, _ := New(common.Hash{}, NewDatabase(memDBManager), nil, nil)
+	state, _ := openState(common.Hash{}, newDatabase(memDBManager), nil, nil)
 
 	// Update it with some accounts
 	for i := range byte(255) {
@@ -81,8 +81,8 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	addr := common.BytesToAddress([]byte{1})
 	code := []byte{0x60, 0x00}
 
-	sdb := NewDatabase(memDBManager)
-	state, _ := New(common.Hash{}, sdb, nil, nil)
+	sdb := newDatabase(memDBManager)
+	state, _ := openState(common.Hash{}, sdb, nil, nil)
 	state.SetCode(addr, code)
 	root, err := state.Commit(false)
 	if err != nil {
@@ -91,10 +91,10 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	if err := sdb.TrieDB().Commit(root, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	memDBManager.DeleteCode(crypto.Keccak256Hash(code))
+	sdb.TrieDB().DeleteCode(crypto.Keccak256Hash(code))
 
 	// A fresh database bypasses the code cache that served the commit.
-	state, err = New(root, NewDatabase(memDBManager), nil, nil)
+	state, err = openState(root, newDatabase(memDBManager), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,8 +116,8 @@ func TestIntermediateLeaks(t *testing.T) {
 	transDb := transDBManager.GetMemDB()
 	finalDb := finalDBManager.GetMemDB()
 
-	transState, _ := New(common.Hash{}, NewDatabase(transDBManager), nil, nil)
-	finalState, _ := New(common.Hash{}, NewDatabase(finalDBManager), nil, nil)
+	transState, _ := openState(common.Hash{}, newDatabase(transDBManager), nil, nil)
+	finalState, _ := openState(common.Hash{}, newDatabase(finalDBManager), nil, nil)
 
 	modify := func(state *StateDB, addr common.Address, i, tweak byte) {
 		if i%2 == 0 {
@@ -168,7 +168,7 @@ func TestIntermediateLeaks(t *testing.T) {
 func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	addr := common.HexToAddress("0x1234")
 	newState := func() *StateDB {
-		stateDB, err := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		stateDB, err := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 		assert.NoError(t, err)
 		return stateDB
 	}
@@ -214,7 +214,7 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 // https://github.com/ethereum/go-ethereum/pull/15549.
 func TestCopy(t *testing.T) {
 	// Create a random state test to copy and modify "independently"
-	orig, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	orig, _ := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 
 	for i := range byte(255) {
 		obj := orig.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
@@ -288,7 +288,7 @@ func TestSnapshotRandom(t *testing.T) {
 // TestStateObjects tests basic functional operations of StateObjects.
 // It will be updated by StateDB.Commit() with state objects in StateDB.stateObjects.
 func TestStateObjects(t *testing.T) {
-	stateDB, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDB, _ := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 
 	// Update each account, it will update StateDB.stateObjects.
 	for i := range byte(128) {
@@ -305,7 +305,7 @@ func TestStateObjects(t *testing.T) {
 // TestCopiedEIP7702 tests that copied EOA has the same code related fields as the original EOA.
 // This test has been introduced since the implementation of EIP-7702.
 func TestCopiedEIP7702(t *testing.T) {
-	stateDB, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDB, _ := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 
 	testCode := common.Hex2Bytes("0xef0100")
 	testCodeHash := crypto.Keccak256Hash(testCode)
@@ -327,15 +327,15 @@ func TestCopiedEIP7702(t *testing.T) {
 // Test that invalid pruning options are prohibited.
 func TestPruningOptions(t *testing.T) {
 	opens := func(pruning bool, pruningNum bool) bool {
-		dbm := database.NewMemoryDBManager()
+		db := newDatabase(database.NewMemoryDBManager())
 		opts := &statedb.TrieOpts{}
 		if pruning {
-			dbm.WritePruningEnabled()
+			db.TrieDB().WritePruningEnabled()
 		}
 		if pruningNum {
 			opts.PruningBlockNumber = 1
 		}
-		_, err := New(common.Hash{}, NewDatabase(dbm), nil, opts)
+		_, err := openState(common.Hash{}, db, nil, opts)
 		return err == nil
 	}
 
@@ -357,8 +357,8 @@ func TestPruningOptions(t *testing.T) {
 func TestPruningRoot(t *testing.T) {
 	addr := common.HexToAddress("0xaaaa")
 
-	makeState := func(db Database) common.Hash {
-		stateDB, _ := New(common.Hash{}, db, nil, nil)
+	makeState := func(db stateDatabase) common.Hash {
+		stateDB, _ := openState(common.Hash{}, db, nil, nil)
 		stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
 		stateDB.SetState(addr, common.HexToHash("1"), common.HexToHash("2"))
 		root, _ := stateDB.Commit(false)
@@ -368,19 +368,18 @@ func TestPruningRoot(t *testing.T) {
 	// When pruning is disabled, storage root is zero-extended.
 	dbm := database.NewMemoryDBManager()
 
-	db := NewDatabase(dbm)
+	db := newDatabase(dbm)
 	root := makeState(db)
-	stateDB, _ := New(root, db, nil, nil)
+	stateDB, _ := openState(root, db, nil, nil)
 	storageRoot, _ := stateDB.GetContractStorageRoot(addr)
 	assert.True(t, storageRoot.IsZeroExtended())
 
 	// When pruning is enabled, storage root is nonzero-extended.
-	dbm = database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	db = newDatabase(database.NewMemoryDBManager())
+	db.TrieDB().WritePruningEnabled()
 
-	db = NewDatabase(dbm)
 	root = makeState(db)
-	stateDB, _ = New(root, db, nil, nil) // Reopen trie to check the account stored in disk.
+	stateDB, _ = openState(root, db, nil, nil) // Reopen trie to check the account stored in disk.
 	storageRoot, _ = stateDB.GetContractStorageRoot(addr)
 	assert.False(t, storageRoot.IsZeroExtended())
 }
@@ -573,7 +572,7 @@ func (test *snapshotTest) String() string {
 func (test *snapshotTest) run() bool {
 	// Run all actions and create snapshots.
 	var (
-		state, _     = New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		state, _     = openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 		snapshotRevs = make([]int, len(test.snapshots))
 		sindex       = 0
 	)
@@ -587,7 +586,7 @@ func (test *snapshotTest) run() bool {
 	// Revert all snapshots in reverse order. Each revert must yield a state
 	// that is equivalent to fresh state with all actions up the snapshot applied.
 	for sindex--; sindex >= 0; sindex-- {
-		checkstate, _ := New(common.Hash{}, state.Database(), nil, nil)
+		checkstate, _ := openState(common.Hash{}, state.db, nil, nil)
 		for _, action := range test.actions[:test.snapshots[sindex]] {
 			action.fn(action, checkstate)
 		}
@@ -666,7 +665,7 @@ func (s *StateSuite) TestSnapshotWithJournalDirties(c *check.C) {
 // TestCopyOfCopy tests that modified objects are carried over to the copy, and the copy of the copy.
 // See https://github.com/ethereum/go-ethereum/pull/15225#issuecomment-380191512
 func TestCopyOfCopy(t *testing.T) {
-	sdb, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	sdb, _ := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 	addr := common.HexToAddress("aaaa")
 	sdb.SetBalance(addr, big.NewInt(42))
 
@@ -684,7 +683,7 @@ func TestZeroHashNode(t *testing.T) {
 	zeroHash := common.ExtHash{}
 
 	db := database.NewMemoryDBManager()
-	sdb := NewDatabase(db)
+	sdb := newDatabase(db)
 	node, err := sdb.TrieDB().Node(zeroHash)
 	if err != nil {
 		assert.Equal(t, statedb.ErrZeroHashNode, err)
@@ -700,9 +699,9 @@ func TestZeroHashNode(t *testing.T) {
 func TestMissingTrieNodes(t *testing.T) {
 	// Create an initial state with a few accounts
 	memDb := database.NewMemoryDBManager()
-	db := NewDatabase(memDb)
+	db := newDatabase(memDb)
 	var root common.Hash
-	state, _ := New(common.Hash{}, db, nil, nil)
+	state, _ := openState(common.Hash{}, db, nil, nil)
 	addr := toAddr([]byte("so"))
 	{
 		state.SetBalance(addr, big.NewInt(1))
@@ -713,10 +712,10 @@ func TestMissingTrieNodes(t *testing.T) {
 		root, _ = state.Commit(false)
 		t.Logf("root: %x", root)
 		// force-flush
-		state.Database().TrieDB().Cap(0)
+		state.db.TrieDB().Cap(0)
 	}
 	// Create a new state on the old root
-	state, _ = New(root, db, nil, nil)
+	state, _ = openState(root, db, nil, nil)
 	// Now we clear out the memdb
 	it := memDb.GetMemDB().NewIterator(nil, nil)
 	for it.Next() {
@@ -750,8 +749,8 @@ func TestStateDBAccessList(t *testing.T) {
 	}
 
 	memDb := database.NewMemoryDBManager()
-	db := NewDatabase(memDb)
-	state, _ := New(common.Hash{}, db, nil, nil)
+	db := newDatabase(memDb)
+	state, _ := openState(common.Hash{}, db, nil, nil)
 	state.accessList = newAccessList()
 
 	verifyAddrs := func(astrings ...string) {
@@ -916,8 +915,8 @@ func TestStateDBAccessList(t *testing.T) {
 
 func TestStateDBTransientStorage(t *testing.T) {
 	memDb := database.NewMemoryDBManager()
-	db := NewDatabase(memDb)
-	state, _ := New(common.Hash{}, db, nil, nil)
+	db := newDatabase(memDb)
+	state, _ := openState(common.Hash{}, db, nil, nil)
 
 	key := common.Hash{0x01}
 	value := common.Hash{0x02}
@@ -957,7 +956,7 @@ func delegationCode(target common.Address) []byte {
 
 // TestSetCodeToEOARevertRestoresCodeInfo checks that CodeInfo (not just code/hash) is restored on revert.
 func TestSetCodeToEOARevertRestoresCodeInfo(t *testing.T) {
-	state, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	state, _ := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 	authority := common.HexToAddress("0xa11ce")
 	state.AddBalance(authority, common.Big1) // materialize the EOA before the snapshot
 
@@ -981,7 +980,7 @@ func TestSetCodeToEOARevertMatchesRoot(t *testing.T) {
 	authority := common.HexToAddress("0xa11ce")
 	target := common.HexToAddress("0xde1")
 	commitRoot := func(setCode bool) common.Hash {
-		s, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		s, _ := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
 		s.AddBalance(authority, common.Big1)
 		s.Finalise(true, false)
 		if setCode {

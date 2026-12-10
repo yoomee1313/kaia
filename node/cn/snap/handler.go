@@ -30,12 +30,8 @@ import (
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
-	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/networks/p2p"
-	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/snapshot"
-	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 const (
@@ -65,11 +61,15 @@ const (
 // exchanges have passed.
 type Handler func(peer *Peer) error
 
+// SnapshotReader is what serving the snap protocol needs of the states. The
+// states choose where to read them from.
 type SnapshotReader interface {
-	StateCache() state.Database
-	Snapshots() *snapshot.Tree
+	AccountIterator(root, origin common.Hash) (state.AccountIterator, error)
+	StorageIterator(root, accountHash, origin common.Hash) (state.StorageIterator, error)
+	ProveAccountRange(root, origin, last common.Hash) ([][]byte, error)
+	ProveStorageRange(root, accountHash, origin, last common.Hash) ([][]byte, error)
 	ContractCode(hash common.Hash) ([]byte, error)
-	ContractCodeWithPrefix(hash common.Hash) ([]byte, error)
+	TrieNodesByPath(root common.Hash, pathsets [][][]byte, limit func(bytes uint64, loads int) bool) ([][]byte, error)
 }
 
 type SnapshotDownloader interface {
@@ -237,11 +237,7 @@ func ServiceGetAccountRangeQuery(chain SnapshotReader, req *GetAccountRangePacke
 	}
 	// TODO-Kaia-SnapSync investigate the cache pollution
 	// Retrieve the requested state and bail out if non existent
-	tr, err := statedb.NewTrie(req.Root, chain.StateCache().TrieDB(), nil)
-	if err != nil {
-		return nil, nil
-	}
-	it, err := chain.Snapshots().AccountIterator(req.Root, req.Origin)
+	it, err := chain.AccountIterator(req.Root, req.Origin)
 	if err != nil {
 		return nil, nil
 	}
@@ -275,21 +271,9 @@ func ServiceGetAccountRangeQuery(chain SnapshotReader, req *GetAccountRangePacke
 	it.Release()
 
 	// Generate the Merkle proofs for the first and last account
-	proof := NewNodeSet()
-	if err := tr.Prove(req.Origin[:], 0, proof); err != nil {
-		logger.Warn("Failed to prove account range", "origin", req.Origin, "err", err)
+	proofs, err := chain.ProveAccountRange(req.Root, req.Origin, last)
+	if err != nil {
 		return nil, nil
-	}
-	if last != (common.Hash{}) {
-		if err := tr.Prove(last[:], 0, proof); err != nil {
-			logger.Warn("Failed to prove account range", "last", last, "err", err)
-			return nil, nil
-		}
-	}
-	nodeList := proof.NodeList()
-	proofs := make([][]byte, 0, len(nodeList))
-	for _, blob := range nodeList {
-		proofs = append(proofs, blob)
 	}
 	return accounts, proofs
 }
@@ -327,7 +311,7 @@ func ServiceGetStorageRangesQuery(chain SnapshotReader, req *GetStorageRangesPac
 			limit, req.Limit = common.BytesToHash(req.Limit), nil
 		}
 		// Retrieve the requested state and bail out if non existent
-		it, err := chain.Snapshots().StorageIterator(req.Root, accountHash, origin)
+		it, err := chain.StorageIterator(req.Root, accountHash, origin)
 		if err != nil {
 			return nil, nil
 		}
@@ -367,38 +351,11 @@ func ServiceGetStorageRangesQuery(chain SnapshotReader, req *GetStorageRangesPac
 		if origin != (common.Hash{}) || abort {
 			// Request started at a non-zero hash or was capped prematurely, add
 			// the endpoint Merkle proofs
-			accTrie, err := statedb.NewTrie(req.Root, chain.StateCache().TrieDB(), nil)
+			proof, err := chain.ProveStorageRange(req.Root, accountHash, origin, last)
 			if err != nil {
 				return nil, nil
 			}
-			serializer := account.NewAccountSerializer()
-			if err := rlp.DecodeBytes(accTrie.Get(accountHash[:]), serializer); err != nil {
-				return nil, nil
-			}
-			acc := serializer.GetAccount()
-			pacc := account.GetProgramAccount(acc)
-			if pacc == nil {
-				// TODO-Kaia-SnapSync it would be better to continue rather than return. Do not waste the completed job until now.
-				return nil, nil
-			}
-			stTrie, err := statedb.NewStorageTrie(pacc.GetStorageRoot(), chain.StateCache().TrieDB(), nil)
-			if err != nil {
-				return nil, nil
-			}
-			proof := NewNodeSet()
-			if err := stTrie.Prove(origin[:], 0, proof); err != nil {
-				logger.Warn("Failed to prove storage range", "origin", req.Origin, "err", err)
-				return nil, nil
-			}
-			if last != (common.Hash{}) {
-				if err := stTrie.Prove(last[:], 0, proof); err != nil {
-					logger.Warn("Failed to prove storage range", "last", last, "err", err)
-					return nil, nil
-				}
-			}
-			for _, blob := range proof.NodeList() {
-				proofs = append(proofs, blob)
-			}
+			proofs = append(proofs, proof...)
 			// Proof terminates the reply as proofs are only added if a node
 			// refuses to serve more data (exception when a contract fetch is
 			// finishing, but that's that).
@@ -444,79 +401,16 @@ func ServiceGetTrieNodesQuery(chain SnapshotReader, req *GetTrieNodesPacket, sta
 	if req.Bytes > softResponseLimit {
 		req.Bytes = softResponseLimit
 	}
-	// Make sure we have the state associated with the request
-	triedb := chain.StateCache().TrieDB()
-
-	accTrie, err := statedb.NewSecureTrie(req.Root, triedb, nil)
+	paths := make([][][]byte, len(req.Paths))
+	for i, pathset := range req.Paths {
+		paths[i] = pathset
+	}
+	nodes, err := chain.TrieNodesByPath(req.Root, paths, func(bytes uint64, loads int) bool {
+		return bytes > req.Bytes || loads > maxTrieNodeLookups || time.Since(start) > maxTrieNodeTimeSpent
+	})
 	if err != nil {
-		// We don't have the requested state available, bail out
-		return nil, nil
-	}
-	snap := chain.Snapshots().Snapshot(req.Root)
-	if snap == nil {
-		// We don't have the requested state snapshotted yet, bail out.
-		// In reality we could still serve using the account and storage
-		// tries only, but let's protect the node a bit while it's doing
-		// snapshot generation.
-		return nil, nil
-	}
-	// Retrieve trie nodes until the packet size limit is reached
-	var (
-		nodes [][]byte
-		bytes uint64
-		loads int // Trie hash expansions to count database reads
-	)
-	for _, pathset := range req.Paths {
-		switch len(pathset) {
-		case 0:
-			// Ensure we penalize invalid requests
-			return nil, fmt.Errorf("%w: zero-item pathset requested", errBadRequest)
-
-		case 1:
-			// If we're only retrieving an account trie node, fetch it directly
-			blob, resolved, err := accTrie.TryGetNode(pathset[0])
-			loads += resolved // always account database reads, even for failures
-			if err != nil {
-				break
-			}
-			nodes = append(nodes, blob)
-			bytes += uint64(len(blob))
-
-		default:
-			// Storage slots requested, open the storage trie and retrieve from there
-			acc, err := snap.Account(common.BytesToHash(pathset[0]))
-			loads++ // always account database reads, even for failures
-			if err != nil || acc == nil {
-				break
-			}
-			pacc := account.GetProgramAccount(acc)
-			if pacc == nil {
-				break
-			}
-			stTrie, err := statedb.NewSecureStorageTrie(pacc.GetStorageRoot(), triedb, nil)
-			loads++ // always account database reads, even for failures
-			if err != nil {
-				break
-			}
-			for _, path := range pathset[1:] {
-				blob, resolved, err := stTrie.TryGetNode(path)
-				loads += resolved // always account database reads, even for failures
-				if err != nil {
-					break
-				}
-				nodes = append(nodes, blob)
-				bytes += uint64(len(blob))
-
-				// Sanity check limits to avoid DoS on the store trie loads
-				if bytes > req.Bytes || loads > maxTrieNodeLookups || time.Since(start) > maxTrieNodeTimeSpent {
-					break
-				}
-			}
-		}
-		// Abort request processing if we've exceeded our limits
-		if bytes > req.Bytes || loads > maxTrieNodeLookups || time.Since(start) > maxTrieNodeTimeSpent {
-			break
-		}
+		// Ensure we penalize invalid requests
+		return nil, fmt.Errorf("%w: %v", errBadRequest, err)
 	}
 	return nodes, nil
 }

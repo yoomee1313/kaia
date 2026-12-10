@@ -1103,7 +1103,7 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 	value := common.HexToHash("0x2")
 
 	verify := func(root common.Hash, key []byte, proof []string) []byte {
-		proofDB := database.NewMemoryDBManager()
+		proofDB := statedb.NewDatabase(database.NewMemoryDBManager())
 		for _, node := range proof {
 			enc := hexutil.MustDecode(node)
 			proofDB.WriteTrieNode(common.BytesToHash(crypto.Keccak256(enc)).ExtendZero(), enc)
@@ -1120,21 +1120,21 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 
 			dbm := database.NewMemoryDBManager()
 			if pruning {
-				dbm.WritePruningEnabled()
+				statedb.NewDatabase(dbm).WritePruningEnabled()
 			}
-			db := state.NewDatabase(dbm)
-			stateDB, err := state.New(common.Hash{}, db, nil, nil)
+			states := state.NewManager(dbm, state.ManagerConfig{})
+			stateDB, err := states.StateAt(&types.Header{Number: common.Big0})
 			require.NoError(t, err)
 			stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
 			stateDB.SetState(addr, slot, value)
 			root, err := stateDB.Commit(false)
 			require.NoError(t, err)
-			require.NoError(t, db.TrieDB().Commit(root, false, 0))
+			require.NoError(t, states.FlushState(root, 0))
 
 			header := &types.Header{Number: big.NewInt(1), Root: root}
 			mockBackend.EXPECT().StateAndHeaderByNumberOrHash(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(context.Context, rpc.BlockNumberOrHash) (*state.StateDB, *types.Header, error) {
-					s, err := state.New(root, db, nil, nil)
+					s, err := states.StateAt(header)
 					return s, header, err
 				})
 
@@ -2891,7 +2891,7 @@ func testEstimateGas(t *testing.T, mockBackend *mock_api.MockBackend, fnEstimate
 
 		// blockchain
 		dbm    = database.NewMemoryDBManager()
-		db     = state.NewDatabase(dbm)
+		states = state.NewManager(dbm, state.ManagerConfig{})
 		block  = gspec.MustCommit(dbm)
 		header = block.Header()
 		chain  = &testChainContext{header: header}
@@ -2908,7 +2908,7 @@ func testEstimateGas(t *testing.T, mockBackend *mock_api.MockBackend, fnEstimate
 	any := gomock.Any()
 	getStateAndHeader := func(...interface{}) (*state.StateDB, *types.Header, error) {
 		// Return a new state for each call because the state is modified by EstimateGas.
-		state, err := state.New(block.Root(), db, nil, nil)
+		state, err := states.StateAt(block.Header())
 		return state, header, err
 	}
 	getEVM := func(_ context.Context, msg blockchain.Message, state *state.StateDB, header *types.Header, vmConfig vm.Config) (*vm.EVM, func() error, error) {

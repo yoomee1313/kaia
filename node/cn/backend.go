@@ -280,15 +280,18 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 		sealer      = engine.NewSealer(chainConfig, ctx.NodeKey())
 		vmConfig    = config.getVMConfig()
 		cacheConfig = &blockchain.CacheConfig{
-			ArchiveMode:          config.NoPruning,
-			CacheSize:            config.TrieCacheSize,
-			BlockInterval:        config.TrieBlockInterval,
-			TriesInMemory:        config.TriesInMemory,
-			LivePruningRetention: config.LivePruningRetention,
-			TrieNodeCacheConfig:  &config.TrieNodeCacheConfig,
+			ManagerConfig: state.ManagerConfig{
+				ArchiveMode:          config.NoPruning,
+				CacheSize:            config.TrieCacheSize,
+				BlockInterval:        config.TrieBlockInterval,
+				TriesInMemory:        config.TriesInMemory,
+				LivePruning:          config.LivePruning,
+				LivePruningRetention: config.LivePruningRetention,
+				TrieNodeCacheConfig:  &config.TrieNodeCacheConfig,
+				SnapshotCacheSize:    config.SnapshotCacheSize,
+				SnapshotAsyncGen:     config.SnapshotAsyncGen,
+			},
 			SenderTxHashIndexing: config.SenderTxHashIndexing,
-			SnapshotCacheSize:    config.SnapshotCacheSize,
-			SnapshotAsyncGen:     config.SnapshotAsyncGen,
 		}
 	)
 
@@ -297,26 +300,6 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 		return nil, err
 	}
 	bc.SetCanonicalBlock(config.StartBlockNumber)
-
-	// Write the live pruning flag to database if the node is started for the first time
-	if config.LivePruning && !chainDB.ReadPruningEnabled() {
-		if bc.CurrentBlock().NumberU64() > 0 {
-			return nil, errors.New("cannot enable live pruning after chain has advanced")
-		}
-		logger.Info("Writing live pruning flag to database")
-		chainDB.WritePruningEnabled()
-	}
-
-	// Live pruning is enabled according to the flag in database
-	// regardless of the command line flag --state.live-pruning
-	// But live pruning is disabled when --state.live-pruning-retention=0
-	if chainDB.ReadPruningEnabled() && config.LivePruningRetention != 0 {
-		logger.Info("Live pruning is enabled", "retention", config.LivePruningRetention)
-	} else if !chainDB.ReadPruningEnabled() {
-		logger.Info("Live pruning is disabled because flag not stored in database")
-	} else if config.LivePruningRetention == 0 {
-		logger.Info("Live pruning is disabled because retention is set to zero")
-	}
 
 	cn.blockchain = bc
 
@@ -682,9 +665,14 @@ func CreateDB(ctx *node.ServiceContext, config *Config, name string) database.DB
 		LevelDBCacheSize: config.LevelDBCacheSize, LevelDBCompression: config.LevelDBCompression,
 		PebbleDBCacheSize: config.PebbleDBCacheSize, OpenFilesLimit: database.GetOpenFilesLimit(),
 		LevelDBBufferPool: config.LevelDBBufferPool, EnableDBPerfMetrics: config.EnableDBPerfMetrics, RocksDBConfig: &config.RocksDBConfig, DynamoDBConfig: &config.DynamoDBConfig,
-		UseFlatTrie: config.UseFlatTrie,
 	}
-	return ctx.OpenDatabase(dbc)
+	dbm := ctx.OpenDatabase(dbc)
+	if config.UseFlatTrie {
+		if err := state.OpenFlatTrie(dbm); err != nil {
+			logger.Crit("Failed to open the flat trie", "err", err)
+		}
+	}
+	return dbm
 }
 
 // APIs returns the collection of RPC services the ethereum package offers.

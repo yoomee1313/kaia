@@ -120,7 +120,7 @@ func newTrie(root common.ExtHash, db *Database, opts *TrieOpts, storage bool) (*
 		TrieOpts:          *opts,
 		db:                db,
 		originalRoot:      root,
-		pruning:           db.diskDB.ReadPruningEnabled(),
+		pruning:           db.ReadPruningEnabled(),
 		storage:           storage,
 		pruningMarksCache: make(map[common.ExtHash]uint64),
 	}
@@ -607,7 +607,7 @@ func (t *Trie) hashRoot(db *Database, onleaf LeafCallback) (common.ExtHash, node
 func (t *Trie) markPrunableNode(n node) {
 	// Mark nodes only if both conditions are met:
 	// - t.pruning: database has pruning enabled, i.e. nodes are stored with ExtHash
-	// - t.PruningBlockNumber: requested pruning through state.New -> OpenTrie -> NewTrie.
+	// - t.PruningBlockNumber: requested pruning through state.openState -> openTrie -> NewTrie.
 	if !t.pruning || t.PruningBlockNumber == 0 {
 		return
 	}

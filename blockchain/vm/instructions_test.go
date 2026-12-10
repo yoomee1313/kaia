@@ -71,7 +71,7 @@ func (c contractRef) FeePayer() common.Address {
 
 func TestOpTstore(t *testing.T) {
 	var (
-		statedb, _     = state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		statedb        = state.NewMemory()
 		env            = NewEVM(BlockContext{}, TxContext{}, statedb, params.TestChainConfig, &Config{})
 		stack          = newstack()
 		mem            = NewMemory()
@@ -387,8 +387,8 @@ func TestJsonTestcases(t *testing.T) {
 }
 
 func initStateDB(db database.DBManager) *state.StateDB {
-	sdb := state.NewDatabase(db)
-	statedb, _ := state.New(common.Hash{}, sdb, nil, nil)
+	states := state.NewManager(db, state.ManagerConfig{})
+	statedb, _ := states.StateAt(&types.Header{Number: common.Big0})
 
 	contractAddress := common.HexToAddress("0x18f30de96ce789fe778b9a5f420f6fdbbd9b34d8")
 	code := "60ca60205260005b612710811015630000004557602051506020515060205150602051506020515060205150602051506020515060205150602051506001016300000007565b00"
@@ -411,7 +411,7 @@ func initStateDB(db database.DBManager) *state.StateDB {
 
 	// Commit and re-open to start with a clean state.
 	root, _ := statedb.Commit(false)
-	statedb, _ = state.New(root, sdb, nil, nil)
+	statedb, _ = states.StateAt(&types.Header{Number: common.Big0, Root: root})
 
 	return statedb
 }

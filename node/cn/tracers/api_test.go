@@ -104,12 +104,14 @@ func newTestBackendWithConfig(t *testing.T, chainConfig *params.ChainConfig, n i
 	// Import the canonical chain
 	gspec.MustCommit(backend.chaindb)
 	cacheConfig := &blockchain.CacheConfig{
-		CacheSize:           512,
-		BlockInterval:       blockchain.DefaultBlockInterval,
-		TriesInMemory:       blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
-		ArchiveMode:         true, // Archive mode
+		ManagerConfig: state.ManagerConfig{
+			CacheSize:           512,
+			BlockInterval:       blockchain.DefaultBlockInterval,
+			TriesInMemory:       blockchain.DefaultTriesInMemory,
+			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+			SnapshotCacheSize:   512,
+			ArchiveMode:         true, // Archive mode
+		},
 	}
 	chain, err := blockchain.NewBlockChain(backend.chaindb, cacheConfig, backend.chainConfig, backend.sealer, vm.Config{})
 	if err != nil {
@@ -177,7 +179,7 @@ func (b *testBackend) BadBlocks() ([]blockchain.BadBlockArgs, error) {
 }
 
 func (b *testBackend) StateAtBlock(ctx context.Context, block *types.Block, reexec uint64, base *state.StateDB, readOnly bool, preferDisk bool) (*state.StateDB, StateReleaseFunc, error) {
-	statedb, err := b.chain.StateAt(block.Root())
+	statedb, err := b.chain.StateAt(block.Header())
 	if err != nil {
 		return nil, nil, errStateNotFound
 	}

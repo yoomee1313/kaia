@@ -40,7 +40,6 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
-	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 //go:generate gencodec -type Genesis -field-override genesisSpecMarshaling -out gen_genesis.go
@@ -177,35 +176,6 @@ func (o *ChainOverrides) apply(cfg *params.ChainConfig) error {
 	return cfg.CheckConfigForkOrder()
 }
 
-// findBlockWithState returns the latest block with state.
-func findBlockWithState(db database.DBManager) *types.Block {
-	cdb := NewChainDB(db)
-	headBlock := cdb.ReadBlockByHash(cdb.ReadHeadBlockHash())
-	if headBlock == nil {
-		headBlock = cdb.ReadBlockByHash(cdb.readHeadBlockBackupHash())
-		if headBlock == nil {
-			logger.Crit("failed to read head block by head block hash")
-		}
-	}
-
-	startBlock := headBlock
-	for _, err := state.New(headBlock.Root(), state.NewDatabase(db), nil, nil); err != nil; {
-		if headBlock.NumberU64() == 0 {
-			logger.Crit("failed to find state from the head block to the genesis block",
-				"headBlockNum", headBlock.NumberU64(),
-				"headBlockHash", headBlock.Hash().String(), "headBlockRoot", headBlock.Root().String())
-		}
-		headBlock = cdb.ReadBlockByNumber(headBlock.NumberU64() - 1)
-		if headBlock == nil {
-			logger.Crit("failed to read previous block by head block number")
-		}
-		logger.Warn("found previous block", "blockNum", headBlock.NumberU64())
-	}
-	logger.Info("found the latest block with state",
-		"blockNum", headBlock.NumberU64(), "startedNum", startBlock.NumberU64())
-	return headBlock
-}
-
 // SetupGenesisBlock writes or updates the genesis block and ChainConfig in db.
 // Note that a "genesis block" is composed of a regular Block and ChainConfig, hence the return types.
 // The block and ChainConfig that will be returned/written to DB are:
@@ -220,11 +190,11 @@ func findBlockWithState(db database.DBManager) *types.Block {
 // - `genesis != nil` is the normal case for Mainnet/Kairos `cn.New()`.
 // - `genesis != nil` is the normal case for other networks `initGenesis()`.
 // - `stored ghash != nil && genesis == nil` is the normal case for other networks `cn.New()`.
-func SetupGenesisBlock(db database.DBManager, genesis *Genesis) (*params.ChainConfig, common.Hash, error) {
+func SetupGenesisBlock(db database.Tables, genesis *Genesis) (*params.ChainConfig, common.Hash, error) {
 	return SetupGenesisBlockWithOverride(db, genesis, nil)
 }
 
-func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, overrides *ChainOverrides) (*params.ChainConfig, common.Hash, error) {
+func SetupGenesisBlockWithOverride(db database.Tables, genesis *Genesis, overrides *ChainOverrides) (*params.ChainConfig, common.Hash, error) {
 	if genesis != nil && genesis.Config == nil {
 		return nil, common.Hash{}, errGenesisNoConfig
 	}
@@ -270,7 +240,7 @@ func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, over
 		// The genesis block is present in the database but the corresponding state might not.
 		// Because the trie can be partially corrupted, we always commit the trie.
 		// It can happen in a state migrated database or live pruned database.
-		if db.GetDomainsManager() == nil { // FlatTrie disallows re-commiting the block lower than the head block.
+		if !state.NewManager(db, state.ManagerConfig{}).UsesFlatTrie() { // FlatTrie disallows re-commiting the block lower than the head block.
 			if err := commitGenesisState(genesis, db, overrides); err != nil {
 				return nil, common.Hash{}, err
 			}
@@ -355,15 +325,13 @@ func configOrDefault(g *Genesis, ghash common.Hash, storedCfg *params.ChainConfi
 
 // ToBlock creates the genesis block and writes state of a genesis specification
 // to the given database (or discards it if nil).
-func (g *Genesis) ToBlock(baseStateRoot common.Hash, db database.DBManager) *types.Block {
+func (g *Genesis) ToBlock(baseStateRoot common.Hash, db database.Tables) *types.Block {
 	if db == nil {
 		// If db == nil, do not write to the real database. Here we supply a memory database as a placeholder.
 		db = database.NewMemoryDBManager()
 	}
-	stateDB, _ := state.New(baseStateRoot, state.NewDatabase(db), nil, &statedb.TrieOpts{
-		BaseBlockNumber: 0,
-		CommitGenesis:   true,
-	})
+	states := state.NewManager(db, state.ManagerConfig{})
+	stateDB, _ := states.GenesisStateAt(baseStateRoot)
 	rules := params.Rules{}
 	if g.Config != nil {
 		rules = g.Config.Rules(new(big.Int).SetUint64(g.Number))
@@ -441,15 +409,16 @@ func (g *Genesis) ToBlock(baseStateRoot common.Hash, db database.DBManager) *typ
 		}
 	}
 
-	stateDB.Commit(false)
-	stateDB.Database().TrieDB().Commit(root, true, g.Number)
+	if root, err := stateDB.Commit(false); err == nil {
+		states.FlushState(root, g.Number)
+	}
 
 	return types.NewBlock(head, nil, nil)
 }
 
 // Commit writes the block and state of a genesis specification to the database.
 // The block is committed as the canonical head block.
-func (g *Genesis) Commit(baseStateRoot common.Hash, db database.DBManager) (*types.Block, error) {
+func (g *Genesis) Commit(baseStateRoot common.Hash, db database.Tables) (*types.Block, error) {
 	cdb := NewChainDB(db)
 	block := g.ToBlock(baseStateRoot, db)
 	if block.Number().Sign() != 0 {
@@ -475,7 +444,7 @@ func (g *Genesis) Commit(baseStateRoot common.Hash, db database.DBManager) (*typ
 
 // MustCommit writes the genesis block and state to db, panicking on error.
 // The block is committed as the canonical head block.
-func (g *Genesis) MustCommit(db database.DBManager) *types.Block {
+func (g *Genesis) MustCommit(db database.Tables) *types.Block {
 	config := g.Config
 	if config == nil {
 		config = params.TestChainConfig
@@ -490,7 +459,7 @@ func (g *Genesis) MustCommit(db database.DBManager) *types.Block {
 }
 
 // GenesisBlockForTesting creates and writes a block in which addr has the given kei balance.
-func GenesisBlockForTesting(db database.DBManager, addr common.Address, balance *big.Int) *types.Block {
+func GenesisBlockForTesting(db database.Tables, addr common.Address, balance *big.Int) *types.Block {
 	g := Genesis{Alloc: GenesisAlloc{addr: {Balance: balance}}}
 	return g.MustCommit(db)
 }
@@ -538,7 +507,7 @@ func decodePrealloc(data string) GenesisAlloc {
 	return ga
 }
 
-func commitGenesisState(genesis *Genesis, db database.DBManager, overrides *ChainOverrides) error {
+func commitGenesisState(genesis *Genesis, db database.Tables, overrides *ChainOverrides) error {
 	if err := overrides.apply(genesis.Config); err != nil {
 		return err
 	}

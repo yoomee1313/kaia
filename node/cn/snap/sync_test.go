@@ -1669,7 +1669,7 @@ func makeBoundaryStorageTrie(n int, db *statedb.Database) (*statedb.Trie, entryS
 	return trie, entries
 }
 
-func verifyTrie(db database.DBManager, root common.Hash, t *testing.T) {
+func verifyTrie(db database.Tables, root common.Hash, t *testing.T) {
 	t.Helper()
 	triedb := statedb.NewDatabase(db)
 	accTrie, err := statedb.NewTrie(root, triedb, nil)

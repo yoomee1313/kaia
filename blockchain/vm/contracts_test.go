@@ -45,7 +45,6 @@ import (
 	"github.com/kaiachain/kaia/fork"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -129,7 +128,7 @@ func prepare(reqGas uint64) (*Contract, *EVM, error) {
 		nil, new(big.Int), reqGas, nil)
 
 	// Generate EVM
-	stateDb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDb := state.NewMemory()
 	txhash := common.HexToHash("0xc6a37e155d3fa480faea012a68ad35fd53c8cc3cd8263a434c697755985a6577")
 	stateDb.SetTxContext(txhash, common.Hash{}, 0)
 	evm := NewEVM(BlockContext{BlockNumber: big.NewInt(0)}, TxContext{}, stateDb, &params.ChainConfig{IstanbulCompatibleBlock: big.NewInt(0)}, &Config{})
@@ -521,7 +520,7 @@ func TestEVM_CVE_2021_39137(t *testing.T) {
 		CanTransfer: func(StateDB, common.Address, *big.Int) bool { return true },
 		Transfer:    func(StateDB, common.Address, common.Address, *big.Int) {},
 	}
-	stateDb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDb := state.NewMemory()
 
 	for _, tc := range testCases {
 		stateDb.SetCode(contractAddr, tc.testCode)
@@ -642,7 +641,7 @@ func TestValidateSenderPrecompile_ZeroSignatures(t *testing.T) {
 		PermissionlessCompatibleBlock: big.NewInt(0),
 	})
 
-	stateDb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDb := state.NewMemory()
 
 	k, err := crypto.HexToECDSA("98275a145bc1726eb0445433088f5f882f8a4a9499135239cfb4040e78991dab")
 	require.NoError(t, err)
@@ -682,7 +681,7 @@ func TestValidateSenderPrecompile_HighRecoveryID(t *testing.T) {
 		PermissionlessCompatibleBlock: big.NewInt(10),
 	})
 
-	stateDb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDb := state.NewMemory()
 
 	// [20-byte address][32-byte hash][r=2][s=1][v]: each address is the one v2.2.2 recovers
 	// from the signature, and it has no account, so its key is the legacy key.
