@@ -138,14 +138,6 @@ func (cache *RedisCache) SetAsync(k, v []byte) {
 	}
 }
 
-func (cache *RedisCache) Has(k []byte) ([]byte, bool) {
-	val := cache.Get(k)
-	if val == nil {
-		return nil, false
-	}
-	return val, true
-}
-
 func (cache *RedisCache) publish(channel string, msg string) error {
 	return cache.client.Publish(channel, msg).Err()
 }

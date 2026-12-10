@@ -23,7 +23,6 @@ import (
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,8 +39,7 @@ func TestJumpTableCopy(t *testing.T) {
 
 func newTestEVM(t *testing.T, config *params.ChainConfig, vmConfig *Config) *EVM {
 	t.Helper()
-	statedb, err := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
-	require.NoError(t, err)
+	statedb := state.NewMemory()
 	blockCtx := BlockContext{
 		BlockNumber: big.NewInt(1),
 		Time:        big.NewInt(0),

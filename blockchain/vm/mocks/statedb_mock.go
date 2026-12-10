@@ -125,18 +125,6 @@ func (mr *MockStateDBMockRecorder) AddressInAccessList(arg0 interface{}) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddressInAccessList", reflect.TypeOf((*MockStateDB)(nil).AddressInAccessList), arg0)
 }
 
-// CreateAccount mocks base method.
-func (m *MockStateDB) CreateAccount(arg0 common.Address) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "CreateAccount", arg0)
-}
-
-// CreateAccount indicates an expected call of CreateAccount.
-func (mr *MockStateDBMockRecorder) CreateAccount(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateAccount", reflect.TypeOf((*MockStateDB)(nil).CreateAccount), arg0)
-}
-
 // CreateEOA mocks base method.
 func (m *MockStateDB) CreateEOA(arg0 common.Address, arg1 bool, arg2 accountkey.AccountKey) {
 	m.ctrl.T.Helper()
@@ -474,20 +462,6 @@ func (m *MockStateDB) IsProgramAccount(arg0 common.Address) bool {
 func (mr *MockStateDBMockRecorder) IsProgramAccount(arg0 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsProgramAccount", reflect.TypeOf((*MockStateDB)(nil).IsProgramAccount), arg0)
-}
-
-// IsValidCodeFormat mocks base method.
-func (m *MockStateDB) IsValidCodeFormat(arg0 common.Address) bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "IsValidCodeFormat", arg0)
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// IsValidCodeFormat indicates an expected call of IsValidCodeFormat.
-func (mr *MockStateDBMockRecorder) IsValidCodeFormat(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsValidCodeFormat", reflect.TypeOf((*MockStateDB)(nil).IsValidCodeFormat), arg0)
 }
 
 // Prepare mocks base method.

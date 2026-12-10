@@ -23,9 +23,6 @@
 package statedb
 
 import (
-	"bufio"
-	"bytes"
-	"encoding/gob"
 	"fmt"
 	"io"
 	"sync"
@@ -66,83 +63,6 @@ func NewStackTrie() *StackTrie {
 	return &StackTrie{
 		nodeType: emptyNode,
 	}
-}
-
-// NewFromBinary initialises a serialized stacktrie.
-func NewFromBinary(data []byte) (*StackTrie, error) {
-	var st StackTrie
-	if err := st.UnmarshalBinary(data); err != nil {
-		return nil, err
-	}
-	return &st, nil
-}
-
-// MarshalBinary implements encoding.BinaryMarshaler
-func (st *StackTrie) MarshalBinary() (data []byte, err error) {
-	var (
-		b bytes.Buffer
-		w = bufio.NewWriter(&b)
-	)
-	if err := gob.NewEncoder(w).Encode(struct {
-		Nodetype  uint8
-		KeyOffset uint8
-		Val       []byte
-		Key       []byte
-	}{
-		st.nodeType,
-		uint8(st.keyOffset),
-		st.val,
-		st.key,
-	}); err != nil {
-		return nil, err
-	}
-	for _, child := range st.children {
-		if child == nil {
-			w.WriteByte(0)
-			continue
-		}
-		w.WriteByte(1)
-		if childData, err := child.MarshalBinary(); err != nil {
-			return nil, err
-		} else {
-			w.Write(childData)
-		}
-	}
-	w.Flush()
-	return b.Bytes(), nil
-}
-
-// UnmarshalBinary implements encoding.BinaryUnmarshaler
-func (st *StackTrie) UnmarshalBinary(data []byte) error {
-	r := bytes.NewReader(data)
-	return st.unmarshalBinary(r)
-}
-
-func (st *StackTrie) unmarshalBinary(r io.Reader) error {
-	var dec struct {
-		Nodetype  uint8
-		KeyOffset uint8
-		Val       []byte
-		Key       []byte
-	}
-	gob.NewDecoder(r).Decode(&dec)
-	st.nodeType = dec.Nodetype
-	st.val = dec.Val
-	st.key = dec.Key
-	st.keyOffset = int(dec.KeyOffset)
-
-	hasChild := make([]byte, 1)
-	for i := range st.children {
-		if _, err := r.Read(hasChild); err != nil {
-			return err
-		} else if hasChild[0] == 0 {
-			continue
-		}
-		var child StackTrie
-		child.unmarshalBinary(r)
-		st.children[i] = &child
-	}
-	return nil
 }
 
 func newLeaf(ko int, key, val []byte) *StackTrie {
@@ -462,4 +382,16 @@ func (st *StackTrie) Hash() (h common.Hash) {
 		return common.BytesToHash(ret)
 	}
 	return common.BytesToHash(st.val)
+}
+
+// rawNode is the RLP encoding of a node shorter than a hash, embedded in its
+// parent as it is.
+type rawNode []byte
+
+func (n rawNode) cache() (hashNode, bool)   { panic("this should never end up in a live trie") }
+func (n rawNode) fstring(ind string) string { panic("this should never end up in a live trie") }
+func (n rawNode) lenEncoded() uint16        { panic("this should never end up in a live trie") }
+func (n rawNode) EncodeRLP(w io.Writer) error {
+	_, err := w.Write([]byte(n))
+	return err
 }

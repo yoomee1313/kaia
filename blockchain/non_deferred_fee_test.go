@@ -30,6 +30,7 @@ import (
 	"github.com/kaiachain/kaia/fork"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,7 +72,7 @@ func TestNonDeferredFeeAcrossPermissionless(t *testing.T) {
 	importGenerated(t, config, gspec, blocks)
 
 	balanceAt := func(block *types.Block) *big.Int {
-		statedb, err := state.New(block.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := state.New(block.Root(), statedb.NewDatabase(db, nil), nil, nil)
 		require.NoError(t, err)
 		return statedb.GetBalance(rewardbase)
 	}
@@ -137,7 +138,7 @@ func TestNonDeferredFeeOddRounding(t *testing.T) {
 	importGenerated(t, config, gspec, blocks)
 
 	balanceAt := func(block *types.Block) *big.Int {
-		statedb, err := state.New(block.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := state.New(block.Root(), statedb.NewDatabase(db, nil), nil, nil)
 		require.NoError(t, err)
 		return statedb.GetBalance(rewardbase)
 	}
@@ -220,7 +221,7 @@ func TestNonDeferredFeeAcrossPermissionlessFeeDelegated(t *testing.T) {
 	importGenerated(t, config, gspec, blocks)
 
 	stateAt := func(block *types.Block) *state.StateDB {
-		statedb, err := state.New(block.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := state.New(block.Root(), statedb.NewDatabase(db, nil), nil, nil)
 		require.NoError(t, err)
 		return statedb
 	}

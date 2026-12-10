@@ -161,20 +161,6 @@ func (mr *MockStateDBMockRecorder) IsProgramAccount(addr any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsProgramAccount", reflect.TypeOf((*MockStateDB)(nil).IsProgramAccount), addr)
 }
 
-// IsValidCodeFormat mocks base method.
-func (m *MockStateDB) IsValidCodeFormat(addr common.Address) bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "IsValidCodeFormat", addr)
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// IsValidCodeFormat indicates an expected call of IsValidCodeFormat.
-func (mr *MockStateDBMockRecorder) IsValidCodeFormat(addr any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsValidCodeFormat", reflect.TypeOf((*MockStateDB)(nil).IsValidCodeFormat), addr)
-}
-
 // UpdateKey mocks base method.
 func (m *MockStateDB) UpdateKey(addr common.Address, key accountkey.AccountKey, currentBlockNumber uint64) error {
 	m.ctrl.T.Helper()

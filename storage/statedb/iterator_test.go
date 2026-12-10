@@ -30,6 +30,8 @@ import (
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIterator(t *testing.T) {
@@ -117,7 +119,7 @@ func TestNodeIteratorCoverage(t *testing.T) {
 	// Cross check the hashes and the database itself
 	// db.Node contains all iterated hashes
 	for itHash := range iterated {
-		if _, err := db.Node(itHash.ExtendZero()); err != nil {
+		if _, err := db.nodeBlob(itHash.ExtendZero()); err != nil {
 			t.Errorf("failed to retrieve reported node %x: %v", itHash, err)
 		}
 	}
@@ -132,28 +134,103 @@ func TestNodeIteratorCoverage(t *testing.T) {
 		}
 	}
 	// iterated hashes contains all diskDB keys
-	db.Cap(0) // flush to diskDB
-	for _, key := range db.diskDB.GetMemDB().Keys() {
-		hash := common.BytesToExtHash(key).Unextend()
+	db.cap(0)                                                // flush to diskDB
+	it := db.table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
+	defer it.Release()
+	for it.Next() {
+		hash := common.BytesToExtHash(it.Key()).Unextend()
 		if _, ok := iterated[hash]; !ok {
 			t.Errorf("state entry not reported %x", hash)
 		}
 	}
 }
 
+// Tests that TrieNodes returns every node of the state, whether
+// in memory or on disk, and nothing else.
+func TestTrieNodes(t *testing.T) {
+	disk := database.NewMemoryDBManager()
+	db, root, _ := makeTestState(t, disk)
+
+	check := func(stored []common.ExtHash) {
+		nodes, err := db.TrieNodes(root)
+		require.NoError(t, err)
+		returned := make(map[common.Hash]bool)
+		for _, n := range nodes {
+			if common.EmptyHash(n.Hash) {
+				continue // embedded in its parent
+			}
+			_, err := db.NodeData(n.Hash)
+			assert.NoError(t, err)
+			if n.Type != "code" {
+				returned[n.Hash] = true
+			}
+		}
+		want := make(map[common.Hash]bool)
+		for _, hash := range stored {
+			want[hash.Unextend()] = true
+		}
+		require.NotEmpty(t, want)
+		assert.Equal(t, want, returned)
+	}
+	check(db.cachedNodes())
+
+	require.NoError(t, db.Commit(root, false, 0))
+	require.Empty(t, db.cachedNodes())
+	var stored []common.ExtHash
+	it := disk.Table(database.TrieNodes).NewIterator(nil, nil)
+	defer it.Release()
+	for it.Next() {
+		if len(it.Key()) == common.HashLength { // neither a code nor a preimage
+			stored = append(stored, common.BytesToExtHash(it.Key()))
+		}
+	}
+	check(stored)
+}
+
+// Tests that the check fails if it is stopped, or if
+// any node or code is missing.
+func TestCheckStateConsistency(t *testing.T) {
+	db, root, _ := makeTestState(t, database.NewMemoryDBManager())
+	newDB, newRoot, _ := makeTestState(t, database.NewMemoryDBManager())
+	require.Equal(t, root, newRoot)
+	require.NoError(t, db.Commit(root, false, 0))
+	require.NoError(t, newDB.Commit(root, false, 0))
+
+	quit := make(chan struct{})
+	assert.NoError(t, db.checkStateConsistency(newDB, root, nil))
+	assert.NoError(t, db.checkStateConsistency(newDB, root, quit))
+	close(quit)
+	assert.ErrorIs(t, db.checkStateConsistency(newDB, root, quit), errStopByQuit)
+
+	nodes, err := db.TrieNodes(root)
+	require.NoError(t, err)
+	for _, n := range nodes {
+		if common.EmptyHash(n.Hash) {
+			continue // embedded in its parent
+		}
+		restoreNew := removeEntry(t, newDB, n.Hash, n.Type == "code")
+		assert.Error(t, db.checkStateConsistency(newDB, root, nil), "missing in the new database: %x", n.Hash)
+		restore := removeEntry(t, db, n.Hash, n.Type == "code")
+		assert.Error(t, db.checkStateConsistency(newDB, root, nil), "missing in both: %x", n.Hash)
+		restoreNew()
+		restore()
+	}
+	assert.NoError(t, db.checkStateConsistency(newDB, root, nil))
+}
+
 // NodeIterator yields exact same result for Trie and StroageTrie
 func TestNodeIteratorStorageTrie(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
-	triedb := NewDatabase(dbm)
+	NewDatabase(dbm, nil).writePruningEnabled()
+	triedb := NewDatabase(dbm, nil)
 
-	trie1, _ := NewTrie(common.Hash{}, triedb, nil)
+	trie1, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 	hashes1 := make(map[common.Hash]struct{})
 	for it := trie1.NodeIterator(nil); it.Next(true); {
 		hashes1[it.Hash()] = struct{}{}
 	}
 
-	trie2, _ := NewStorageTrie(common.ExtHash{}, triedb, nil)
+	trie2, _ := newMerkleStorageTrie(common.ExtHash{}, triedb, nil)
 	hashes2 := make(map[common.Hash]struct{})
 	for it := trie2.NodeIterator(nil); it.Next(true); {
 		hashes2[it.Hash()] = struct{}{}
@@ -251,7 +328,7 @@ func TestDifferenceIterator(t *testing.T) {
 	trieb.Commit(nil)
 
 	found := make(map[string]string)
-	di, _ := NewDifferenceIterator(triea.NodeIterator(nil), trieb.NodeIterator(nil))
+	di, _ := newDifferenceIterator(triea.NodeIterator(nil), trieb.NodeIterator(nil))
 	it := NewIterator(di)
 	for it.Next() {
 		found[string(it.Key)] = string(it.Value)
@@ -273,55 +350,8 @@ func TestDifferenceIterator(t *testing.T) {
 	}
 }
 
-func TestUnionIterator(t *testing.T) {
-	triea := newEmptyTrie()
-	for _, val := range testdata1 {
-		triea.Update([]byte(val.k), []byte(val.v))
-	}
-	triea.Commit(nil)
-
-	trieb := newEmptyTrie()
-	for _, val := range testdata2 {
-		trieb.Update([]byte(val.k), []byte(val.v))
-	}
-	trieb.Commit(nil)
-
-	di, _ := NewUnionIterator([]NodeIterator{triea.NodeIterator(nil), trieb.NodeIterator(nil)})
-	it := NewIterator(di)
-
-	all := []struct{ k, v string }{
-		{"aardvark", "c"},
-		{"barb", "ba"},
-		{"barb", "bd"},
-		{"bard", "bc"},
-		{"bars", "bb"},
-		{"bars", "be"},
-		{"bar", "b"},
-		{"fab", "z"},
-		{"food", "ab"},
-		{"foos", "aa"},
-		{"foo", "a"},
-		{"jars", "d"},
-	}
-
-	for i, kv := range all {
-		if !it.Next() {
-			t.Errorf("Iterator ends prematurely at element %d", i)
-		}
-		if kv.k != string(it.Key) {
-			t.Errorf("iterator value mismatch for element %d: got key %s want %s", i, it.Key, kv.k)
-		}
-		if kv.v != string(it.Value) {
-			t.Errorf("iterator value mismatch for element %d: got value %s want %s", i, it.Value, kv.v)
-		}
-	}
-	if it.Next() {
-		t.Errorf("Iterator returned extra values.")
-	}
-}
-
 func TestIteratorNoDups(t *testing.T) {
-	var tr Trie
+	var tr merkleTrie
 	for _, val := range testdata1 {
 		tr.Update([]byte(val.k), []byte(val.v))
 	}
@@ -334,10 +364,10 @@ func TestIteratorContinueAfterErrorMemonly(t *testing.T) { testIteratorContinueA
 
 func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 	dbm := database.NewMemoryDBManager()
-	diskdb := dbm.GetMemDB()
-	triedb := NewDatabase(dbm)
+	diskdb := dbm.Table(database.TrieNodes)
+	triedb := NewDatabase(dbm, nil)
 
-	tr, _ := NewTrie(common.Hash{}, triedb, nil)
+	tr, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 	for _, val := range testdata1 {
 		tr.Update([]byte(val.k), []byte(val.v))
 	}
@@ -352,13 +382,13 @@ func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 		memKeys  []common.ExtHash
 	)
 	if memonly {
-		memKeys = triedb.Nodes()
+		memKeys = triedb.cachedNodes()
 	} else {
-		diskKeys = diskdb.Keys()
+		diskKeys = keysOf(diskdb)
 	}
 	for range 20 {
 		// Create trie that will load all nodes from DB.
-		tr, _ := NewTrie(tr.Hash(), triedb, nil)
+		tr, _ := newMerkleTrie(tr.Hash(), triedb, nil)
 
 		// Remove a random node from the database. It can't be the root node
 		// because that one is already loaded.
@@ -386,8 +416,8 @@ func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 			robj = triedb.nodes[nodehash]
 			delete(triedb.nodes, nodehash)
 		} else {
-			rval, _ = dbm.ReadTrieNode(nodehash)
-			dbm.DeleteTrieNode(nodehash)
+			rval, _ = NewDatabase(dbm, nil).ReadTrieNode(nodehash)
+			NewDatabase(dbm, nil).DeleteTrieNode(nodehash)
 		}
 		// Iterate until the error is hit.
 		seen := make(map[string]bool)
@@ -402,7 +432,7 @@ func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 		if memonly {
 			triedb.nodes[nodehash] = robj
 		} else {
-			dbm.WriteTrieNode(nodehash, rval)
+			NewDatabase(dbm, nil).WriteTrieNode(nodehash, rval)
 		}
 		checkIteratorNoDups(t, it, seen)
 		if it.Error() != nil {
@@ -428,9 +458,9 @@ func TestIteratorContinueAfterSeekErrorMemonly(t *testing.T) {
 func testIteratorContinueAfterSeekError(t *testing.T, memonly bool) {
 	// Commit test trie to db, then remove the node containing "bars".
 	dbm := database.NewMemoryDBManager()
-	triedb := NewDatabase(dbm)
+	triedb := NewDatabase(dbm, nil)
 
-	ctr, _ := NewTrie(common.Hash{}, triedb, nil)
+	ctr, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 	for _, val := range testdata1 {
 		ctr.Update([]byte(val.k), []byte(val.v))
 	}
@@ -448,12 +478,12 @@ func testIteratorContinueAfterSeekError(t *testing.T, memonly bool) {
 		barNodeObj = triedb.nodes[nodehash]
 		delete(triedb.nodes, nodehash)
 	} else {
-		barNodeBlob, _ = dbm.ReadTrieNode(nodehash)
-		dbm.DeleteTrieNode(nodehash)
+		barNodeBlob, _ = NewDatabase(dbm, nil).ReadTrieNode(nodehash)
+		NewDatabase(dbm, nil).DeleteTrieNode(nodehash)
 	}
 	// Create a new iterator that seeks to "bars". Seeking can't proceed because
 	// the node is missing.
-	tr, _ := NewTrie(root, triedb, nil)
+	tr, _ := newMerkleTrie(root, triedb, nil)
 	it := tr.NodeIterator([]byte("bars"))
 	missing, ok := it.Error().(*MissingNodeError)
 	if !ok {
@@ -465,7 +495,7 @@ func testIteratorContinueAfterSeekError(t *testing.T, memonly bool) {
 	if memonly {
 		triedb.nodes[nodehash] = barNodeObj
 	} else {
-		dbm.WriteTrieNode(nodehash, barNodeBlob)
+		NewDatabase(dbm, nil).WriteTrieNode(nodehash, barNodeBlob)
 	}
 	// Check that iteration produces the right set of values.
 	if err := checkIteratorOrder(testdata1[2:], NewIterator(it)); err != nil {

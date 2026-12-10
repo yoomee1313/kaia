@@ -50,7 +50,7 @@ func TestDefaultExecutor_Clone(t *testing.T) {
 
 	// Initialize original — clone must remain uninitialized.
 	parent := bcdata.bc.CurrentBlock()
-	parentState, err := bcdata.bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+	parentState, err := bcdata.bc.PrunableStateAt(parent.Header())
 	require.NoError(t, err)
 
 	header := &types.Header{
@@ -66,7 +66,7 @@ func TestDefaultExecutor_Clone(t *testing.T) {
 	assert.ErrorIs(t, err, work.ErrExecutorNotInitialized)
 
 	// Initialize clone separately — should succeed independently.
-	cloneState, err := bcdata.bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+	cloneState, err := bcdata.bc.PrunableStateAt(parent.Header())
 	require.NoError(t, err)
 	require.NoError(t, clone.ResetWithState(cloneState, header))
 
@@ -124,7 +124,7 @@ func TestProcessBlock_MatchesInsertChain(t *testing.T) {
 	// ProcessBlock delegates to Process() internally, which includes
 	// FinalizeState. Do NOT call FinalizeState separately.
 	parent := bcdata.bc.CurrentBlock()
-	parentState, err := bcdata.bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+	parentState, err := bcdata.bc.PrunableStateAt(parent.Header())
 	require.NoError(t, err)
 
 	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, common.Address{}, vm.Config{})
@@ -206,7 +206,7 @@ func TestInsertChain_SpeculativeCacheHit(t *testing.T) {
 	// Uses the same ProcessBlock workflow that KBFT-2 will use.
 	// ProcessBlock delegates to Process() internally.
 	parent := bcdata.bc.CurrentBlock()
-	parentState, err := bcdata.bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+	parentState, err := bcdata.bc.PrunableStateAt(parent.Header())
 	require.NoError(t, err)
 
 	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, common.Address{}, vm.Config{})
@@ -338,7 +338,7 @@ func TestInsertChain_SpeculativeCacheWait(t *testing.T) {
 	require.NoError(t, err)
 
 	parent := bcdata.bc.CurrentBlock()
-	parentState, err := bcdata.bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+	parentState, err := bcdata.bc.PrunableStateAt(parent.Header())
 	require.NoError(t, err)
 
 	executor := work.NewDefaultExecutor(bcdata.bc.Config(), bcdata.bc, common.Address{}, vm.Config{})

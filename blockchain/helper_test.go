@@ -24,10 +24,20 @@ package blockchain
 
 import (
 	"container/list"
+	"math/big"
+	"testing"
 
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/vm"
+	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/consensus"
+	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/event"
+	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
+	"github.com/stretchr/testify/require"
 )
 
 // Implement our EthTest Manager
@@ -89,4 +99,36 @@ func NewTestManager() *TestManager {
 	// testManager.blockChain = NewBlockChain(testManager)
 	// testManager.stateManager = NewStateManager(testManager)
 	return testManager
+}
+
+// newTestBlockChain returns a chain owning a trie database that keeps the states
+// by retention, and a snapshot if snapshotCacheSize is not zero.
+func newTestBlockChain(db database.DBManager, retention statedb.RetentionConfig, snapshotCacheSize int, config *Config, chainConfig *params.ChainConfig, sealer consensus.Sealer, vmConfig vm.Config) (*BlockChain, error) {
+	trieDB := statedb.NewDatabase(db, &statedb.Config{Retention: retention})
+	var snaps *snapshot.Tree
+	if snapshotCacheSize > 0 {
+		snaps = snapshot.New(db, trieDB, snapshotCacheSize)
+	}
+	return newBlockChain(db, trieDB, snaps, true, config, chainConfig, sealer, vmConfig)
+}
+
+// newTransferGenesis returns a genesis and a function returning a generator of
+// blocks with a transfer to its argument, so that every block has a state of its
+// own.
+func newTransferGenesis(t *testing.T) (*Genesis, func(to common.Address) func(int, *BlockGen)) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	from := crypto.PubkeyToAddress(key.PublicKey)
+	signer := types.LatestSignerForChainID(params.TestChainConfig.ChainID)
+	gspec := &Genesis{
+		Config: params.TestChainConfig,
+		Alloc:  GenesisAlloc{from: {Balance: big.NewInt(params.KAIA)}},
+	}
+	return gspec, func(to common.Address) func(int, *BlockGen) {
+		return func(_ int, b *BlockGen) {
+			tx, err := types.SignTx(types.NewTransaction(b.TxNonce(from), to, common.Big1, params.TxGas, common.Big1, nil), signer, key)
+			require.NoError(t, err)
+			b.AddTx(tx)
+		}
+	}
 }

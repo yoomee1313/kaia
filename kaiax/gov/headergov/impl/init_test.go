@@ -19,6 +19,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work/mocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,8 +65,7 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 		chain.EXPECT().GetHeaderByNumber(i).Return(&types.Header{Number: big.NewInt(int64(i))})
 	}
 
-	cachingDb := state.NewDatabase(dbm)
-	statedb, _ := state.New(common.Hash{}, cachingDb, nil, nil)
+	statedb, _ := state.New(common.Hash{}, statedb.NewDatabase(dbm, nil), nil, nil)
 	chain.EXPECT().State().Return(statedb, nil).AnyTimes()
 	chain.EXPECT().CurrentBlock().Return(types.NewBlockWithHeader(genesisHeader)).AnyTimes()
 	chain.EXPECT().Sealer().Return(faker.NewFaker()).AnyTimes()

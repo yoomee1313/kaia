@@ -53,7 +53,6 @@ import (
 	"github.com/kaiachain/kaia/kerrors"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,7 +103,7 @@ func (bc *testBlockChain) GetBlock(hash common.Hash, number uint64) *types.Block
 	return bc.CurrentBlock()
 }
 
-func (bc *testBlockChain) StateAt(common.Hash) (*state.StateDB, error) {
+func (bc *testBlockChain) StateAt(*types.Header) (*state.StateDB, error) {
 	return bc.statedb, nil
 }
 
@@ -335,7 +334,7 @@ func setupTxPool() (*TxPool, *ecdsa.PrivateKey) {
 }
 
 func setupTxPoolWithConfig(config *params.ChainConfig) (*TxPool, *ecdsa.PrivateKey) {
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{
 		statedb:       statedb,
 		gasLimit:      10000000,
@@ -401,7 +400,7 @@ func setupTxPoolWithBlobStorage(t *testing.T) (*TxPool, *testBlockChain, *ecdsa.
 		Retention: 21 * 24 * time.Hour,
 	}
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{
 		statedb:       statedb,
 		gasLimit:      10000000,
@@ -510,7 +509,7 @@ func (c *testChain) State() (*state.StateDB, error) {
 	// a state change between those fetches.
 	stdb := c.statedb
 	if *c.trigger {
-		c.statedb, _ = state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		c.statedb = state.NewMemory()
 		// simulate that the new head block included tx0 and tx1
 		c.statedb.SetNonce(c.address, 2)
 		c.statedb.SetBalance(c.address, new(big.Int).SetUint64(params.KAIA))
@@ -526,10 +525,10 @@ func TestStateChangeDuringTransactionPoolReset(t *testing.T) {
 	t.Parallel()
 
 	var (
-		key, _     = crypto.GenerateKey()
-		address    = crypto.PubkeyToAddress(key.PublicKey)
-		statedb, _ = state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
-		trigger    = false
+		key, _  = crypto.GenerateKey()
+		address = crypto.PubkeyToAddress(key.PublicKey)
+		statedb = state.NewMemory()
+		trigger = false
 	)
 
 	// setup pool with 2 transaction in it
@@ -832,7 +831,7 @@ func TestTransactionChainFork(t *testing.T) {
 
 	addr := crypto.PubkeyToAddress(key.PublicKey)
 	resetState := func() {
-		statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		statedb := state.NewMemory()
 		statedb.AddBalance(addr, big.NewInt(100000000000000))
 
 		pool.chain = &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
@@ -861,7 +860,7 @@ func TestTransactionDoubleNonce(t *testing.T) {
 
 	addr := crypto.PubkeyToAddress(key.PublicKey)
 	resetState := func() {
-		statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		statedb := state.NewMemory()
 		statedb.AddBalance(addr, big.NewInt(100000000000000))
 
 		pool.chain = &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
@@ -1033,7 +1032,7 @@ func TestTransactionPostponing(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the postponing with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	pool := NewTxPool(testTxPoolConfig, params.TestChainConfig.Copy(), blockchain, &dummyGovModule{chainConfig: params.TestChainConfig.Copy()})
@@ -1248,7 +1247,7 @@ func testTransactionQueueGlobalLimiting(t *testing.T, nolocals bool) {
 	t.Parallel()
 
 	// Create the pool to test the limit enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1330,7 +1329,7 @@ func testTransactionQueueGlobalLimiting(t *testing.T, nolocals bool) {
 func TestQueueCapEvictionStalestTailDrop(t *testing.T) {
 	t.Parallel()
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 10000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1394,7 +1393,7 @@ func TestQueueCapEvictionStalestTailDrop(t *testing.T) {
 func TestTransactionFullPoolRefuseBeforeEvict(t *testing.T) {
 	t.Parallel()
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 10000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1486,7 +1485,7 @@ func testTransactionQueueTimeLimiting(t *testing.T, nolocals, keepLocals bool) {
 	evictionInterval = 100 * time.Millisecond
 
 	// Create the pool to test the non-expiration enforcement
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1651,7 +1650,7 @@ func TestTransactionPendingGlobalLimiting(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the limit enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1761,7 +1760,7 @@ func TestTransactionCapClearsFromAll(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the limit enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1795,7 +1794,7 @@ func TestTransactionPendingMinimumAllowance(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the limit enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -1845,7 +1844,7 @@ func TestTransactionPoolRepricing(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the pricing enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemDB()))
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	pool := NewTxPool(testTxPoolConfig, params.TestChainConfig, blockchain)
@@ -1973,7 +1972,7 @@ func TestTransactionPoolRepricingKeepsLocals(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the pricing enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemDB()))
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	pool := NewTxPool(testTxPoolConfig, params.TestChainConfig, blockchain)
@@ -2039,7 +2038,7 @@ func TestTransactionPoolUnderpricing(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the pricing enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemDB()))
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -2149,7 +2148,7 @@ func TestTransactionPoolStableUnderpricing(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the pricing enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemDB()))
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -2218,7 +2217,7 @@ func TestTransactionReplacement(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the pricing enforcement with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemDB()))
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	pool := NewTxPool(testTxPoolConfig, params.TestChainConfig, blockchain)
@@ -2298,7 +2297,7 @@ func TestBlobTransactions(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the status retrievals with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	testChainConfig := params.TestKaiaConfig("osaka")
@@ -2444,7 +2443,7 @@ func TestSetCodeTransactions(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the status retrievals with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	testChainConfig := params.TestKaiaConfig("prague")
@@ -2754,7 +2753,7 @@ func testTransactionJournaling(t *testing.T, nolocals bool) {
 	os.Remove(journal)
 
 	// Create the original pool to inject transaction into the journal
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -2852,7 +2851,7 @@ func TestTransactionStatusCheck(t *testing.T) {
 	t.Parallel()
 
 	// Create the pool to test the status retrievals with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	pool := NewTxPool(testTxPoolConfig, params.TestChainConfig, blockchain, &dummyGovModule{chainConfig: params.TestChainConfig})
@@ -3466,7 +3465,7 @@ func TestTransactionJournalingSortedByTime(t *testing.T) {
 	os.Remove(journal)
 
 	// Create the pool to test the status retrievals with
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 
 	config := testTxPoolConfig
@@ -3699,7 +3698,7 @@ func TestTxPool_GetBlobSidecarFromStorage(t *testing.T) {
 			name: "blobStorage is nil",
 			setup: func(t *testing.T) (*TxPool, *big.Int, int, *types.BlobTxSidecar) {
 				// Create TxPool without BlobStorageConfig (blobStorage will be nil)
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				config.BlobStorageConfig = nil // Explicitly set to nil
@@ -3716,7 +3715,7 @@ func TestTxPool_GetBlobSidecarFromStorage(t *testing.T) {
 			setup: func(t *testing.T) (*TxPool, *big.Int, int, *types.BlobTxSidecar) {
 				// Create TxPool with BlobStorageConfig
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -3753,7 +3752,7 @@ func TestTxPool_GetBlobSidecarFromStorage(t *testing.T) {
 			name: "blockNumber is nil",
 			setup: func(t *testing.T) (*TxPool, *big.Int, int, *types.BlobTxSidecar) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -3770,7 +3769,7 @@ func TestTxPool_GetBlobSidecarFromStorage(t *testing.T) {
 			name: "file not found",
 			setup: func(t *testing.T) (*TxPool, *big.Int, int, *types.BlobTxSidecar) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -3787,7 +3786,7 @@ func TestTxPool_GetBlobSidecarFromStorage(t *testing.T) {
 			name: "multiple sidecars - retrieve correct one",
 			setup: func(t *testing.T) (*TxPool, *big.Int, int, *types.BlobTxSidecar) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4014,7 +4013,7 @@ func TestTxPool_SaveBlobSidecar(t *testing.T) {
 			name: "error-blob-storage-not-initialized",
 			setup: func(t *testing.T) (*TxPool, *testBlockChain, *types.Transaction, *types.BlobTxSidecar, *big.Int, int, common.Hash) {
 				// Create TxPool without BlobStorageConfig
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{
 					statedb:       statedb,
 					gasLimit:      10000000,
@@ -4100,7 +4099,7 @@ func TestTxPool_SaveBlobSidecar(t *testing.T) {
 				require.NoError(t, err)
 				file.Close()
 
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{
 					statedb:       statedb,
 					gasLimit:      10000000,
@@ -4179,7 +4178,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 		{
 			name: "blobStorage is nil - early return",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				config.BlobStorageConfig = nil // blobStorage will be nil
@@ -4200,7 +4199,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "newHead is nil - early return",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4219,7 +4218,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "block too old - early return",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4249,7 +4248,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "prune called at BLOCKS_PER_BUCKET multiple",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4277,7 +4276,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "prune not called at non-BLOCKS_PER_BUCKET multiple",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4305,7 +4304,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "save blob sidecar from transaction",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4332,7 +4331,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "save blob sidecar from pool when not in transaction",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4365,7 +4364,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "send missing blob sidecar when not found",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4398,7 +4397,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "skip non-blob transactions",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4425,7 +4424,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "multiple blob transactions",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4458,7 +4457,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "mixed blob and non-blob transactions",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4490,7 +4489,7 @@ func TestTxPool_saveAndPruneBlobStorage(t *testing.T) {
 			name: "transaction sidecar takes priority over pool",
 			setup: func(t *testing.T) (*TxPool, *types.Block) {
 				tmpDir := t.TempDir()
-				statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+				statedb := state.NewMemory()
 				blockchain := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 				config := testTxPoolConfig
 				blobConfig := DefaultBlobStorageConfig(tmpDir)
@@ -4539,7 +4538,7 @@ func TestTxPool_saveAndPruneBlobStorage_inlineSidecarValidation(t *testing.T) {
 	t.Parallel()
 
 	newPool := func(t *testing.T) *TxPool {
-		statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		statedb := state.NewMemory()
 		bc := &testBlockChain{statedb: statedb, gasLimit: 1000000, chainHeadFeed: new(event.Feed), txMap: make(map[common.Hash]*types.Transaction)}
 		config := testTxPoolConfig
 		blobConfig := DefaultBlobStorageConfig(t.TempDir())
@@ -4634,7 +4633,7 @@ func largeCapTxPool(execAll, nonExecAll uint64) *TxPool {
 	cfg.ExecSlotsAccount = 64
 	cfg.NonExecSlotsAccount = 64
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	chain := &testBlockChain{
 		statedb:       statedb,
 		gasLimit:      1_000_000_000,
@@ -4659,7 +4658,7 @@ func TestTxPoolPendingQueuedCountInvariant(t *testing.T) {
 	cfg.ExecSlotsAccount = 8
 	cfg.NonExecSlotsAccount = 8
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	chain := &testBlockChain{
 		statedb:       statedb,
 		gasLimit:      1_000_000_000,

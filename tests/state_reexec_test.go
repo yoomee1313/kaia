@@ -15,6 +15,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -142,7 +143,7 @@ func testStateReexec_alloc(t *testing.T, owner *bind.TransactOpts, nodeId common
 }
 
 func testStateReexec_prune(t *testing.T, node *blockchainTestNode, nums []uint64) {
-	db := node.cn.ChainDB()
+	db := statedb.NewDatabase(node.cn.ChainDB(), nil)
 
 	for _, num := range nums {
 		block := node.cn.BlockChain().GetBlockByNumber(num)

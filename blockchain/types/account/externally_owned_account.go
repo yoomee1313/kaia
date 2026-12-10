@@ -102,7 +102,11 @@ func (e *ExternallyOwnedAccount) DeepCopy() Account {
 	}
 }
 
-func (e *ExternallyOwnedAccount) GetStorageRoot() common.ExtHash {
+func (e *ExternallyOwnedAccount) GetStorageRoot() common.Hash {
+	return e.storageRoot.Unextend()
+}
+
+func (e *ExternallyOwnedAccount) GetStorageRootExt() common.ExtHash {
 	return e.storageRoot
 }
 
@@ -118,7 +122,7 @@ func (e *ExternallyOwnedAccount) GetVmVersion() params.VmVersion {
 	return e.codeInfo.GetVmVersion()
 }
 
-func (e *ExternallyOwnedAccount) SetStorageRoot(h common.ExtHash) {
+func (e *ExternallyOwnedAccount) SetStorageRootExt(h common.ExtHash) {
 	e.storageRoot = h
 }
 
@@ -199,7 +203,7 @@ func (e *ExternallyOwnedAccount) shouldUseCompactEncoding() bool {
 }
 
 func (e *ExternallyOwnedAccount) setDefaultValues() {
-	e.SetStorageRoot(emptyRoot.ExtendZero())
+	e.SetStorageRootExt(emptyRoot.ExtendZero())
 	e.SetCodeHash(emptyCodeHash)
 	e.SetCodeInfo(params.CodeInfo(0))
 }

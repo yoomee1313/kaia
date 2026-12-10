@@ -28,110 +28,17 @@ import (
 	"fmt"
 
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-type ProofDBWriter interface {
-	WriteMerkleProof(key, value []byte)
-}
-
-type ProofDBReader interface {
-	ReadTrieNode(hash common.ExtHash) ([]byte, error)
-}
-
-// Prove constructs a merkle proof for key. The result contains all encoded nodes
-// on the path to the value at key. The value itself is also included in the last
-// node and can be retrieved by verifying the proof.
-//
-// If the trie does not contain a value for key, the returned proof contains all
-// nodes of the longest existing prefix of the key (at least the root node), ending
-// with the node that proves the absence of the key.
-func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
-	// Collect all nodes on the path to key.
-	key = keybytesToHex(key)
-	nodes := []node{}
-	tn := t.root
-	for len(key) > 0 && tn != nil {
-		switch n := tn.(type) {
-		case *shortNode:
-			if len(key) < len(n.Key) || !bytes.Equal(n.Key, key[:len(n.Key)]) {
-				// The trie doesn't contain the key.
-				tn = nil
-			} else {
-				tn = n.Val
-				key = key[len(n.Key):]
-			}
-			nodes = append(nodes, n)
-		case *fullNode:
-			tn = n.Children[key[0]]
-			key = key[1:]
-			nodes = append(nodes, n)
-		case hashNode:
-			var err error
-			tn, err = t.resolveHash(n, nil)
-			if err != nil {
-				logger.Error(fmt.Sprintf("Unhandled trie error: %v", err))
-				return err
-			}
-		default:
-			panic(fmt.Sprintf("%T: invalid node: %v", tn, tn))
-		}
+// proofNodes returns the nodes of proof by their merkle hash.
+func proofNodes(proof [][]byte) map[common.Hash][]byte {
+	nodes := make(map[common.Hash][]byte, len(proof))
+	for _, node := range proof {
+		nodes[crypto.Keccak256Hash(node)] = node
 	}
-	hasher := newHasher(nil)
-	defer returnHasherToPool(hasher)
-
-	for i, n := range nodes {
-		// Don't bother checking for errors here since hasher panics
-		// if encoding doesn't work and we're not writing to any database.
-		n, _ = hasher.hashChildren(n, nil, false)
-		hn, _ := hasher.store(n, nil, false, false)
-		if hash, ok := hn.(hashNode); ok || i == 0 {
-			// If the node's database encoding is a hash (or is the
-			// root node), it becomes a proof element.
-			if fromLevel > 0 {
-				fromLevel--
-			} else {
-				// hash is for the merkle proof. hash = Keccak(rlp.Encode(nodeForHashing(n)))
-				enc, _ := rlp.EncodeToBytes(hasher.nodeForHashing(n))
-				if !ok {
-					hash = hasher.hashData(enc, false)
-				}
-				dbKey := database.TrieNodeKey(common.BytesToExtHash(hash))
-				proofDB.WriteMerkleProof(dbKey, enc)
-			}
-		}
-	}
-	return nil
-}
-
-// VerifyProof checks merkle proofs. The given proof must contain the value for
-// key in a trie with the given root hash. VerifyProof returns an error if the
-// proof contains invalid trie nodes or the wrong value.
-func VerifyProof(rootHash common.Hash, key []byte, proofDB database.DBManager) (value []byte, err error, nodes int) {
-	key = keybytesToHex(key)
-	wantHash := rootHash
-	for i := 0; ; i++ {
-		buf, _ := proofDB.ReadTrieNode(wantHash.ExtendZero()) // only works with hash32
-		if buf == nil {
-			return nil, fmt.Errorf("proof node %d (hash %064x) missing", i, wantHash), i
-		}
-		n, err := decodeNode(wantHash[:], buf)
-		if err != nil {
-			return nil, fmt.Errorf("bad proof node %d: %v", i, err), i
-		}
-		keyrest, cld := get(n, key, true)
-		switch cld := cld.(type) {
-		case nil:
-			// The trie doesn't contain the key.
-			return nil, nil, i
-		case hashNode:
-			key = keyrest
-			copy(wantHash[:], cld)
-		case valueNode:
-			return cld, nil, i + 1
-		}
-	}
+	return nodes
 }
 
 // proofToPath converts a merkle proof to trie node path. The main purpose of
@@ -139,10 +46,10 @@ func VerifyProof(rootHash common.Hash, key []byte, proofDB database.DBManager) (
 // necessary nodes will be resolved and leave the remaining as hashnode.
 //
 // The given edge proof is allowed to be an existent or non-existent proof.
-func proofToPath(rootHash common.Hash, root node, key []byte, proofDb ProofDBReader, allowNonExistent bool) (node, []byte, error) {
+func proofToPath(rootHash common.Hash, root node, key []byte, proofDb map[common.Hash][]byte, allowNonExistent bool) (node, []byte, error) {
 	// resolveNode retrieves and resolves trie node from merkle proof stream
 	resolveNode := func(hash common.ExtHash) (node, error) {
-		buf, _ := proofDb.ReadTrieNode(hash) // only works with hash32
+		buf := proofDb[hash.Unextend()]
 		if buf == nil {
 			return nil, fmt.Errorf("proof node (hash %064x) missing", hash)
 		}
@@ -473,7 +380,7 @@ func hasRightElement(node node, key []byte) bool {
 // Note: This method does not verify that the proof is of minimal form. If the input
 // proofs are 'bloated' with neighbour leaves or random data, aside from the 'useful'
 // data, then the proof will still be accepted.
-func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, keys [][]byte, values [][]byte, proof ProofDBReader) (bool, error) {
+func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, keys [][]byte, values [][]byte, proof [][]byte) (bool, error) {
 	if len(keys) != len(values) {
 		return false, fmt.Errorf("inconsistent proof data, keys: %d, values: %d", len(keys), len(values))
 	}
@@ -486,7 +393,7 @@ func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, key
 	// Special case, there is no edge proof at all. The given range is expected
 	// to be the whole leaf-set in the trie.
 	if proof == nil {
-		tr, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+		tr, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 		for index, key := range keys {
 			tr.TryUpdate(key, values[index])
 		}
@@ -495,10 +402,11 @@ func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, key
 		}
 		return false, nil // No more elements
 	}
+	proofDb := proofNodes(proof)
 	// Special case, there is a provided edge proof but zero key/value
 	// pairs, ensure there are no more accounts / slots in the trie.
 	if len(keys) == 0 {
-		root, val, err := proofToPath(rootHash, nil, firstKey, proof, true)
+		root, val, err := proofToPath(rootHash, nil, firstKey, proofDb, true)
 		if err != nil {
 			return false, err
 		}
@@ -510,7 +418,7 @@ func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, key
 	// Special case, there is only one element and two edge keys are same.
 	// In this case, we can't construct two edge paths. So handle it here.
 	if len(keys) == 1 && bytes.Equal(firstKey, lastKey) {
-		root, val, err := proofToPath(rootHash, nil, firstKey, proof, false)
+		root, val, err := proofToPath(rootHash, nil, firstKey, proofDb, false)
 		if err != nil {
 			return false, err
 		}
@@ -534,14 +442,14 @@ func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, key
 	// Convert the edge proofs to edge trie paths. Then we can
 	// have the same tree architecture with the original one.
 	// For the first edge proof, non-existent proof is allowed.
-	root, _, err := proofToPath(rootHash, nil, firstKey, proof, true)
+	root, _, err := proofToPath(rootHash, nil, firstKey, proofDb, true)
 	if err != nil {
 		return false, err
 	}
 	// Pass the root node here, the second path will be merged
 	// with the first one. For the last edge proof, non-existent
 	// proof is also allowed.
-	root, _, err = proofToPath(rootHash, root, lastKey, proof, true)
+	root, _, err = proofToPath(rootHash, root, lastKey, proofDb, true)
 	if err != nil {
 		return false, err
 	}
@@ -553,7 +461,7 @@ func VerifyRangeProof(rootHash common.Hash, firstKey []byte, lastKey []byte, key
 	}
 	// Rebuild the trie with the leaf stream, the shape of trie
 	// should be same with the original one.
-	tr := &Trie{root: root, db: NewDatabase(database.NewMemoryDBManager())}
+	tr := &merkleTrie{root: root, db: NewDatabase(database.NewMemoryDBManager(), nil)}
 	if empty {
 		tr.root = nil
 	}

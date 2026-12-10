@@ -188,21 +188,21 @@ func (b *CNAPIBackend) Pending() (*types.Block, types.Receipts, *state.StateDB) 
 func (b *CNAPIBackend) StateAndHeaderByNumber(ctx context.Context, blockNr rpc.BlockNumber) (*state.StateDB, *types.Header, error) {
 	// Pending state is only known by the miner
 	if blockNr == rpc.PendingBlockNumber {
-		block, _, state := b.cn.miner.Pending()
-		if block == nil || state == nil {
+		block, _, pending := b.cn.miner.Pending()
+		if block == nil || pending == nil {
 			// Fallback to latest block (for PN/EN or when pending is not ready)
 			header := b.cn.blockchain.CurrentBlock().Header()
-			stateDb, err := b.cn.BlockChain().StateAt(header.Root)
+			stateDb, err := b.cn.BlockChain().StateAt(header)
 			return stateDb, header, err
 		}
-		return state, block.Header(), nil
+		return pending, block.Header(), nil
 	}
 	// Otherwise resolve the block number and return its state
 	header, err := b.HeaderByNumber(ctx, blockNr)
 	if header == nil || err != nil {
 		return nil, nil, err
 	}
-	stateDb, err := b.cn.BlockChain().StateAt(header.Root)
+	stateDb, err := b.cn.BlockChain().StateAt(header)
 	return stateDb, header, err
 }
 
@@ -215,7 +215,7 @@ func (b *CNAPIBackend) StateAndHeaderByNumberOrHash(ctx context.Context, blockNr
 		if header == nil {
 			return nil, nil, fmt.Errorf("header for hash not found")
 		}
-		stateDb, err := b.cn.BlockChain().StateAt(header.Root)
+		stateDb, err := b.cn.BlockChain().StateAt(header)
 		return stateDb, header, err
 	}
 	return nil, nil, fmt.Errorf("invalid arguments; neither block nor hash specified")

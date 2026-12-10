@@ -36,7 +36,6 @@ import (
 //
 //go:generate mockgen -destination=./mocks/statedb_mock.go -package=mock_vm github.com/kaiachain/kaia/blockchain/vm StateDB
 type StateDB interface {
-	CreateAccount(common.Address)
 	CreateSmartContractAccount(addr common.Address, format params.CodeFormat, r params.Rules)
 	CreateSmartContractAccountWithKey(addr common.Address, humanReadable bool, key accountkey.AccountKey, format params.CodeFormat, r params.Rules)
 	CreateEOA(addr common.Address, humanReadable bool, key accountkey.AccountKey)
@@ -102,7 +101,6 @@ type StateDB interface {
 	// IsProgramAccount returns true if the account implements ProgramAccount.
 	IsProgramAccount(address common.Address) bool
 	IsContractAvailable(address common.Address) bool
-	IsValidCodeFormat(addr common.Address) bool
 
 	ForEachStorage(common.Address, func(common.Hash, common.Hash) bool)
 

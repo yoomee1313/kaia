@@ -37,7 +37,6 @@ import (
 	pdcontract "github.com/kaiachain/kaia/contracts/bindings/publicdelegation"
 	"github.com/kaiachain/kaia/kaiax/valset"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 // DefaultEpochBlockInterval is the default number of blocks per epoch for ABv2.
@@ -93,8 +92,7 @@ func allocPermissionless(config *AllocPermissionlessConfig, genesisTime uint64, 
 	}
 
 	// Create in-memory statedb
-	memDB := database.NewMemoryDBManager()
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(memDB), nil, nil)
+	statedb := state.NewMemory()
 
 	// Install Registry for EVM execution — included in final alloc with patched activations
 	registryConfig := &params.RegistryConfig{

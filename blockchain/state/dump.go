@@ -72,14 +72,14 @@ func (self *StateDB) RawDump() Dump {
 			Storage:  make(map[string]string),
 		}
 		if pa := account.GetProgramAccount(data); pa != nil {
-			acc.Root = common.Bytes2Hex(pa.GetStorageRoot().Unextend().Bytes())
+			acc.Root = common.Bytes2Hex(pa.GetStorageRoot().Bytes())
 			acc.CodeHash = common.Bytes2Hex(pa.GetCodeHash())
-			acc.Code = common.Bytes2Hex(obj.Code(self.db))
+			acc.Code = common.Bytes2Hex(obj.Code())
 		} else {
 			acc.Root = common.Bytes2Hex(types.EmptyRootHash.Bytes())
 			acc.CodeHash = common.Bytes2Hex(emptyCodeHash)
 		}
-		storageTrie := obj.getStorageTrie(self.db)
+		storageTrie := obj.getStorageTrie()
 		storageIt := statedb.NewIterator(storageTrie.NodeIterator(nil))
 		for storageIt.Next() {
 			acc.Storage[common.Bytes2Hex(storageTrie.GetKey(storageIt.Key))] = common.Bytes2Hex(storageIt.Value)

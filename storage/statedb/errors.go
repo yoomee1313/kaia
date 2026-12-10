@@ -42,6 +42,6 @@ func (err *MissingNodeError) Error() string {
 }
 
 var (
-	ErrZeroHashNode    = errors.New("cannot retrieve a node which has 0x00 hash value")
-	ErrPruningDisabled = errors.New("pruning is disabled on database")
+	errZeroHashNode    = errors.New("cannot retrieve a node which has 0x00 hash value")
+	errPruningDisabled = errors.New("pruning is disabled on database")
 )

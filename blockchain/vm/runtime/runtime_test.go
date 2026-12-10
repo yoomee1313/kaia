@@ -37,7 +37,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 func TestDefaults(t *testing.T) {
@@ -104,7 +103,7 @@ func TestExecute(t *testing.T) {
 }
 
 func TestCall(t *testing.T) {
-	state, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	state := state.NewMemory()
 	address := common.HexToAddress("0x0a00")
 	state.SetCode(address, []byte{
 		byte(vm.PUSH1), 10,
@@ -161,12 +160,12 @@ func BenchmarkCall(b *testing.B) {
 
 func benchmarkEVM_Create(bench *testing.B, code string) {
 	var (
-		statedb, _ = state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
-		sender     = common.BytesToAddress([]byte("sender"))
-		receiver   = common.BytesToAddress([]byte("receiver"))
+		statedb  = state.NewMemory()
+		sender   = common.BytesToAddress([]byte("sender"))
+		receiver = common.BytesToAddress([]byte("receiver"))
 	)
 
-	statedb.CreateAccount(sender)
+	statedb.GetOrNewStateObject(sender)
 	statedb.SetCode(receiver, common.FromHex(code))
 	runtimeConfig := Config{
 		Origin:      sender,
@@ -275,8 +274,8 @@ func (d *dummyChain) State() (*state.StateDB, error) {
 	return nil, nil
 }
 
-// StateAt retrieves statedb on a particular point in time
-func (d *dummyChain) StateAt(root common.Hash) (*state.StateDB, error) {
+// StateAt returns the state of header.
+func (d *dummyChain) StateAt(header *types.Header) (*state.StateDB, error) {
 	return nil, nil
 }
 
@@ -537,7 +536,7 @@ func TestColdAccountAccessCost(t *testing.T) {
 // TestDelegatedAccountAccessCost tests that calling an account with an EIP-7702
 // delegation designator incurs the correct amount of gas based on the tracer.
 func TestDelegatedAccountAccessCost(t *testing.T) {
-	statedb, _ := state.New(types.EmptyRootHash, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	rules := params.TestChainConfig.Rules(big.NewInt(0))
 	statedb.SetCodeToEOA(common.HexToAddress("0xff"), types.AddressToDelegation(common.HexToAddress("0xaa")), rules)
 	statedb.SetCodeToEOA(common.HexToAddress("0xaa"), []byte{}, rules)

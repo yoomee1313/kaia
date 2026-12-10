@@ -20,10 +20,15 @@ package blockchain
 
 import (
 	"testing"
+	"time"
 
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/vm"
+	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus/faker"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -61,22 +66,22 @@ func testShortSetHead(t *testing.T) {
 	// ------------------------------
 	//
 	// Expected in leveldb:
-	//   G->C1->C2->C3->C4->C5->C6->C7
+	//   G->C1->C2->C3->C4
 	//
-	// Expected head header    : C7
-	// Expected head fast block: C7
-	// Expected head block     : C7
+	// Expected head header    : C4
+	// Expected head fast block: C4
+	// Expected head block     : C4
 	testSetHead(t, &rewindTest{
 		canonicalBlocks:    8,
 		sidechainBlocks:    0,
 		commitBlock:        4,
 		pivotBlock:         nil,
 		setheadBlock:       7,
-		expCanonicalBlocks: 7,
+		expCanonicalBlocks: 4,
 		expSidechainBlocks: 0,
-		expHeadHeader:      7,
-		expHeadFastBlock:   7,
-		expHeadBlock:       7,
+		expHeadHeader:      4,
+		expHeadFastBlock:   4,
+		expHeadBlock:       4,
 	})
 }
 
@@ -102,7 +107,8 @@ func testLongDeepSetHead(t *testing.T, snapshots bool) {
 	//
 	// -----------------------------
 	//
-	// Expected in leveldb: none
+	// Expected in leveldb:
+	//   G->C1->C2->C3->C4
 	//
 	// Expected head header    : C4
 	// Expected head fast block: C4
@@ -113,16 +119,28 @@ func testLongDeepSetHead(t *testing.T, snapshots bool) {
 		commitBlock:        4,
 		pivotBlock:         nil,
 		setheadBlock:       6,
-		expCanonicalBlocks: 6,
+		expCanonicalBlocks: 4,
 		expSidechainBlocks: 0,
-		expHeadHeader:      6,
-		expHeadFastBlock:   6,
-		expHeadBlock:       6,
+		expHeadHeader:      4,
+		expHeadFastBlock:   4,
+		expHeadBlock:       4,
 	})
 }
 
 func testSetHead(t *testing.T, tt *rewindTest) {
-	db, chain, err := newCanonical(faker.NewFullFaker(), 0, true)
+	// GenerateChain writes the states of the blocks to its database, so it uses
+	// one apart from the chain's.
+	db, gendb := database.NewMemoryDBManager(), database.NewMemoryDBManager()
+	gspec, transferTo := newTransferGenesis(t)
+	gspec.MustCommit(db)
+	gspec.MustCommit(gendb)
+	// The chain keeps only the state of its head in memory, so that only the
+	// committed states remain once it drops the others.
+	chain, err := newTestBlockChain(db, statedb.RetentionConfig{
+		CacheSize:     512,
+		BlockInterval: DefaultBlockInterval,
+		TriesInMemory: 1,
+	}, 512, nil, params.TestChainConfig, faker.NewFullFaker(), vm.Config{})
 	if err != nil {
 		t.Fatalf("failed to create pristine chain: %v", err)
 	}
@@ -132,28 +150,29 @@ func testSetHead(t *testing.T, tt *rewindTest) {
 	// If sidechain blocks are needed, make a light chain and import it
 	var sideblocks types.Blocks
 	if tt.sidechainBlocks > 0 {
-		sideblocks, _ = GenerateChain(params.TestChainConfig, chain.CurrentBlock(), faker.NewFaker(), db, tt.canonicalBlocks, func(i int, b *BlockGen) {})
+		sideblocks, _ = GenerateChain(params.TestChainConfig, chain.CurrentBlock(), faker.NewFaker(), gendb, tt.canonicalBlocks, transferTo(common.Address{2}))
 		if _, err := chain.InsertChain(sideblocks); err != nil {
 			t.Fatalf("Failed to import side chain: %v", err)
 		}
 	}
 
-	canonblocks, _ := GenerateChain(params.TestChainConfig, chain.CurrentBlock(), faker.NewFaker(), db, tt.canonicalBlocks, func(i int, b *BlockGen) {})
+	canonblocks, _ := GenerateChain(params.TestChainConfig, chain.CurrentBlock(), faker.NewFaker(), gendb, tt.canonicalBlocks, transferTo(common.Address{1}))
 	if _, err := chain.InsertChain(canonblocks[:tt.commitBlock]); err != nil {
 		t.Fatalf("Failed to import canonical chain start: %v", err)
 	}
 	if tt.commitBlock > 0 {
-		chain.stateCache.TrieDB().Commit(canonblocks[tt.commitBlock-1].Root(), true, tt.commitBlock)
+		chain.trieDB.Commit(canonblocks[tt.commitBlock-1].Root(), false, tt.commitBlock)
 	}
 	if _, err := chain.InsertChain(canonblocks[tt.commitBlock:]); err != nil {
 		t.Fatalf("Failed to import canonical chain tail: %v", err)
 	}
-	// Manually dereference anything not committed to not have to work with 128+ tries
-	for _, block := range sideblocks {
-		chain.stateCache.TrieDB().Dereference(block.Root())
-	}
-	for _, block := range canonblocks {
-		chain.stateCache.TrieDB().Dereference(block.Root())
+	// Wait until the chain drops from memory every state not committed but the
+	// head's, so as not to have to work with 128+ tries
+	dropped := canonblocks[len(canonblocks)-2].Root()
+	for deadline := time.Now().Add(5 * time.Second); chain.HasState(dropped); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("The chain kept the states in memory")
+		}
 	}
 
 	// Set the head of the chain back to the requested number
@@ -302,12 +321,13 @@ func testSetHeadEarlyExit(t *testing.T, tt *rewindTest) {
 		t.Fatalf("Failed to import canonical chain start: %v", err)
 	}
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
+	trieDB := statedb.NewDatabase(db, nil)
+	trieDB.WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock)
+	trieDB.WriteLastPrunedBlockNumber(tt.setheadBlock)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	db.WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
+	trieDB.WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
 	assert.Nil(t, chain.SetHead(tt.setheadBlock))
 }

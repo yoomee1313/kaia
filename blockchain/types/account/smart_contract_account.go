@@ -220,7 +220,11 @@ func (sca *SmartContractAccount) Type() AccountType {
 	return SmartContractAccountType
 }
 
-func (sca *SmartContractAccount) GetStorageRoot() common.ExtHash {
+func (sca *SmartContractAccount) GetStorageRoot() common.Hash {
+	return sca.storageRoot.Unextend()
+}
+
+func (sca *SmartContractAccount) GetStorageRootExt() common.ExtHash {
 	return sca.storageRoot
 }
 
@@ -236,7 +240,7 @@ func (sca *SmartContractAccount) GetVmVersion() params.VmVersion {
 	return sca.codeInfo.GetVmVersion()
 }
 
-func (sca *SmartContractAccount) SetStorageRoot(h common.ExtHash) {
+func (sca *SmartContractAccount) SetStorageRootExt(h common.ExtHash) {
 	sca.storageRoot = h
 }
 

@@ -236,14 +236,7 @@ func TestBlockChain_KES(t *testing.T) {
 	genesis := gspec.MustCommit(db)
 
 	newChain := func(kesConfig *KESConfig) *BlockChain {
-		chain, err := NewBlockChain(db, &CacheConfig{
-			ArchiveMode:         true,
-			CacheSize:           512,
-			BlockInterval:       DefaultBlockInterval,
-			TriesInMemory:       DefaultTriesInMemory,
-			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-			KESConfig:           kesConfig,
-		}, config, sealer, vm.Config{})
+		chain, err := newTestBlockChain(db, statedb.RetentionConfig{ArchiveMode: true}, 0, &Config{KESConfig: kesConfig}, config, sealer, vm.Config{})
 		require.NoError(t, err)
 		return chain
 	}

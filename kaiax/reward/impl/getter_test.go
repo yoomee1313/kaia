@@ -1842,7 +1842,7 @@ func newRewardDistributionTestContext(t *testing.T, config *params.ChainConfig, 
 		StakingModule: mStaking,
 	}))
 
-	stateDB, err := chain.StateAt(chain.Genesis().Root())
+	stateDB, err := chain.StateAt(chain.Genesis().Header())
 	require.NoError(t, err)
 
 	t.Cleanup(chain.Stop)

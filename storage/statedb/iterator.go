@@ -24,7 +24,6 @@ package statedb
 
 import (
 	"bytes"
-	"container/heap"
 	"errors"
 
 	"github.com/kaiachain/kaia/blockchain/types"
@@ -34,7 +33,7 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-// Iterator is a key-value trie iterator that traverses a Trie.
+// Iterator is a key-value trie iterator that traverses a trie.
 type Iterator struct {
 	nodeIt NodeIterator
 
@@ -129,12 +128,12 @@ type nodeIteratorState struct {
 }
 
 type nodeIterator struct {
-	trie  *Trie                // Trie being iterated
+	trie  *merkleTrie          // Trie being iterated
 	stack []*nodeIteratorState // Hierarchy of trie nodes persisting the iteration state
 	path  []byte               // Path to the current node
 	err   error                // Failure set in case of an internal error in the iterator
 
-	resolver database.DBManager // Optional intermediate resolver above the disk layer
+	resolver table // Optional intermediate resolver above the disk layer
 }
 
 // iteratorEnd is stored in nodeIterator.err when iteration is done.
@@ -153,7 +152,7 @@ func (e seekError) Error() string {
 	return "seek error: " + e.err.Error()
 }
 
-func newNodeIterator(trie *Trie, start []byte) NodeIterator {
+func newNodeIterator(trie *merkleTrie, start []byte) NodeIterator {
 	if trie.Hash() == emptyTrieEntry {
 		return new(nodeIterator)
 	}
@@ -222,7 +221,11 @@ func (it *nodeIterator) LeafProof() [][]byte {
 }
 
 func (it *nodeIterator) AddResolver(resolver database.DBManager) {
-	it.resolver = resolver
+	if resolver == nil {
+		it.resolver = nil
+		return
+	}
+	it.resolver = stateTable(resolver, database.TrieNodes)
 }
 
 func (it *nodeIterator) Path() []byte {
@@ -320,8 +323,8 @@ func (it *nodeIterator) peek(descend bool) (*nodeIteratorState, *int, []byte, er
 func (it *nodeIterator) resolveHash(hash hashNode, path []byte) (node, error) {
 	if it.resolver != nil {
 		hash := common.BytesToExtHash(hash)
-		enc, _ := it.resolver.ReadTrieNode(hash)
-		if enc != nil {
+		enc, _ := readTrieNode(it.resolver, hash)
+		if len(enc) > 0 {
 			if resolved, err := decodeNode(hash[:], enc); err == nil {
 				return resolved, nil
 			}
@@ -418,10 +421,10 @@ type differenceIterator struct {
 	count int          // Number of nodes scanned on either trie
 }
 
-// NewDifferenceIterator constructs a NodeIterator that iterates over elements in b that
+// newDifferenceIterator constructs a NodeIterator that iterates over elements in b that
 // are not in a. Returns the iterator, and a pointer to an integer recording the number
 // of nodes seen.
-func NewDifferenceIterator(a, b NodeIterator) (NodeIterator, *int) {
+func newDifferenceIterator(a, b NodeIterator) (NodeIterator, *int) {
 	a.Next(true)
 	it := &differenceIterator{
 		a: a,
@@ -509,117 +512,4 @@ func (it *differenceIterator) Error() error {
 		return err
 	}
 	return it.b.Error()
-}
-
-type nodeIteratorHeap []NodeIterator
-
-func (h nodeIteratorHeap) Len() int            { return len(h) }
-func (h nodeIteratorHeap) Less(i, j int) bool  { return compareNodes(h[i], h[j]) < 0 }
-func (h nodeIteratorHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *nodeIteratorHeap) Push(x interface{}) { *h = append(*h, x.(NodeIterator)) }
-func (h *nodeIteratorHeap) Pop() interface{} {
-	n := len(*h)
-	x := (*h)[n-1]
-	*h = (*h)[0 : n-1]
-	return x
-}
-
-type unionIterator struct {
-	items *nodeIteratorHeap // Nodes returned are the union of the ones in these iterators
-	count int               // Number of nodes scanned across all tries
-}
-
-// NewUnionIterator constructs a NodeIterator that iterates over elements in the union
-// of the provided NodeIterators. Returns the iterator, and a pointer to an integer
-// recording the number of nodes visited.
-func NewUnionIterator(iters []NodeIterator) (NodeIterator, *int) {
-	h := make(nodeIteratorHeap, len(iters))
-	copy(h, iters)
-	heap.Init(&h)
-
-	ui := &unionIterator{items: &h}
-	return ui, &ui.count
-}
-
-func (it *unionIterator) Hash() common.Hash {
-	return (*it.items)[0].Hash()
-}
-
-func (it *unionIterator) Parent() common.Hash {
-	return (*it.items)[0].Parent()
-}
-
-func (it *unionIterator) Leaf() bool {
-	return (*it.items)[0].Leaf()
-}
-
-func (it *unionIterator) LeafBlob() []byte {
-	return (*it.items)[0].LeafBlob()
-}
-
-func (it *unionIterator) LeafProof() [][]byte {
-	return (*it.items)[0].LeafProof()
-}
-
-func (it *unionIterator) AddResolver(database.DBManager) {
-	panic("implement me")
-}
-
-func (it *unionIterator) LeafKey() []byte {
-	return (*it.items)[0].LeafKey()
-}
-
-func (it *unionIterator) Path() []byte {
-	return (*it.items)[0].Path()
-}
-
-// Next returns the next node in the union of tries being iterated over.
-//
-// It does this by maintaining a heap of iterators, sorted by the iteration
-// order of their next elements, with one entry for each source trie. Each
-// time Next() is called, it takes the least element from the heap to return,
-// advancing any other iterators that also point to that same element. These
-// iterators are called with descend=false, since we know that any nodes under
-// these nodes will also be duplicates, found in the currently selected iterator.
-// Whenever an iterator is advanced, it is pushed back into the heap if it still
-// has elements remaining.
-//
-// In the case that descend=false - eg, we're asked to ignore all subnodes of the
-// current node - we also advance any iterators in the heap that have the current
-// path as a prefix.
-func (it *unionIterator) Next(descend bool) bool {
-	if len(*it.items) == 0 {
-		return false
-	}
-
-	// Get the next key from the union
-	least := heap.Pop(it.items).(NodeIterator)
-
-	// Skip over other nodes as long as they're identical, or, if we're not descending, as
-	// long as they have the same prefix as the current node.
-	for len(*it.items) > 0 && ((!descend && bytes.HasPrefix((*it.items)[0].Path(), least.Path())) || compareNodes(least, (*it.items)[0]) == 0) {
-		skipped := heap.Pop(it.items).(NodeIterator)
-		// Skip the whole subtree if the nodes have hashes; otherwise just skip this node
-		if skipped.Next(skipped.Hash() == common.Hash{}) {
-			it.count += 1
-			// If there are more elements, push the iterator back on the heap
-			heap.Push(it.items, skipped)
-		}
-	}
-
-	if least.Next(descend) {
-		it.count++
-		heap.Push(it.items, least)
-	}
-
-	return len(*it.items) > 0
-}
-
-func (it *unionIterator) Error() error {
-	for i := 0; i < len(*it.items); i++ {
-		if err := (*it.items)[i].Error(); err != nil {
-			return err
-		}
-	}
-	return nil
 }

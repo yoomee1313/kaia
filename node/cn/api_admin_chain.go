@@ -162,36 +162,37 @@ func (api *AdminChainCNAPI) importChain(stream *rlp.Stream) (bool, error) {
 
 // StartStateMigration starts state migration.
 func (api *AdminChainCNAPI) StartStateMigration() error {
-	return api.cn.blockchain.PrepareStateMigration()
+	head := api.cn.blockchain.CurrentBlock().Header()
+	return api.cn.trieDB.StartMigration(head.Number.Uint64(), head.Root)
 }
 
 // StopStateMigration stops state migration and removes stateMigrationDB.
 func (api *AdminChainCNAPI) StopStateMigration() error {
-	return api.cn.BlockChain().StopStateMigration()
+	return api.cn.trieDB.StopMigration()
 }
 
 // StateMigrationStatus returns the status information of state trie migration.
 func (api *AdminChainCNAPI) StateMigrationStatus() map[string]interface{} {
-	isMigration, blkNum, read, committed, pending, progress, err := api.cn.BlockChain().StateMigrationStatus()
+	m := api.cn.trieDB.MigrationStatus()
 
 	errStr := "null"
-	if err != nil {
-		errStr = err.Error()
+	if m.Err != nil {
+		errStr = m.Err.Error()
 	}
 
 	return map[string]interface{}{
-		"isMigration":          isMigration,
-		"migrationBlockNumber": blkNum,
-		"read":                 read,
-		"committed":            committed,
-		"pending":              pending,
-		"progress":             progress,
+		"isMigration":          m.InProgress,
+		"migrationBlockNumber": m.BlockNumber,
+		"read":                 m.Read,
+		"committed":            m.Committed,
+		"pending":              m.Pending,
+		"progress":             m.Progress,
 		"err":                  errStr,
 	}
 }
 
 func (api *AdminChainCNAPI) SaveTrieNodeCacheToDisk() error {
-	return api.cn.BlockChain().SaveTrieNodeCacheToDisk()
+	return api.cn.trieDB.SaveTrieNodeCacheToDisk()
 }
 
 func (api *AdminChainCNAPI) SpamThrottlerConfig(ctx context.Context) (*blockchain.ThrottlerConfig, error) {

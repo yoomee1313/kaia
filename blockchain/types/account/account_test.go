@@ -53,7 +53,7 @@ func checkCommonFields(t *testing.T, a, b AccountWithKey) {
 }
 
 func checkProgramFields(t *testing.T, a, b ProgramAccount) {
-	assert.Equal(t, a.GetStorageRoot(), b.GetStorageRoot())
+	assert.Equal(t, a.GetStorageRootExt(), b.GetStorageRootExt())
 	assert.True(t, bytes.Equal(a.GetCodeHash(), b.GetCodeHash()))
 	assert.Equal(t, a.GetCodeFormat(), b.GetCodeFormat())
 	assert.Equal(t, a.GetVmVersion(), b.GetVmVersion())
@@ -409,7 +409,7 @@ func TestAccountSerializer(t *testing.T) {
 			// as those encodings lose the extension information.
 			hasNonzeroExtendedStorageRoot := false
 			if pa := GetProgramAccount(tc.acc); pa != nil {
-				hasNonzeroExtendedStorageRoot = !pa.GetStorageRoot().IsZeroExtended()
+				hasNonzeroExtendedStorageRoot = !pa.GetStorageRootExt().IsZeroExtended()
 			}
 
 			// obj -> rlp

@@ -68,18 +68,22 @@ func (d *dummyGovModule) GetParamSet(blockNum uint64) gov.ParamSet {
 }
 
 func newTestBlockchain() *blockchain.BlockChain {
-	config := params.TestChainConfig.Copy()
-	return newTestBlockchainWithConfig(config)
+	return newTestBlockchainWithDB(database.NewMemoryDBManager())
 }
 
-func newTestBlockchainWithConfig(config *params.ChainConfig) *blockchain.BlockChain {
+// newTestBlockchainWithDB returns a test chain on db.
+func newTestBlockchainWithDB(db database.DBManager) *blockchain.BlockChain {
+	config := params.TestChainConfig.Copy()
+	return newTestBlockchainWithConfig(config, db)
+}
+
+func newTestBlockchainWithConfig(config *params.ChainConfig, db database.DBManager) *blockchain.BlockChain {
 	alloc := blockchain.GenesisAlloc{
 		testAddr:  {Balance: big.NewInt(10000000000)},
 		code1Addr: {Balance: big.NewInt(0), Code: code1Bytes},
 		code2Addr: {Balance: big.NewInt(0), Code: code2Bytes},
 	}
 
-	db := database.NewMemoryDBManager()
 	genesis := blockchain.Genesis{Config: config, Alloc: alloc}
 	genesis.MustCommit(db)
 
@@ -205,7 +209,7 @@ func TestBlockchainPendingCodeAt(t *testing.T) {
 
 func TestBlockChainSuggestGasPrice(t *testing.T) {
 	config := params.TestKaiaConfig("ethTxType")
-	bc := newTestBlockchainWithConfig(config)
+	bc := newTestBlockchainWithConfig(config, database.NewMemoryDBManager())
 	c := NewBlockchainContractBackend(bc, nil, nil)
 
 	// Normal case
@@ -269,7 +273,8 @@ func TestBlockChainEstimateGas(t *testing.T) {
 func TestBlockChainSendTransaction(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlError)
 
-	bc := newTestBlockchain()
+	db := database.NewMemoryDBManager()
+	bc := newTestBlockchainWithDB(db)
 	block := bc.CurrentBlock()
 	state, err := bc.State()
 	txPoolConfig := blockchain.DefaultTxPoolConfig
@@ -297,7 +302,7 @@ func TestBlockChainSendTransaction(t *testing.T) {
 		t.Errorf("could not add tx to pending block: %v", err)
 	}
 
-	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), state.Database().TrieDB().DiskDB(), 1, func(i int, b *blockchain.BlockGen) {
+	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), db, 1, func(i int, b *blockchain.BlockGen) {
 		txs, err := txPool.Pending()
 		if err != nil {
 			t.Errorf("could not get pending txs: %v", err)
@@ -332,9 +337,8 @@ func TestBlockChainChainID(t *testing.T) {
 	assert.Equal(t, params.TestChainConfig.ChainID, chainId)
 }
 
-func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain) *BlockchainContractBackend {
+func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain, db database.DBManager) *BlockchainContractBackend {
 	block := bc.CurrentBlock()
-	state, _ := bc.State()
 
 	// Add one block with contract execution to generate logs
 	data_receive, _ := parsedAbi1.Pack("receive", []byte("X"))
@@ -346,7 +350,7 @@ func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain) *Block
 		t.Errorf("could not sign tx: %v", err)
 	}
 
-	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), state.Database().TrieDB().DiskDB(), 1, func(i int, b *blockchain.BlockGen) {
+	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), db, 1, func(i int, b *blockchain.BlockGen) {
 		b.AddTx(signedTx)
 	})
 	bc.InsertChain(blocks)
@@ -383,8 +387,9 @@ func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain) *Block
 }
 
 func TestBlockChainFilterLogs(t *testing.T) {
-	bc := newTestBlockchain()
-	c := initBackendForFiltererTests(t, bc)
+	db := database.NewMemoryDBManager()
+	bc := newTestBlockchainWithDB(db)
+	c := initBackendForFiltererTests(t, bc, db)
 
 	// Normal case
 	logs, err := c.FilterLogs(context.Background(), kaia.FilterQuery{
@@ -406,8 +411,9 @@ func TestBlockChainFilterLogs(t *testing.T) {
 }
 
 func TestBlockChainSubscribeFilterLogs(t *testing.T) {
-	bc := newTestBlockchain()
-	c := initBackendForFiltererTests(t, bc)
+	db := database.NewMemoryDBManager()
+	bc := newTestBlockchainWithDB(db)
+	c := initBackendForFiltererTests(t, bc, db)
 
 	logs := make(chan types.Log)
 	sub, err := c.SubscribeFilterLogs(context.Background(), kaia.FilterQuery{
@@ -433,7 +439,7 @@ func TestBlockChainSubscribeFilterLogs(t *testing.T) {
 
 		block := bc.CurrentBlock()
 
-		blocks, _ := blockchain.GenerateChain(c.bc.Config(), block, faker.NewFaker(), state.Database().TrieDB().DiskDB(), 1, func(i int, b *blockchain.BlockGen) {
+		blocks, _ := blockchain.GenerateChain(c.bc.Config(), block, faker.NewFaker(), db, 1, func(i int, b *blockchain.BlockGen) {
 			b.AddTx(signedTx)
 		})
 		bc.InsertChain(blocks)

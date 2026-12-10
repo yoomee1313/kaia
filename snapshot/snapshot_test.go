@@ -37,6 +37,9 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // randomHash generates a random blob of data and returns it as a hash.
@@ -500,4 +503,43 @@ func TestReadStateDuringFlattening(t *testing.T) {
 	case <-time.NewTimer(time.Millisecond * 300).C:
 		t.Fatal("Unexpected blocker")
 	}
+}
+
+// TestSnapshotCommit tests that a layer can be committed on top of any kind of
+// layer: generated, diff, flattened, written to disk, or loaded from a journal.
+func TestSnapshotCommit(t *testing.T) {
+	disk := database.NewMemoryDBManager()
+	trieDB := statedb.NewDatabase(disk, nil)
+	snaps := New(disk, trieDB, 1)
+	require.NoError(t, snaps.Load(types.EmptyRootHash, false, true, false))
+
+	hash := func(i int) common.Hash { return common.BigToHash(big.NewInt(int64(i))) }
+	commit := func(parent, root common.Hash) {
+		layer := snaps.Snapshot(parent)
+		require.NotNil(t, layer)
+		layer.Commit(root, make(map[common.Hash]struct{}), map[common.Hash][]byte{root: randomAccount()}, nil)
+		require.NotNil(t, snaps.Snapshot(root))
+		blob, err := snaps.Snapshot(root).AccountRLP(root)
+		require.NoError(t, err)
+		assert.NotEmpty(t, blob)
+	}
+	parent := types.EmptyRootHash
+	for i := 1; i <= 140; i++ {
+		commit(parent, hash(i))
+		parent = hash(i)
+	}
+	// 128 diff layers, the flattened one below them, and the disk layer
+	assert.Len(t, snaps.layers, 130)
+	assert.Nil(t, snaps.Snapshot(hash(11)))
+	commit(hash(12), hash(1000)) // on the flattened layer
+
+	require.NoError(t, snaps.Cap(hash(140), 0))
+	commit(hash(140), hash(141)) // on the disk layer
+
+	_, err := snaps.Journal(hash(141))
+	require.NoError(t, err)
+	snaps = New(disk, trieDB, 1)
+	require.NoError(t, snaps.Load(hash(141), false, false, false))
+	commit(hash(141), hash(142))
+	commit(hash(140), hash(1001))
 }

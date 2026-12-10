@@ -30,7 +30,7 @@ import (
 func checkHasherHash(t *testing.T, name string, tc testNodeEncodingTC, opts *hasherOpts, onRoot bool) {
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 	memDB := database.NewMemoryDBManager()
-	db := NewDatabase(memDB)
+	db := NewDatabase(memDB, nil)
 
 	h := newHasher(opts)
 	defer returnHasherToPool(h)
@@ -47,8 +47,8 @@ func checkHasherHash(t *testing.T, name string, tc testNodeEncodingTC, opts *has
 	require.NotNil(t, inserted)
 	assert.Equal(t, tc.inserted, inserted.node, name)
 
-	db.Cap(0)
-	encoded, _ := memDB.ReadTrieNode(hash)
+	db.cap(0)
+	encoded, _ := NewDatabase(memDB, nil).ReadTrieNode(hash)
 	assert.Equal(t, tc.encoded, encoded, name)
 }
 

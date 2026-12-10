@@ -295,7 +295,7 @@ func newSpeculativeImportChain(t *testing.T) (*BlockChain, *importValidationCoun
 func speculativeResultOf(t *testing.T, chain *BlockChain, block *types.Block) *SpeculativeResult {
 	parent := chain.GetBlock(block.ParentHash(), block.NumberU64()-1)
 	require.NotNil(t, parent)
-	stateDB, err := chain.PrunableStateAt(parent.Root(), parent.NumberU64())
+	stateDB, err := chain.PrunableStateAt(parent.Header())
 	require.NoError(t, err)
 	receipts, logs, usedGas, traces, stats, err := chain.processor.Process(block, stateDB, chain.vmConfig)
 	require.NoError(t, err)
@@ -380,7 +380,7 @@ func TestSpeculativeCacheWrongResultFallsBackToProcess(t *testing.T) {
 		{name: "wrong state", corrupt: func(t *testing.T, chain *BlockChain, r *SpeculativeResult) {
 			// The parent state: the block was not executed on it.
 			parent := chain.CurrentBlock()
-			stale, err := chain.PrunableStateAt(parent.Root(), parent.NumberU64())
+			stale, err := chain.PrunableStateAt(parent.Header())
 			require.NoError(t, err)
 			r.State = stale
 		}},
@@ -410,7 +410,7 @@ func TestSpeculativeCacheWrongResultFallsBackToProcess(t *testing.T) {
 			}
 
 			// The imported block is the one the header describes.
-			stateDB, err := chain.StateAt(block.Root())
+			stateDB, err := chain.StateAt(block.Header())
 			require.NoError(t, err)
 			require.Equal(t, specTestAmount, stateDB.GetBalance(specTestRecipient))
 			receipts := chain.GetReceiptsByBlockHash(block.Hash())

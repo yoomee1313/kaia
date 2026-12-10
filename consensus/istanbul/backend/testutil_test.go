@@ -189,16 +189,9 @@ func newTestContext(numNodes int, config *params.ChainConfig, overrides *testOve
 	}).(*backend)
 
 	// Create blockchain
-	cacheConfig := &blockchain.CacheConfig{
-		ArchiveMode:       false,
-		CacheSize:         512,
-		BlockInterval:     blockchain.DefaultBlockInterval,
-		TriesInMemory:     blockchain.DefaultTriesInMemory,
-		SnapshotCacheSize: 0, // Disable state snapshot
-	}
 	chainSealer := istanbul.NewSealerImpl(nodeKeys[0])
 	types.SetHeaderHashFn(chainSealer.HeaderHash)
-	chain, err := blockchain.NewBlockChain(dbm, cacheConfig, config, chainSealer, vm.Config{})
+	chain, err := blockchain.NewBlockChain(dbm, nil, config, chainSealer, vm.Config{})
 	if err != nil {
 		panic(err)
 	}
@@ -287,7 +280,7 @@ func (ctx *testContext) MakeBlock(parent *types.Block) *types.Block {
 	if err := chain.PrepareHeader(header); err != nil {
 		panic(err)
 	}
-	state, _ := chain.StateAt(parent.Root())
+	state, _ := chain.StateAt(parent.Header())
 	block, _ := chain.Processor().FinalizeState(header, state, nil, nil)
 	return block
 }

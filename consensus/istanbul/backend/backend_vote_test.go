@@ -80,7 +80,7 @@ func sealProposalWithVote(t *testing.T, chain *blockchain.BlockChain, authorKey 
 		header.MixHash[i] = prevMixHash[i] ^ revealHash[i]
 	}
 
-	state, err := chain.StateAt(parent.Root())
+	state, err := chain.StateAt(parent.Header())
 	require.NoError(t, err)
 	block, err := chain.Processor().FinalizeState(header, state, nil, nil)
 	require.NoError(t, err)

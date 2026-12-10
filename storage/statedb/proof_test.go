@@ -26,48 +26,108 @@ import (
 	"bytes"
 	crand "crypto/rand"
 	"encoding/binary"
+	"fmt"
 	mrand "math/rand"
+	"slices"
 	"sort"
 	"testing"
 
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/crypto"
-	"github.com/kaiachain/kaia/storage/database"
+	"github.com/stretchr/testify/require"
 )
+
+// mustProve returns the proof of keys in trie.
+func mustProve(t testing.TB, trie *merkleTrie, keys ...[]byte) [][]byte {
+	t.Helper()
+	proof, err := trie.Prove(keys...)
+	require.NoError(t, err)
+	return proof
+}
+
+// verifyProof checks merkle proofs. The given proof must contain the value for
+// key in a trie with the given root hash. verifyProof returns an error if the
+// proof contains invalid trie nodes or the wrong value.
+func verifyProof(rootHash common.Hash, key []byte, proof [][]byte) ([]byte, error) {
+	proofDB := proofNodes(proof)
+	key = keybytesToHex(key)
+	wantHash := rootHash
+	for i := 0; ; i++ {
+		buf := proofDB[wantHash]
+		if buf == nil {
+			return nil, fmt.Errorf("proof node %d (hash %064x) missing", i, wantHash)
+		}
+		n, err := decodeNode(wantHash[:], buf)
+		if err != nil {
+			return nil, fmt.Errorf("bad proof node %d: %v", i, err)
+		}
+		keyrest, cld := get(n, key, true)
+		switch cld := cld.(type) {
+		case nil:
+			// The trie doesn't contain the key.
+			return nil, nil
+		case hashNode:
+			key = keyrest
+			copy(wantHash[:], cld)
+		case valueNode:
+			return cld, nil
+		}
+	}
+}
+
+// TestProveKeys tests that the proof of two keys has the nodes of the first,
+// then those of the second that are not in the first.
+func TestProveKeys(t *testing.T) {
+	trie, vals := randomTrie(500)
+	trie.Hash() // otherwise each proof hashes the whole trie
+	var prev []byte
+	for _, kv := range vals {
+		if prev != nil {
+			want := mustProve(t, trie, prev)
+			second := mustProve(t, trie, kv.k)
+			for _, node := range second {
+				if !slices.ContainsFunc(want, func(n []byte) bool { return bytes.Equal(n, node) }) {
+					want = append(want, node)
+				}
+			}
+			got := mustProve(t, trie, prev, kv.k)
+			require.Equal(t, want, got)
+			require.Less(t, len(got), len(mustProve(t, trie, prev))+len(second))
+		}
+		prev = kv.k
+	}
+}
 
 func TestProof(t *testing.T) {
 	trie, vals := randomTrie(500)
 	root := trie.Hash()
 	for _, kv := range vals {
-		proofs := database.NewMemoryDBManager()
-		if trie.Prove(kv.k, 0, proofs) != nil {
+		proofs, err := trie.Prove(kv.k)
+		if err != nil {
 			t.Fatalf("missing key %x while constructing proof", kv.k)
 		}
-		val, err, _ := VerifyProof(root, kv.k, proofs)
+		val, err := verifyProof(root, kv.k, proofs)
 		if err != nil {
-			t.Fatalf("VerifyProof error for key %x: %v\nraw proof: %v", kv.k, err, proofs)
+			t.Fatalf("verifyProof error for key %x: %v\nraw proof: %v", kv.k, err, proofs)
 		}
 		if !bytes.Equal(val, kv.v) {
-			t.Fatalf("VerifyProof returned wrong value for key %x: got %x, want %x", kv.k, val, kv.v)
+			t.Fatalf("verifyProof returned wrong value for key %x: got %x, want %x", kv.k, val, kv.v)
 		}
 	}
 }
 
 func TestOneElementProof(t *testing.T) {
-	trie := new(Trie)
+	trie := new(merkleTrie)
 	updateString(trie, "k", "v")
-	memDBManager := database.NewMemoryDBManager()
-	proofs := memDBManager.GetMemDB()
-	trie.Prove([]byte("k"), 0, memDBManager)
-	if len(proofs.Keys()) != 1 {
+	proofs := mustProve(t, trie, []byte("k"))
+	if len(proofs) != 1 {
 		t.Error("proof should have one element")
 	}
-	val, err, _ := VerifyProof(trie.Hash(), []byte("k"), memDBManager)
+	val, err := verifyProof(trie.Hash(), []byte("k"), proofs)
 	if err != nil {
-		t.Fatalf("VerifyProof error: %v\nproof hashes: %v", err, proofs.Keys())
+		t.Fatalf("verifyProof error: %v\nproof: %x", err, proofs)
 	}
 	if !bytes.Equal(val, []byte("v")) {
-		t.Fatalf("VerifyProof returned wrong value: got %x, want 'k'", val)
+		t.Fatalf("verifyProof returned wrong value: got %x, want 'k'", val)
 	}
 }
 
@@ -75,19 +135,12 @@ func TestVerifyBadProof(t *testing.T) {
 	trie, vals := randomTrie(800)
 	root := trie.Hash()
 	for _, kv := range vals {
-		memDBManager := database.NewMemoryDBManager()
-		proofs := memDBManager.GetMemDB()
-		trie.Prove(kv.k, 0, memDBManager)
-		if len(proofs.Keys()) == 0 {
+		proofs := mustProve(t, trie, kv.k)
+		if len(proofs) == 0 {
 			t.Fatal("zero length proof")
 		}
-		keys := proofs.Keys()
-		key := keys[mrand.Intn(len(keys))]
-		node, _ := proofs.Get(key)
-		proofs.Delete(key)
-		mutateByte(node)
-		proofs.Put(crypto.Keccak256(node), node)
-		if _, err, _ := VerifyProof(root, kv.k, memDBManager); err == nil {
+		mutateByte(proofs[mrand.Intn(len(proofs))])
+		if _, err := verifyProof(root, kv.k, proofs); err == nil {
 			t.Fatalf("expected proof to fail for key %x", kv.k)
 		}
 	}
@@ -112,13 +165,7 @@ func TestRangeProof(t *testing.T) {
 		start := mrand.Intn(len(entries))
 		end := mrand.Intn(len(entries)-start) + start + 1
 
-		proof := database.NewMemoryDBManager()
-		if err := trie.Prove(entries[start].k, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the first node %v", err)
-		}
-		if err := trie.Prove(entries[end-1].k, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the last node %v", err)
-		}
+		proof := mustProve(t, trie, entries[start].k, entries[end-1].k)
 		var keys [][]byte
 		var vals [][]byte
 		for i := start; i < end; i++ {
@@ -144,7 +191,6 @@ func TestRangeProofWithNonExistentProof(t *testing.T) {
 	for i := range 500 {
 		start := mrand.Intn(len(entries))
 		end := mrand.Intn(len(entries)-start) + start + 1
-		proof := database.NewMemoryDBManager()
 
 		// Short circuit if the decreased key is same with the previous key
 		first := decreseKey(common.CopyBytes(entries[start].k))
@@ -164,12 +210,7 @@ func TestRangeProofWithNonExistentProof(t *testing.T) {
 		if bytes.Compare(last, entries[end-1].k) < 0 {
 			continue
 		}
-		if err := trie.Prove(first, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the first node %v", err)
-		}
-		if err := trie.Prove(last, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the last node %v", err)
-		}
+		proof := mustProve(t, trie, first, last)
 		var keys [][]byte
 		var vals [][]byte
 		for i := start; i < end; i++ {
@@ -182,15 +223,9 @@ func TestRangeProofWithNonExistentProof(t *testing.T) {
 		}
 	}
 	// Special case, two edge proofs for two edge key.
-	proof := database.NewMemoryDBManager()
 	first := common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000000").Bytes()
 	last := common.MaxHash.Bytes()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof := mustProve(t, trie, first, last)
 	var k [][]byte
 	var v [][]byte
 	for i := 0; i < len(entries); i++ {
@@ -218,13 +253,7 @@ func TestRangeProofWithInvalidNonExistentProof(t *testing.T) {
 	start, end := 100, 200
 	first := decreseKey(common.CopyBytes(entries[start].k))
 
-	proof := database.NewMemoryDBManager()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(entries[end-1].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof := mustProve(t, trie, first, entries[end-1].k)
 	start = 105 // Gap created
 	k := make([][]byte, 0)
 	v := make([][]byte, 0)
@@ -240,13 +269,7 @@ func TestRangeProofWithInvalidNonExistentProof(t *testing.T) {
 	// Case 2
 	start, end = 100, 200
 	last := increseKey(common.CopyBytes(entries[end-1].k))
-	proof = database.NewMemoryDBManager()
-	if err := trie.Prove(entries[start].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, trie, entries[start].k, last)
 	end = 195 // Capped slice
 	k = make([][]byte, 0)
 	v = make([][]byte, 0)
@@ -274,10 +297,7 @@ func TestOneElementRangeProof(t *testing.T) {
 	// One element with existent edge proof, both edge proofs
 	// point to the SAME key.
 	start := 1000
-	proof := database.NewMemoryDBManager()
-	if err := trie.Prove(entries[start].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
+	proof := mustProve(t, trie, entries[start].k)
 	_, err := VerifyRangeProof(trie.Hash(), entries[start].k, entries[start].k, [][]byte{entries[start].k}, [][]byte{entries[start].v}, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -286,13 +306,7 @@ func TestOneElementRangeProof(t *testing.T) {
 	// One element with left non-existent edge proof
 	start = 1000
 	first := decreseKey(common.CopyBytes(entries[start].k))
-	proof = database.NewMemoryDBManager()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(entries[start].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, trie, first, entries[start].k)
 	_, err = VerifyRangeProof(trie.Hash(), first, entries[start].k, [][]byte{entries[start].k}, [][]byte{entries[start].v}, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -301,13 +315,7 @@ func TestOneElementRangeProof(t *testing.T) {
 	// One element with right non-existent edge proof
 	start = 1000
 	last := increseKey(common.CopyBytes(entries[start].k))
-	proof = database.NewMemoryDBManager()
-	if err := trie.Prove(entries[start].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, trie, entries[start].k, last)
 	_, err = VerifyRangeProof(trie.Hash(), entries[start].k, last, [][]byte{entries[start].k}, [][]byte{entries[start].v}, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -316,32 +324,20 @@ func TestOneElementRangeProof(t *testing.T) {
 	// One element with two non-existent edge proofs
 	start = 1000
 	first, last = decreseKey(common.CopyBytes(entries[start].k)), increseKey(common.CopyBytes(entries[start].k))
-	proof = database.NewMemoryDBManager()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, trie, first, last)
 	_, err = VerifyRangeProof(trie.Hash(), first, last, [][]byte{entries[start].k}, [][]byte{entries[start].v}, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 
 	// Test the mini trie with only a single element.
-	tinyTrie := new(Trie)
+	tinyTrie := new(merkleTrie)
 	entry := &kv{randBytes(32), randBytes(20), false}
 	tinyTrie.Update(entry.k, entry.v)
 
 	first = common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000000").Bytes()
 	last = entry.k
-	proof = database.NewMemoryDBManager()
-	if err := tinyTrie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := tinyTrie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, tinyTrie, first, last)
 	_, err = VerifyRangeProof(tinyTrie.Hash(), first, last, [][]byte{entry.k}, [][]byte{entry.v}, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -370,28 +366,16 @@ func TestAllElementsProof(t *testing.T) {
 	}
 
 	// With edge proofs, it should still work.
-	proof := database.NewMemoryDBManager()
-	if err := trie.Prove(entries[0].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(entries[len(entries)-1].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof := mustProve(t, trie, entries[0].k, entries[len(entries)-1].k)
 	_, err = VerifyRangeProof(trie.Hash(), k[0], k[len(k)-1], k, v, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 
 	// Even with non-existent edge proofs, it should still work.
-	proof = database.NewMemoryDBManager()
 	first := common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000000").Bytes()
 	last := common.MaxHash.Bytes()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, trie, first, last)
 	_, err = VerifyRangeProof(trie.Hash(), first, last, k, v, proof)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -401,7 +385,7 @@ func TestAllElementsProof(t *testing.T) {
 // TestSingleSideRangeProof tests the range starts from zero.
 func TestSingleSideRangeProof(t *testing.T) {
 	for range 64 {
-		trie := new(Trie)
+		trie := new(merkleTrie)
 		entries := entrySlice{}
 		for range 4096 {
 			value := &kv{randBytes(32), randBytes(20), false}
@@ -412,13 +396,7 @@ func TestSingleSideRangeProof(t *testing.T) {
 
 		cases := []int{0, 1, 50, 100, 1000, 2000, len(entries) - 1}
 		for _, pos := range cases {
-			proof := database.NewMemoryDBManager()
-			if err := trie.Prove(common.Hash{}.Bytes(), 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
-			if err := trie.Prove(entries[pos].k, 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
+			proof := mustProve(t, trie, common.Hash{}.Bytes(), entries[pos].k)
 			k := make([][]byte, 0)
 			v := make([][]byte, 0)
 			for i := 0; i <= pos; i++ {
@@ -436,7 +414,7 @@ func TestSingleSideRangeProof(t *testing.T) {
 // TestReverseSingleSideRangeProof tests the range ends with 0xffff...fff.
 func TestReverseSingleSideRangeProof(t *testing.T) {
 	for range 64 {
-		trie := new(Trie)
+		trie := new(merkleTrie)
 		entries := entrySlice{}
 		for range 4096 {
 			value := &kv{randBytes(32), randBytes(20), false}
@@ -447,14 +425,8 @@ func TestReverseSingleSideRangeProof(t *testing.T) {
 
 		cases := []int{0, 1, 50, 100, 1000, 2000, len(entries) - 1}
 		for _, pos := range cases {
-			proof := database.NewMemoryDBManager()
-			if err := trie.Prove(entries[pos].k, 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
 			last := common.MaxHash
-			if err := trie.Prove(last.Bytes(), 0, proof); err != nil {
-				t.Fatalf("Failed to prove the last node %v", err)
-			}
+			proof := mustProve(t, trie, entries[pos].k, last.Bytes())
 			k := make([][]byte, 0)
 			v := make([][]byte, 0)
 			for i := pos; i < len(entries); i++ {
@@ -482,13 +454,7 @@ func TestBadRangeProof(t *testing.T) {
 	for i := range 500 {
 		start := mrand.Intn(len(entries))
 		end := mrand.Intn(len(entries)-start) + start + 1
-		proof := database.NewMemoryDBManager()
-		if err := trie.Prove(entries[start].k, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the first node %v", err)
-		}
-		if err := trie.Prove(entries[end-1].k, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the last node %v", err)
-		}
+		proof := mustProve(t, trie, entries[start].k, entries[end-1].k)
 		var keys [][]byte
 		var vals [][]byte
 		for i := start; i < end; i++ {
@@ -543,7 +509,7 @@ func TestBadRangeProof(t *testing.T) {
 // TestGappedRangeProof focuses on the small trie with embedded nodes.
 // If the gapped node is embedded in the trie, it should be detected too.
 func TestGappedRangeProof(t *testing.T) {
-	trie := new(Trie)
+	trie := new(merkleTrie)
 	var entries []*kv // Sorted entries
 	for i := range byte(10) {
 		value := &kv{common.LeftPadBytes([]byte{i}, 32), []byte{i}, false}
@@ -551,13 +517,7 @@ func TestGappedRangeProof(t *testing.T) {
 		entries = append(entries, value)
 	}
 	first, last := 2, 8
-	proof := database.NewMemoryDBManager()
-	if err := trie.Prove(entries[first].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(entries[last-1].k, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof := mustProve(t, trie, entries[first].k, entries[last-1].k)
 	var keys [][]byte
 	var vals [][]byte
 	for i := first; i < last; i++ {
@@ -587,13 +547,7 @@ func TestSameSideProofs(t *testing.T) {
 	first = decreseKey(first)
 	last := decreseKey(common.CopyBytes(entries[pos].k))
 
-	proof := database.NewMemoryDBManager()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof := mustProve(t, trie, first, last)
 	_, err := VerifyRangeProof(trie.Hash(), first, last, [][]byte{entries[pos].k}, [][]byte{entries[pos].v}, proof)
 	if err == nil {
 		t.Fatalf("Expected error, got nil")
@@ -603,13 +557,7 @@ func TestSameSideProofs(t *testing.T) {
 	last = increseKey(common.CopyBytes(entries[pos].k))
 	last = increseKey(last)
 
-	proof = database.NewMemoryDBManager()
-	if err := trie.Prove(first, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the first node %v", err)
-	}
-	if err := trie.Prove(last, 0, proof); err != nil {
-		t.Fatalf("Failed to prove the last node %v", err)
-	}
+	proof = mustProve(t, trie, first, last)
 	_, err = VerifyRangeProof(trie.Hash(), first, last, [][]byte{entries[pos].k}, [][]byte{entries[pos].v}, proof)
 	if err == nil {
 		t.Fatalf("Expected error, got nil")
@@ -617,7 +565,7 @@ func TestSameSideProofs(t *testing.T) {
 }
 
 func TestHasRightElement(t *testing.T) {
-	trie := new(Trie)
+	trie := new(merkleTrie)
 	var entries entrySlice
 	for range 4096 {
 		value := &kv{randBytes(32), randBytes(20), false}
@@ -648,30 +596,18 @@ func TestHasRightElement(t *testing.T) {
 			lastKey  []byte
 			start    = c.start
 			end      = c.end
-			proof    = database.NewMemoryDBManager()
 		)
 		if c.start == -1 {
 			firstKey, start = common.Hash{}.Bytes(), 0
-			if err := trie.Prove(firstKey, 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
 		} else {
 			firstKey = entries[c.start].k
-			if err := trie.Prove(entries[c.start].k, 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
 		}
 		if c.end == -1 {
 			lastKey, end = common.MaxHash.Bytes(), len(entries)
-			if err := trie.Prove(lastKey, 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
 		} else {
 			lastKey = entries[c.end-1].k
-			if err := trie.Prove(entries[c.end-1].k, 0, proof); err != nil {
-				t.Fatalf("Failed to prove the first node %v", err)
-			}
 		}
+		proof := mustProve(t, trie, firstKey, lastKey)
 		k := make([][]byte, 0)
 		v := make([][]byte, 0)
 		for i := start; i < end; i++ {
@@ -706,11 +642,8 @@ func TestEmptyRangeProof(t *testing.T) {
 		{500, true},
 	}
 	for _, c := range cases {
-		proof := database.NewMemoryDBManager()
 		first := increseKey(common.CopyBytes(entries[c.pos].k))
-		if err := trie.Prove(first, 0, proof); err != nil {
-			t.Fatalf("Failed to prove the first node %v", err)
-		}
+		proof := mustProve(t, trie, first)
 		_, err := VerifyRangeProof(trie.Hash(), first, nil, nil, nil, proof)
 		if c.err && err == nil {
 			t.Fatalf("Expected error, got nil")
@@ -735,21 +668,17 @@ func TestBloatedProof(t *testing.T) {
 	var keys [][]byte
 	var vals [][]byte
 
-	proof := database.NewMemoryDBManager()
+	var proved [][]byte
 	// In the 'malicious' case, we add proofs for every single item
 	// (but only one key/value pair used as leaf)
 	for i, entry := range entries {
-		trie.Prove(entry.k, 0, proof)
+		proved = append(proved, entry.k)
 		if i == 50 {
 			keys = append(keys, entry.k)
 			vals = append(vals, entry.v)
 		}
 	}
-	// For reference, we use the same function, but _only_ prove the first
-	// and last element
-	want := database.NewMemoryDBManager()
-	trie.Prove(keys[0], 0, want)
-	trie.Prove(keys[len(keys)-1], 0, want)
+	proof := mustProve(t, trie, proved...)
 
 	if _, err := VerifyRangeProof(trie.Hash(), keys[0], keys[len(keys)-1], keys, vals, proof); err != nil {
 		t.Fatalf("expected bloated proof to succeed, got %v", err)
@@ -797,9 +726,7 @@ func BenchmarkProve(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		kv := vals[keys[i%len(keys)]]
-		memDBManager := database.NewMemoryDBManager()
-		proofs := memDBManager.GetMemDB()
-		if trie.Prove(kv.k, 0, memDBManager); len(proofs.Keys()) == 0 {
+		if proofs, _ := trie.Prove(kv.k); len(proofs) == 0 {
 			b.Fatalf("zero length proof for %x", kv.k)
 		}
 	}
@@ -809,25 +736,23 @@ func BenchmarkVerifyProof(b *testing.B) {
 	trie, vals := randomTrie(100)
 	root := trie.Hash()
 	var keys []string
-	var proofs []database.DBManager
+	var proofs [][][]byte
 	for k := range vals {
 		keys = append(keys, k)
-		proof := database.NewMemoryDBManager()
-		trie.Prove([]byte(k), 0, proof)
-		proofs = append(proofs, proof)
+		proofs = append(proofs, mustProve(b, trie, []byte(k)))
 	}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		im := i % len(keys)
-		if _, err, _ := VerifyProof(root, []byte(keys[im]), proofs[im]); err != nil {
+		if _, err := verifyProof(root, []byte(keys[im]), proofs[im]); err != nil {
 			b.Fatalf("key %x: %v", keys[im], err)
 		}
 	}
 }
 
-func randomTrie(n int) (*Trie, map[string]*kv) {
-	trie := new(Trie)
+func randomTrie(n int) (*merkleTrie, map[string]*kv) {
+	trie := new(merkleTrie)
 	vals := make(map[string]*kv)
 	for i := range byte(100) {
 		value := &kv{common.LeftPadBytes([]byte{i}, 32), []byte{i}, false}
@@ -851,8 +776,8 @@ func randBytes(n int) []byte {
 	return r
 }
 
-func nonRandomTrie(n int) (*Trie, map[string]*kv) {
-	trie := new(Trie)
+func nonRandomTrie(n int) (*merkleTrie, map[string]*kv) {
+	trie := new(merkleTrie)
 	vals := make(map[string]*kv)
 	max := uint64(0xffffffffffffffff)
 	for i := uint64(0); i < uint64(n); i++ {
@@ -866,4 +791,15 @@ func nonRandomTrie(n int) (*Trie, map[string]*kv) {
 		vals[string(elem.k)] = elem
 	}
 	return trie, vals
+}
+
+// keysOf returns the keys of db.
+func keysOf(db table) [][]byte {
+	var keys [][]byte
+	it := db.NewIterator(nil, nil)
+	defer it.Release()
+	for it.Next() {
+		keys = append(keys, common.CopyBytes(it.Key()))
+	}
+	return keys
 }

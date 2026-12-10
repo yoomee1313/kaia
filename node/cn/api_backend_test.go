@@ -429,10 +429,7 @@ func TestCNAPIBackend_StateAndHeaderByNumber(t *testing.T) {
 	block := newBlock(int(blockNum))
 	var reciept types.Receipts
 
-	stateDB, err := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stateDB := state.NewMemory()
 	stateDB.SetNonce(addrs[0], 123)
 	stateDB.SetNonce(addrs[1], 321)
 
@@ -465,7 +462,7 @@ func TestCNAPIBackend_StateAndHeaderByNumber(t *testing.T) {
 		mockCtrl, mockBlockChain, _, api := newCNAPIBackend(t)
 
 		mockBlockChain.EXPECT().GetHeaderByNumber(blockNum).Return(expectedHeader).Times(1)
-		mockBlockChain.EXPECT().StateAt(expectedHeader.Root).Return(stateDB, nil).Times(1)
+		mockBlockChain.EXPECT().StateAt(expectedHeader).Return(stateDB, nil).Times(1)
 		returnedStateDB, header, err := api.StateAndHeaderByNumber(context.Background(), rpc.BlockNumber(blockNum))
 
 		assert.Equal(t, stateDB, returnedStateDB)

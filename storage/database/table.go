@@ -109,6 +109,20 @@ const (
 	// node/cn/snap
 	SnapshotSyncStatus
 
+	// storage/statedb
+	TrieNodes
+	Codes
+	LegacyCodes
+	Preimages
+	PruningEnabled
+	PruningMarks
+	LastPrunedBlock
+	StateTrieMigration
+	MigratingTrieNodes
+	MigratingCodes
+	MigratingLegacyCodes
+	MigratingPreimages
+
 	tableIDSize // the number of tables; keep last
 )
 
@@ -119,7 +133,16 @@ type Table struct {
 	dir    DBEntryType
 	prefix string
 	suffix string
-	db     Database // the database of dir; set by initTables
+	db     tableStore // the database of dir; set by initTables
+}
+
+// tableStore is what a Table uses of its database: an engine, or a stateTrieDir.
+type tableStore interface {
+	KeyValueWriter
+	Get(key []byte) ([]byte, error)
+	Has(key []byte) (bool, error)
+	NewBatch() Batch
+	Iteratee
 }
 
 // tables holds every table, without its db. A table is never removed, even when
@@ -191,6 +214,19 @@ var tables = [tableIDSize]Table{
 	SnapshotRecovery:  {name: "snapshot recovery", dir: SnapshotDB, prefix: "SnapshotRecovery"},
 
 	SnapshotSyncStatus: {name: "snapshot sync status", dir: SnapshotDB, prefix: "SnapshotSyncStatus"},
+
+	TrieNodes:            {name: "trie node", dir: StateTrieDB},
+	Codes:                {name: "contract code", dir: StateTrieDB, prefix: "c"},
+	LegacyCodes:          {name: "contract code (legacy key)", dir: StateTrieDB},
+	Preimages:            {name: "preimage", dir: StateTrieDB, prefix: "secure-key-"},
+	PruningEnabled:       {name: "live pruning", dir: MiscDB, prefix: "PruningEnabled"},
+	PruningMarks:         {name: "pruning mark", dir: MiscDB, prefix: "Pruning-"},
+	LastPrunedBlock:      {name: "last pruned block", dir: MiscDB, prefix: "lastPrunedBlockNumber"},
+	StateTrieMigration:   {name: "state trie migration", dir: MiscDB, prefix: "migrationStatus"},
+	MigratingTrieNodes:   {name: "trie node (migrating)", dir: StateTrieMigrationDB},
+	MigratingCodes:       {name: "contract code (migrating)", dir: StateTrieMigrationDB, prefix: "c"},
+	MigratingLegacyCodes: {name: "contract code, legacy key (migrating)", dir: StateTrieMigrationDB},
+	MigratingPreimages:   {name: "preimage (migrating)", dir: StateTrieMigrationDB, prefix: "secure-key-"},
 }
 
 // knownOverlaps are the pairs of tables, the smaller id first, whose prefixes
@@ -209,16 +245,30 @@ var knownOverlaps = [][2]TableID{
 	{CanonicalHashes, TotalBlockScores},
 	{HeadBlockHash, HeadBlockBackupHash},
 	{HeadFastBlockHash, HeadFastBlockBackupHash},
+	{ChaindatafetcherCheckpoint, Codes},
+	{ChildChainTxHashes, Codes},
+	{ChildOperatorFeePayer, Codes},
+	{Councils, Codes},
+	{ValidSections, Codes},
+	{TxLookups, LastPrunedBlock},
 }
 
 // init panics if two prefixes are equal or one starts with the other, except for
 // knownOverlaps, or if a table is missing in tables. Prefixes of different
 // directories are compared too, since the directories share one key space in a
-// single DB.
+// single DB. The tables without a prefix, from before prefixes were used, and
+// those of the state trie migration directory, which mirror the ones they
+// replace, are left out.
 func init() {
 	for i, a := range tables {
+		if a.name == "" {
+			panic(fmt.Sprintf("storage: table %d is missing", i))
+		}
 		for j := i + 1; j < len(tables); j++ {
 			b := tables[j]
+			if a.prefix == "" || b.prefix == "" || a.dir == StateTrieMigrationDB || b.dir == StateTrieMigrationDB {
+				continue
+			}
 			if !strings.HasPrefix(a.prefix, b.prefix) && !strings.HasPrefix(b.prefix, a.prefix) {
 				continue
 			}
@@ -233,6 +283,9 @@ func (t *Table) String() string { return t.name }
 
 // key returns the stored key of k.
 func (t *Table) key(k []byte) []byte {
+	if t.prefix == "" && t.suffix == "" {
+		return k
+	}
 	key := make([]byte, 0, len(t.prefix)+len(k)+len(t.suffix))
 	return append(append(append(key, t.prefix...), k...), t.suffix...)
 }

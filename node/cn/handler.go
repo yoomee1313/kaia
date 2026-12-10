@@ -54,6 +54,7 @@ import (
 	"github.com/kaiachain/kaia/node/cn/snap"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work"
@@ -158,6 +159,8 @@ type ProtocolManager struct {
 
 	txpool      work.TxPool
 	blockchain  work.BlockChain
+	trieDB      *statedb.Database // serves the node data and, with snaps, the snap protocol
+	snaps       *snapshot.Tree    // nil if the snapshot is disabled
 	chainconfig *params.ChainConfig
 	maxPeers    int
 
@@ -213,7 +216,7 @@ type ProtocolManager struct {
 // NewProtocolManager returns a new Kaia sub protocol manager. The Kaia sub protocol manages peers capable
 // with the Kaia network.
 func NewProtocolManager(config *params.ChainConfig, mode downloader.SyncMode, networkId uint64, mux *event.TypeMux,
-	txpool work.TxPool, handler consensus.Handler, blockchain work.BlockChain, chainDB database.DBManager, cacheLimit int,
+	txpool work.TxPool, handler consensus.Handler, blockchain work.BlockChain, chainDB database.DBManager, trieDB *statedb.Database, snaps *snapshot.Tree, cacheLimit int,
 	nodetype common.ConnType, cnconfig *Config, stakingModule staking.StakingModule,
 ) (*ProtocolManager, error) {
 	// Create the protocol manager with the base fields
@@ -222,6 +225,8 @@ func NewProtocolManager(config *params.ChainConfig, mode downloader.SyncMode, ne
 		eventMux:          mux,
 		txpool:            txpool,
 		blockchain:        blockchain,
+		trieDB:            trieDB,
+		snaps:             snaps,
 		chainconfig:       config,
 		peers:             newPeerSet(),
 		newPeerCh:         make(chan Peer),
@@ -381,13 +386,13 @@ func NewProtocolManager(config *params.ChainConfig, mode downloader.SyncMode, ne
 		// indexing the entire trie
 		var stateBloom *statedb.SyncBloom
 		if atomic.LoadUint32(&manager.fastSync) == 1 && atomic.LoadUint32(&manager.snapSync) == 0 {
-			stateBloom = statedb.NewSyncBloom(uint64(cacheLimit), chainDB.GetStateTrieDB())
+			stateBloom = statedb.NewSyncBloom(uint64(cacheLimit), chainDB)
 		}
 		var proposerPolicy uint64
 		if config.Istanbul != nil {
 			proposerPolicy = config.Istanbul.ProposerPolicy
 		}
-		manager.downloader = downloader.New(mode, chainDB, stateBloom, manager.eventMux, blockchain, nil, manager.stakingModule, manager.removePeer, proposerPolicy)
+		manager.downloader = downloader.New(mode, chainDB, trieDB, snaps, stateBloom, manager.eventMux, blockchain, nil, manager.stakingModule, manager.removePeer, proposerPolicy)
 	}
 
 	// Create and set fetcher
@@ -583,7 +588,7 @@ func (pm *ProtocolManager) handleSnapPeer(peer *snap.Peer) error {
 		return err
 	}
 
-	return snap.Handle(pm.blockchain, pm.downloader, peer)
+	return snap.Handle(pm.trieDB, pm.snaps, pm.downloader, peer)
 }
 
 // handle is the callback invoked to manage the life cycle of a Kaia peer. When
@@ -1154,11 +1159,7 @@ func handleNodeDataRequestMsg(pm *ProtocolManager, p Peer, msg p2p.Msg) error {
 		lookups++
 		// Retrieve the requested state entry, stopping if enough was found
 		// TODO-Kaia-Snapsync now the code and trienode is mixed in the protocol level, separate these two types.
-		entry, err := pm.blockchain.TrieNode(hash)
-		if len(entry) == 0 || err != nil {
-			// Read the contract code with prefix only to save unnecessary lookups.
-			entry, err = pm.blockchain.ContractCodeWithPrefix(hash)
-		}
+		entry, err := pm.trieDB.NodeData(hash)
 		if err == nil && len(entry) > 0 {
 			data = append(data, entry)
 			bytes += len(entry)

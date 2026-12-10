@@ -424,6 +424,14 @@ func (dl *diffLayer) Update(blockRoot common.Hash, destructs map[common.Hash]str
 	return newDiffLayer(dl, blockRoot, destructs, accounts, storage)
 }
 
+func (dl *diffLayer) Commit(blockRoot common.Hash, destructs map[common.Hash]struct{}, accounts map[common.Hash][]byte, storage map[common.Hash]map[common.Hash][]byte) {
+	dl.lock.RLock()
+	tree := dl.origin.tree
+	dl.lock.RUnlock()
+
+	tree.commit(blockRoot, dl.root, destructs, accounts, storage)
+}
+
 // flatten pushes all data from this point downwards, flattening everything into
 // a single diff at the bottom. Since usually the lowermost diff is the largest,
 // the flattening builds up from there in reverse.

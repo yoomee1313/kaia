@@ -29,7 +29,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 type BenchConfig struct {
@@ -62,8 +61,7 @@ func makeBenchConfig() *BenchConfig {
 	// Debug       bool
 	// EVMConfig   vm.Config
 
-	memDBManager := database.NewMemoryDBManager()
-	cfg.State, _ = state.New(common.Hash{}, state.NewDatabase(memDBManager), nil, nil)
+	cfg.State = state.NewMemory()
 	cfg.GetHashFn = func(n uint64) common.Hash {
 		return common.BytesToHash(crypto.Keccak256([]byte(new(big.Int).SetUint64(n).String())))
 	}

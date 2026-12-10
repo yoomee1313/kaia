@@ -31,7 +31,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
@@ -180,7 +179,7 @@ type preGeneratedTC struct {
 
 	dbc           *database.DBConfig
 	levelDBOption *opt.Options
-	cacheConfig   *blockchain.CacheConfig
+	stores        *storeConfig
 }
 
 // BenchmarkDataGeneration_Aspen generates the data with Aspen network's database configurations.
@@ -189,7 +188,7 @@ func BenchmarkDataGeneration_Aspen(b *testing.B) {
 	tc.testName = "BenchmarkDataGeneration_Aspen"
 	tc.originalDataDir = aspen500_orig
 
-	tc.cacheConfig = defaultCacheConfig()
+	tc.stores = defaultStores()
 
 	tc.dbc, tc.levelDBOption = genAspenOptions()
 
@@ -202,7 +201,7 @@ func BenchmarkDataGeneration_Kairos(b *testing.B) {
 	tc.testName = "BenchmarkDataGeneration_Kairos"
 	tc.originalDataDir = kairos500_orig
 
-	tc.cacheConfig = defaultCacheConfig()
+	tc.stores = defaultStores()
 
 	tc.dbc, tc.levelDBOption = genKairosOptions()
 
@@ -216,7 +215,7 @@ func BenchmarkDataGeneration_CandidateLevelDB(b *testing.B) {
 	tc.testName = "BenchmarkDataGeneration_CandidateLevelDB"
 	tc.originalDataDir = candidate500LevelDB_orig
 
-	tc.cacheConfig = defaultCacheConfig()
+	tc.stores = defaultStores()
 
 	tc.dbc, tc.levelDBOption = genCandidateLevelDBOptions()
 
@@ -230,7 +229,7 @@ func BenchmarkDataGeneration_CandidateBadgerDB(b *testing.B) {
 	tc.testName = "BenchmarkDataGeneration_CandidateBadgerDB"
 	tc.originalDataDir = candidate500BadgerDB_orig
 
-	tc.cacheConfig = defaultCacheConfig()
+	tc.stores = defaultStores()
 
 	tc.dbc, tc.levelDBOption = genCandidateBadgerDBOptions()
 
@@ -245,7 +244,7 @@ func BenchmarkDataGeneration_Kairos_ControlGroup(b *testing.B) {
 	tc.originalDataDir = kairos1_orig
 	tc.numTotalAccountsToGenerate = 10000
 
-	tc.cacheConfig = defaultCacheConfig()
+	tc.stores = defaultStores()
 
 	tc.dbc, tc.levelDBOption = genKairosOptions()
 
@@ -326,6 +325,6 @@ func getGenerationTestDefaultTC() *preGeneratedTC {
 		numTotalAccountsToGenerate: 500 * 10000, numTxsPerGen: 10000,
 		numTotalSenders: 10000, numReceiversPerRun: 10000,
 		filePicker: sequentialIndex, addrPicker: sequentialIndex,
-		cacheConfig: defaultCacheConfig(),
+		stores: defaultStores(),
 	}
 }

@@ -121,17 +121,6 @@ func (db *MemDB) Delete(key []byte) error {
 	return nil
 }
 
-func (db *MemDB) Keys() [][]byte {
-	db.lock.RLock()
-	defer db.lock.RUnlock()
-
-	keys := [][]byte{}
-	for key := range db.db {
-		keys = append(keys, []byte(key))
-	}
-	return keys
-}
-
 func (db *MemDB) NewBatch() Batch {
 	return &memBatch{db: db}
 }

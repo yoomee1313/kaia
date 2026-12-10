@@ -38,7 +38,6 @@ import (
 	"github.com/kaiachain/kaia/fork"
 	"github.com/kaiachain/kaia/kerrors"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1205,7 +1204,7 @@ func TestStateTransition_NonDeferredFee(t *testing.T) {
 			signer := types.LatestSignerForChainID(config.ChainID)
 
 			// Fund the sender with enough balance to cover gas.
-			statedb, _ := state.New(types.EmptyRootHash, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+			statedb := state.NewMemory()
 			statedb.AddBalance(sender, initialBalance)
 
 			tx, err := types.SignTx(

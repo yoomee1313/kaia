@@ -37,14 +37,14 @@ func TestNewTrieNodeCache(t *testing.T) {
 		expectedType reflect.Type
 		err          error
 	}{
-		{getTestFastCacheConfig(), reflect.TypeFor[*FastCache](), nil},
+		{getTestFastCacheConfig(), reflect.TypeFor[*fastCache](), nil},
 		{getTestRedisConfig(), reflect.TypeFor[*RedisCache](), nil},
-		{getTestHybridConfig(), reflect.TypeFor[*HybridCache](), nil},
+		{getTestHybridConfig(), reflect.TypeFor[*hybridCache](), nil},
 		{nil, nil, errNilTrieNodeCacheConfig},
 	}
 
 	for _, tc := range testCases {
-		cache, err := NewTrieNodeCache(tc.cacheConfig)
+		cache, err := newTrieNodeCache(tc.cacheConfig)
 		assert.Equal(t, err, tc.err)
 		assert.Equal(t, reflect.TypeOf(cache), tc.expectedType)
 	}
@@ -89,12 +89,12 @@ func TestFastCache_SaveAndLoad(t *testing.T) {
 // TestDatabase_Isolated tests that an isolated database shares the disk and the
 // trie node cache with the original, but not the trie nodes in memory.
 func TestDatabase_Isolated(t *testing.T) {
-	db := NewDatabaseWithNewCache(database.NewMemoryDBManager(), &TrieNodeCacheConfig{
+	db := NewDatabase(database.NewMemoryDBManager(), &Config{TrieNodeCacheConfig: &TrieNodeCacheConfig{
 		CacheType:         CacheTypeLocal,
 		LocalCacheSizeMiB: 10,
-	})
+	}})
 	commit := func(db *Database, key string) common.Hash {
-		trie, err := NewTrie(common.Hash{}, db, nil)
+		trie, err := newTrie(common.ExtHash{}, db, nil, false)
 		assert.NoError(t, err)
 		trie.Update([]byte(key), bytes.Repeat([]byte{1}, 40))
 		root, err := trie.Commit(nil)
@@ -102,7 +102,7 @@ func TestDatabase_Isolated(t *testing.T) {
 		return root
 	}
 	has := func(db *Database, root common.Hash) bool {
-		_, err := NewTrie(root, db, nil)
+		_, err := newTrie(root.ExtendZero(), db, nil, false)
 		return err == nil
 	}
 

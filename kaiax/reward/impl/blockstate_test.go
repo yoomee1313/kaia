@@ -23,7 +23,6 @@ import (
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,8 +49,7 @@ func TestFinalizeStateLeavesHeaderUntouched(t *testing.T) {
 				Deferred: deferred, NodeAddress: node1, Rewardbase: configured,
 				Header: header, Txs: txs, Receipts: receipts,
 			})
-			statedb, err := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
-			require.NoError(t, err)
+			statedb := state.NewMemory()
 
 			before := types.CopyHeader(header)
 			expected, err := r.GetDeferredReward(before, txs, receipts)

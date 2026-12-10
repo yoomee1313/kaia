@@ -24,13 +24,17 @@ This package is used to read/write data from/to the state object trie.
 
 # Overview of statedb package
 
-There are 3 key struct in this package: Trie, SecureTrie and Database.
+There are 3 key types in this package: StateTrie, TrieBuilder and Database.
 
-Trie struct represents a Merkle Patricia Trie.
+StateTrie is the account or storage trie of a state, whose keys are addresses or
+slots. It is a Merkle Patricia Trie with key hashing, or the flat trie if it is enabled. Hashing
+the keys using keccak256 prevents calling code from creating long chains of nodes
+that increase the access time.
 
-SecureTrie is a basically same as Trie but it wraps a trie with key hashing.
-In a SecureTrie, all access operations hash the key using keccak256.
-This prevents calling code from creating long chains of nodes that increase the access time.
+The iteration, the proofs and the nodes go by the hashes of the keys, as snap sync
+and the snapshot need them. The Merkle Patricia Trie itself is not exported.
+
+TrieBuilder builds a trie of a state, or a part of it, from the hashes of its keys.
 
 Database is an intermediate write layer between the trie data structures and
 the disk database. The aim is to accumulate trie writes in-memory and only
@@ -39,17 +43,23 @@ periodically flush a couple tries to disk, garbage collecting the remainder.
 # Source Files
 
 Related functions and variables are defined in the files listed below
-  - database.go     : Implementation of Database struct
-  - db_migration.go : Implementation of DB migration
-  - derive_sha.go   : Implementation of DeriveShaOrig used in Kaia
-  - encoding.go     : Implementation of 3 encodings: KEYBYTES, HEX and COMPACT
-  - errors.go       : Errors used in this package
-  - hasher.go       : Implementation of recursive and bottom-up hashing
-  - iterator.go     : Implementation of key-value trie iterator that traverses a Trie
-  - node.go         : Implementation of 4 types of nodes, used in Merkle Patricia Trie
-  - proof.go        : Functions which construct a Merkle Patricia Proof for the given key
-  - secure_trie.go  : Implementation of Merkle Patricia Trie with key hashing
-  - sync.go         : Implementation of state trie sync
-  - trie.go         : Implementation of Merkle Patricia Trie
+  - cache.go          : Implementation of the trie node caches, with cache_*.go
+  - database.go       : Implementation of Database, its garbage collection and pruning
+  - encoding.go       : Implementation of 3 encodings: KEYBYTES, HEX and COMPACT
+  - errors.go         : Errors used in this package
+  - flat_trie.go      : Implementation of StateTrie on the flat trie
+  - hasher.go         : Implementation of recursive and bottom-up hashing
+  - iterator.go       : Implementation of key-value trie iterator that traverses a trie
+  - jobs.go           : Background jobs on a state, like the warm-up
+  - migration.go      : Implementation of the state trie migration
+  - node.go           : Implementation of 4 types of nodes, used in Merkle Patricia Trie
+  - proof.go          : Verification of Merkle Patricia Proofs
+  - schema.go         : Keys and accessors of the data on disk
+  - secure_trie.go    : Implementation of StateTrie on the Merkle Patricia Trie
+  - stacktrie.go      : Implementation of StackTrie, which hashes sorted keys
+  - state_iterator.go : Iteration over all nodes and code of a state
+  - state_trie.go     : StateTrie and how Database opens it
+  - sync.go           : Implementation of state trie sync, with sync_bloom.go
+  - trie.go           : Implementation of Merkle Patricia Trie and TrieBuilder
 */
 package statedb

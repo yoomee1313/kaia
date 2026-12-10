@@ -107,14 +107,18 @@ type Account interface {
 type ProgramAccount interface {
 	Account
 
-	GetStorageRoot() common.ExtHash
+	GetStorageRoot() common.Hash
 	GetCodeHash() []byte
 	GetCodeFormat() params.CodeFormat
 	GetVmVersion() params.VmVersion
 
-	SetStorageRoot(h common.ExtHash)
 	SetCodeHash(h []byte)
 	SetCodeInfo(codeInfo params.CodeInfo)
+
+	// GetStorageRootExt and SetStorageRootExt access the storage root as the storage trie is stored by.
+	// Only storage/statedb should use them, everything else needs GetStorageRoot only.
+	GetStorageRootExt() common.ExtHash
+	SetStorageRootExt(h common.ExtHash)
 
 	// A variant of EncodeRLP that preserves ExtHash fields as-is.
 	// In contrast, vanilla EncodeRLP must unextend ExtHash when encoding.

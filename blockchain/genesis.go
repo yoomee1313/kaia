@@ -177,35 +177,6 @@ func (o *ChainOverrides) apply(cfg *params.ChainConfig) error {
 	return cfg.CheckConfigForkOrder()
 }
 
-// findBlockWithState returns the latest block with state.
-func findBlockWithState(db database.DBManager) *types.Block {
-	cdb := NewChainDB(db)
-	headBlock := cdb.ReadBlockByHash(cdb.ReadHeadBlockHash())
-	if headBlock == nil {
-		headBlock = cdb.ReadBlockByHash(cdb.readHeadBlockBackupHash())
-		if headBlock == nil {
-			logger.Crit("failed to read head block by head block hash")
-		}
-	}
-
-	startBlock := headBlock
-	for _, err := state.New(headBlock.Root(), state.NewDatabase(db), nil, nil); err != nil; {
-		if headBlock.NumberU64() == 0 {
-			logger.Crit("failed to find state from the head block to the genesis block",
-				"headBlockNum", headBlock.NumberU64(),
-				"headBlockHash", headBlock.Hash().String(), "headBlockRoot", headBlock.Root().String())
-		}
-		headBlock = cdb.ReadBlockByNumber(headBlock.NumberU64() - 1)
-		if headBlock == nil {
-			logger.Crit("failed to read previous block by head block number")
-		}
-		logger.Warn("found previous block", "blockNum", headBlock.NumberU64())
-	}
-	logger.Info("found the latest block with state",
-		"blockNum", headBlock.NumberU64(), "startedNum", startBlock.NumberU64())
-	return headBlock
-}
-
 // SetupGenesisBlock writes or updates the genesis block and ChainConfig in db.
 // Note that a "genesis block" is composed of a regular Block and ChainConfig, hence the return types.
 // The block and ChainConfig that will be returned/written to DB are:
@@ -270,7 +241,7 @@ func SetupGenesisBlockWithOverride(db database.DBManager, genesis *Genesis, over
 		// The genesis block is present in the database but the corresponding state might not.
 		// Because the trie can be partially corrupted, we always commit the trie.
 		// It can happen in a state migrated database or live pruned database.
-		if db.GetDomainsManager() == nil { // FlatTrie disallows re-commiting the block lower than the head block.
+		if statedb.NewDatabase(db, nil).CanRewriteGenesis() {
 			if err := commitGenesisState(genesis, db, overrides); err != nil {
 				return nil, common.Hash{}, err
 			}
@@ -360,10 +331,8 @@ func (g *Genesis) ToBlock(baseStateRoot common.Hash, db database.DBManager) *typ
 		// If db == nil, do not write to the real database. Here we supply a memory database as a placeholder.
 		db = database.NewMemoryDBManager()
 	}
-	stateDB, _ := state.New(baseStateRoot, state.NewDatabase(db), nil, &statedb.TrieOpts{
-		BaseBlockNumber: 0,
-		CommitGenesis:   true,
-	})
+	trieDB := statedb.NewDatabase(db, nil)
+	stateDB, _ := state.New(baseStateRoot, trieDB, nil, &statedb.TrieOpts{CommitGenesis: true})
 	rules := params.Rules{}
 	if g.Config != nil {
 		rules = g.Config.Rules(new(big.Int).SetUint64(g.Number))
@@ -441,8 +410,9 @@ func (g *Genesis) ToBlock(baseStateRoot common.Hash, db database.DBManager) *typ
 		}
 	}
 
-	stateDB.Commit(false)
-	stateDB.Database().TrieDB().Commit(root, true, g.Number)
+	if root, err := stateDB.Commit(false); err == nil {
+		trieDB.Commit(root, false, g.Number)
+	}
 
 	return types.NewBlock(head, nil, nil)
 }
