@@ -51,13 +51,13 @@ func init() {
 }
 
 // Used for testing
-func newEmptyTrie() *Trie {
-	trie, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+func newEmptyTrie() *merkleTrie {
+	trie, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	return trie
 }
 
 func TestEmptyTrie(t *testing.T) {
-	var trie Trie
+	var trie merkleTrie
 	res := trie.Hash()
 	exp := types.EmptyRootHash
 	if res != common.Hash(exp) {
@@ -66,7 +66,7 @@ func TestEmptyTrie(t *testing.T) {
 }
 
 func TestNull(t *testing.T) {
-	var trie Trie
+	var trie merkleTrie
 	key := make([]byte, 32)
 	value := []byte("test")
 	trie.Update(key, value)
@@ -76,12 +76,12 @@ func TestNull(t *testing.T) {
 }
 
 func TestMissingRoot(t *testing.T) {
-	trie, err := NewTrie(common.HexToHash("0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33"), NewDatabase(database.NewMemoryDBManager()), nil)
+	trie, err := newMerkleTrie(common.HexToHash("0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33"), NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	if trie != nil {
-		t.Error("NewTrie returned non-nil trie for invalid root")
+		t.Error("newMerkleTrie returned non-nil trie for invalid root")
 	}
 	if _, ok := err.(*MissingNodeError); !ok {
-		t.Errorf("NewTrie returned wrong error: %v", err)
+		t.Errorf("newMerkleTrie returned wrong error: %v", err)
 	}
 }
 
@@ -90,9 +90,9 @@ func TestMissingNodeMemonly(t *testing.T) { testMissingNode(t, true) }
 
 func testMissingNode(t *testing.T, memonly bool) {
 	dbm := database.NewMemoryDBManager()
-	triedb := NewDatabase(dbm)
+	triedb := NewDatabase(dbm, nil)
 
-	trie, _ := NewTrie(common.Hash{}, triedb, nil)
+	trie, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 	updateString(trie, "120000", "qwerqwerqwerqwerqwerqwerqwerqwer")
 	updateString(trie, "123456", "asdfasdfasdfasdfasdfasdfasdfasdf")
 	root, _ := trie.Commit(nil)
@@ -100,27 +100,27 @@ func testMissingNode(t *testing.T, memonly bool) {
 		triedb.Commit(root, true, 0)
 	}
 
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	_, err := trie.TryGet([]byte("120000"))
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	_, err = trie.TryGet([]byte("120099"))
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	_, err = trie.TryGet([]byte("123456"))
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	err = trie.TryUpdate([]byte("120099"), []byte("zxcvzxcvzxcvzxcvzxcvzxcvzxcvzxcv"))
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	err = trie.TryDelete([]byte("123456"))
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
@@ -130,30 +130,30 @@ func testMissingNode(t *testing.T, memonly bool) {
 	if memonly {
 		delete(triedb.nodes, hash)
 	} else {
-		dbm.DeleteTrieNode(hash)
+		NewDatabase(dbm, nil).DeleteTrieNode(hash)
 	}
 
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	_, err = trie.TryGet([]byte("120000"))
 	if _, ok := err.(*MissingNodeError); !ok {
 		t.Errorf("Wrong error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	_, err = trie.TryGet([]byte("120099"))
 	if _, ok := err.(*MissingNodeError); !ok {
 		t.Errorf("Wrong error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	_, err = trie.TryGet([]byte("123456"))
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	err = trie.TryUpdate([]byte("120099"), []byte("zxcv"))
 	if _, ok := err.(*MissingNodeError); !ok {
 		t.Errorf("Wrong error: %v", err)
 	}
-	trie, _ = NewTrie(root, triedb, nil)
+	trie, _ = newMerkleTrie(root, triedb, nil)
 	err = trie.TryDelete([]byte("123456"))
 	if _, ok := err.(*MissingNodeError); !ok {
 		t.Errorf("Wrong error: %v", err)
@@ -281,7 +281,7 @@ func TestReplication(t *testing.T) {
 	}
 
 	// create a new trie on top of the database and check that lookups work.
-	trie2, err := NewTrie(exp, trie.db, nil)
+	trie2, err := newMerkleTrie(exp, trie.db, nil)
 	if err != nil {
 		t.Fatalf("can't recreate trie at %x: %v", exp, err)
 	}
@@ -326,13 +326,13 @@ func TestLargeValue(t *testing.T) {
 }
 
 func TestStorageTrie(t *testing.T) {
-	newStorageTrie := func(pruning bool) *Trie {
+	newStorageTrie := func(pruning bool) *merkleTrie {
 		dbm := database.NewMemoryDBManager()
 		if pruning {
-			dbm.WritePruningEnabled()
+			NewDatabase(dbm, nil).writePruningEnabled()
 		}
-		db := NewDatabase(dbm)
-		trie, _ := NewStorageTrie(common.ExtHash{}, db, nil)
+		db := NewDatabase(dbm, nil)
+		trie, _ := newMerkleStorageTrie(common.ExtHash{}, db, nil)
 		updateString(trie, "doe", "reindeer")
 		return trie
 	}
@@ -358,12 +358,12 @@ func TestStorageTrie(t *testing.T) {
 
 func TestPruningByUpdate(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
-	db := NewDatabase(dbm)
-	hasnode := func(hash common.ExtHash) bool { ok, _ := dbm.HasTrieNode(hash); return ok }
+	NewDatabase(dbm, nil).writePruningEnabled()
+	db := NewDatabase(dbm, nil)
+	hasnode := func(hash common.ExtHash) bool { ok, _ := NewDatabase(dbm, nil).HasTrieNode(hash); return ok }
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 
-	trie, _ := NewTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
+	trie, _ := newMerkleTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
 	nodehash1 := common.HexToExtHash("05ae693aac2107336a79309e0c60b24a7aac6aa3edecaef593921500d33c63c400000000000000")
 	nodehash2 := common.HexToExtHash("f226ef598ed9195f2211546cf5b2860dc27b4da07ff7ab5108ee68107f0c9d00ccccddddeeee01")
 
@@ -378,7 +378,7 @@ func TestPruningByUpdate(t *testing.T) {
 	updateString(trie, "doe", "reindeer")
 	updateString(trie, "dog", "puppy")
 	trie.Commit(nil)
-	db.Cap(0)
+	db.cap(0)
 
 	// The nodes still exist
 	assert.True(t, hasnode(nodehash1))
@@ -387,30 +387,30 @@ func TestPruningByUpdate(t *testing.T) {
 	// Trigger pruning
 	updateString(trie, "dogglesworth", "cat")
 	trie.Commit(nil)
-	db.Cap(0)
+	db.cap(0)
 
 	// Those nodes and the only those nodes are scheduled to be deleted
-	expectedMarks := []database.PruningMark{
+	expectedMarks := []pruningMark{
 		{Number: 1, Hash: nodehash1},
 		{Number: 1, Hash: nodehash2},
 	}
-	marks := dbm.ReadPruningMarks(0, 0)
+	marks := NewDatabase(dbm, nil).readPruningMarks(0, 0)
 	assert.Equal(t, expectedMarks, marks)
 
 	// The nodes are deleted
-	dbm.PruneTrieNodes(marks)
+	NewDatabase(dbm, nil).pruneTrieNodes(marks)
 	assert.False(t, hasnode(nodehash1))
 	assert.False(t, hasnode(nodehash2))
 }
 
 func TestPruningByDelete(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
-	db := NewDatabase(dbm)
-	hasnode := func(hash common.ExtHash) bool { ok, _ := dbm.HasTrieNode(hash); return ok }
+	NewDatabase(dbm, nil).writePruningEnabled()
+	db := NewDatabase(dbm, nil)
+	hasnode := func(hash common.ExtHash) bool { ok, _ := NewDatabase(dbm, nil).HasTrieNode(hash); return ok }
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 
-	trie, _ := NewTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
+	trie, _ := newMerkleTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
 	nodehash1 := common.HexToExtHash("05ae693aac2107336a79309e0c60b24a7aac6aa3edecaef593921500d33c63c400000000000000")
 	nodehash2 := common.HexToExtHash("f226ef598ed9195f2211546cf5b2860dc27b4da07ff7ab5108ee68107f0c9d00ccccddddeeee01")
 
@@ -425,7 +425,7 @@ func TestPruningByDelete(t *testing.T) {
 	updateString(trie, "doe", "reindeer")
 	updateString(trie, "dog", "puppy")
 	trie.Commit(nil)
-	db.Cap(0)
+	db.cap(0)
 
 	// The nodes still exist
 	assert.True(t, hasnode(nodehash1))
@@ -434,31 +434,21 @@ func TestPruningByDelete(t *testing.T) {
 	// Trigger pruning
 	deleteString(trie, "doe")
 	trie.Commit(nil)
-	db.Cap(0)
+	db.cap(0)
 
 	// Those nodes and the only those nodes are scheduled to be deleted
-	expectedMarks := []database.PruningMark{
+	expectedMarks := []pruningMark{
 		{Number: 1, Hash: nodehash1},
 		{Number: 1, Hash: nodehash2},
 	}
-	marks := dbm.ReadPruningMarks(0, 0)
+	marks := NewDatabase(dbm, nil).readPruningMarks(0, 0)
 	assert.Equal(t, expectedMarks, marks)
 
 	// The nodes are deleted
-	dbm.PruneTrieNodes(marks)
+	NewDatabase(dbm, nil).pruneTrieNodes(marks)
 	assert.False(t, hasnode(nodehash1))
 	assert.False(t, hasnode(nodehash2))
 }
-
-type countingDB struct {
-	database.DBManager
-	gets map[string]int
-}
-
-//func (db *countingDB) Get(key []byte) ([]byte, error) {
-//	db.gets[string(key)]++
-//	return db.Database.Get(key)
-//}
 
 // randTest performs random trie operations.
 // Instances of this test are created by Generate.
@@ -513,9 +503,9 @@ func (randTest) Generate(r *rand.Rand, size int) reflect.Value {
 }
 
 func runRandTest(rt randTest) bool {
-	triedb := NewDatabase(database.NewMemoryDBManager())
+	triedb := NewDatabase(database.NewMemoryDBManager(), nil)
 
-	tr, _ := NewTrie(common.Hash{}, triedb, nil)
+	tr, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 	values := make(map[string]string) // tracks content of the trie
 
 	for i, step := range rt {
@@ -542,14 +532,14 @@ func runRandTest(rt randTest) bool {
 				rt[i].err = err
 				return false
 			}
-			newtr, err := NewTrie(hash, triedb, nil)
+			newtr, err := newMerkleTrie(hash, triedb, nil)
 			if err != nil {
 				rt[i].err = err
 				return false
 			}
 			tr = newtr
 		case opItercheckhash:
-			checktr, _ := NewTrie(common.Hash{}, triedb, nil)
+			checktr, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 			it := NewIterator(tr.NodeIterator(nil))
 			for it.Next() {
 				checktr.Update(it.Key, it.Value)
@@ -583,14 +573,14 @@ func BenchmarkUpdateLE(b *testing.B) { benchUpdate(b, binary.LittleEndian) }
 const benchElemCount = 20000
 
 func benchGet(b *testing.B, commit bool) {
-	trie := new(Trie)
+	trie := new(merkleTrie)
 
 	if commit {
-		dbDir, tmpdb := tempDB()
-		trie, _ = NewTrie(common.Hash{}, tmpdb, nil)
+		dbDir, diskDB := tempDB()
+		trie, _ = newMerkleTrie(common.Hash{}, NewDatabase(diskDB, nil), nil)
 
 		defer os.RemoveAll(dbDir)
-		defer tmpdb.diskDB.Close()
+		defer diskDB.Close()
 	}
 
 	k := make([]byte, 32)
@@ -610,7 +600,7 @@ func benchGet(b *testing.B, commit bool) {
 	b.StopTimer()
 }
 
-func benchUpdate(b *testing.B, e binary.ByteOrder) *Trie {
+func benchUpdate(b *testing.B, e binary.ByteOrder) *merkleTrie {
 	trie := newEmptyTrie()
 	k := make([]byte, 32)
 	for i := 0; i < b.N; i++ {
@@ -668,7 +658,7 @@ func BenchmarkCommitAfterHash(b *testing.B) {
 func benchmarkCommitAfterHash(b *testing.B) {
 	// Make the random benchmark deterministic
 	addresses, accounts := makeAccounts(b.N)
-	trie, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	trie, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	for i := range addresses {
 		trie.Update(crypto.Keccak256(addresses[i][:]), accounts[i])
 	}
@@ -679,14 +669,13 @@ func benchmarkCommitAfterHash(b *testing.B) {
 	trie.Commit(nil)
 }
 
-func tempDB() (string, *Database) {
+func tempDB() (string, database.DBManager) {
 	dir, err := os.MkdirTemp("", "trie-bench")
 	if err != nil {
 		panic(fmt.Sprintf("can't create temporary directory: %v", err))
 	}
 	dbc := &database.DBConfig{Dir: dir, DBType: database.LevelDB, LevelDBCacheSize: 256, OpenFilesLimit: 0}
-	diskDB := database.NewDBManager(dbc)
-	return dir, NewDatabase(diskDB)
+	return dir, database.NewDBManager(dbc)
 }
 
 func genExternallyOwnedAccount(nonce uint64, balance *big.Int) (account.Account, error) {
@@ -770,7 +759,7 @@ func BenchmarkHashFixedSize(b *testing.B) {
 
 func benchmarkHashFixedSize(b *testing.B, addresses [][20]byte, accounts [][]byte) {
 	b.ReportAllocs()
-	trie, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	trie, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	for i := range addresses {
 		trie.Update(crypto.Keccak256(addresses[i][:]), accounts[i])
 	}
@@ -821,7 +810,7 @@ func BenchmarkCommitAfterHashFixedSize(b *testing.B) {
 
 func benchmarkCommitAfterHashFixedSize(b *testing.B, addresses [][20]byte, accounts [][]byte) {
 	b.ReportAllocs()
-	trie, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	trie, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	for i := range addresses {
 		trie.Update(crypto.Keccak256(addresses[i][:]), accounts[i])
 	}
@@ -873,8 +862,8 @@ func BenchmarkDerefRootFixedSize(b *testing.B) {
 
 func benchmarkDerefRootFixedSize(b *testing.B, addresses [][20]byte, accounts [][]byte) {
 	b.ReportAllocs()
-	triedb := NewDatabase(database.NewMemoryDBManager())
-	trie, _ := NewTrie(common.Hash{}, triedb, nil)
+	triedb := NewDatabase(database.NewMemoryDBManager(), nil)
+	trie, _ := newMerkleTrie(common.Hash{}, triedb, nil)
 	for i := range addresses {
 		trie.Update(crypto.Keccak256(addresses[i][:]), accounts[i])
 	}
@@ -883,19 +872,19 @@ func benchmarkDerefRootFixedSize(b *testing.B, addresses [][20]byte, accounts []
 	//_, nodes := trie.Commit(nil)
 	//triedb.Update(NewWithNodeSet(nodes))
 	b.StartTimer()
-	triedb.Dereference(h)
+	triedb.dereferenceRoot(h)
 	b.StopTimer()
 }
 
-func getString(trie *Trie, k string) []byte {
+func getString(trie *merkleTrie, k string) []byte {
 	return trie.Get([]byte(k))
 }
 
-func updateString(trie *Trie, k, v string) {
+func updateString(trie *merkleTrie, k, v string) {
 	trie.Update([]byte(k), []byte(v))
 }
 
-func deleteString(trie *Trie, k string) {
+func deleteString(trie *merkleTrie, k string) {
 	trie.Delete([]byte(k))
 }
 

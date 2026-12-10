@@ -21,6 +21,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain/forkid"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/blockchain/types/accountkey"
 	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
@@ -1102,15 +1103,13 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 	slot := common.HexToHash("0x1")
 	value := common.HexToHash("0x2")
 
-	verify := func(root common.Hash, key []byte, proof []string) []byte {
-		proofDB := database.NewMemoryDBManager()
+	verify := func(root common.Hash, key, value []byte, proof []string) {
+		var nodes [][]byte
 		for _, node := range proof {
-			enc := hexutil.MustDecode(node)
-			proofDB.WriteTrieNode(common.BytesToHash(crypto.Keccak256(enc)).ExtendZero(), enc)
+			nodes = append(nodes, hexutil.MustDecode(node))
 		}
-		got, err, _ := statedb.VerifyProof(root, key, proofDB)
+		_, err := statedb.VerifyRangeProof(root, key, key, [][]byte{key}, [][]byte{value}, nodes)
 		require.NoError(t, err)
-		return got
 	}
 
 	for _, pruning := range []bool{false, true} {
@@ -1120,21 +1119,21 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 
 			dbm := database.NewMemoryDBManager()
 			if pruning {
-				dbm.WritePruningEnabled()
+				statedb.NewDatabase(dbm, nil).EnablePruning(0)
 			}
-			db := state.NewDatabase(dbm)
-			stateDB, err := state.New(common.Hash{}, db, nil, nil)
+			trieDB := statedb.NewDatabase(dbm, nil)
+			stateDB, err := state.New(common.Hash{}, trieDB, nil, nil)
 			require.NoError(t, err)
 			stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
 			stateDB.SetState(addr, slot, value)
 			root, err := stateDB.Commit(false)
 			require.NoError(t, err)
-			require.NoError(t, db.TrieDB().Commit(root, false, 0))
+			require.NoError(t, trieDB.Commit(root, false, 0))
 
 			header := &types.Header{Number: big.NewInt(1), Root: root}
 			mockBackend.EXPECT().StateAndHeaderByNumberOrHash(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(context.Context, rpc.BlockNumberOrHash) (*state.StateDB, *types.Header, error) {
-					s, err := state.New(root, db, nil, nil)
+					s, err := state.New(header.Root, trieDB, nil, nil)
 					return s, header, err
 				})
 
@@ -1144,8 +1143,13 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 			assert.Equal(t, value.Big(), res.StorageProof[0].Value.ToInt())
 
 			wantValue, _ := rlp.EncodeToBytes(common.TrimLeftZeroes(value[:]))
-			assert.Equal(t, wantValue, verify(res.StorageHash, crypto.Keccak256(slot.Bytes()), res.StorageProof[0].Proof))
-			assert.NotNil(t, verify(root, crypto.Keccak256(addr.Bytes()), res.AccountProof))
+			verify(res.StorageHash, crypto.Keccak256(slot.Bytes()), wantValue, res.StorageProof[0].Proof)
+
+			accountTrie, err := trieDB.OpenAccountTrie(root, nil)
+			require.NoError(t, err)
+			enc, err := accountTrie.TryGet(addr.Bytes())
+			require.NoError(t, err)
+			verify(root, crypto.Keccak256(addr.Bytes()), account.UnextendSerializedAccount(enc), res.AccountProof)
 		})
 	}
 }
@@ -2891,7 +2895,7 @@ func testEstimateGas(t *testing.T, mockBackend *mock_api.MockBackend, fnEstimate
 
 		// blockchain
 		dbm    = database.NewMemoryDBManager()
-		db     = state.NewDatabase(dbm)
+		trieDB = statedb.NewDatabase(dbm, nil)
 		block  = gspec.MustCommit(dbm)
 		header = block.Header()
 		chain  = &testChainContext{header: header}
@@ -2908,7 +2912,7 @@ func testEstimateGas(t *testing.T, mockBackend *mock_api.MockBackend, fnEstimate
 	any := gomock.Any()
 	getStateAndHeader := func(...interface{}) (*state.StateDB, *types.Header, error) {
 		// Return a new state for each call because the state is modified by EstimateGas.
-		state, err := state.New(block.Root(), db, nil, nil)
+		state, err := state.New(block.Root(), trieDB, nil, nil)
 		return state, header, err
 	}
 	getEVM := func(_ context.Context, msg blockchain.Message, state *state.StateDB, header *types.Header, vmConfig vm.Config) (*vm.EVM, func() error, error) {

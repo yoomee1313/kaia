@@ -424,7 +424,6 @@ type StateDB interface {
 	CreateSmartContractAccountWithKey(addr common.Address, humanReadable bool, key accountkey.AccountKey, format params.CodeFormat, r params.Rules)
 	IsProgramAccount(addr common.Address) bool
 	IsContractAvailable(addr common.Address) bool
-	IsValidCodeFormat(addr common.Address) bool
 	GetKey(addr common.Address) accountkey.AccountKey
 	GetAccount(addr common.Address) account.Account
 }

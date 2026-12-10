@@ -33,7 +33,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
@@ -295,8 +294,7 @@ type accountTask struct {
 	stateTasks map[common.Hash]common.Hash // Account hashes->roots that need full state retrieval
 
 	// TODO-Kaia-Snapsync consider to use stack trie
-	genTrie *statedb.Trie // Node generator from storage slots
-	trieDb  *statedb.Database
+	genTrie *statedb.TrieBuilder // Node generator from storage slots
 
 	done bool // Flag whether the task can be removed
 }
@@ -311,8 +309,7 @@ type storageTask struct {
 	req  *storageRequest // Pending request to fill this task
 
 	// TODO-Kaia-Snapsync consider to use stack trie
-	genTrie *statedb.Trie // Node generator from storage slots
-	trieDb  *statedb.Database
+	genTrie *statedb.TrieBuilder // Node generator from storage slots
 
 	done bool // Flag whether the task can be removed
 }
@@ -392,7 +389,9 @@ type SyncPeer interface {
 //   - The peer delivers a stale response after a previous timeout
 //   - The peer delivers a refusal to serve the requested state
 type Syncer struct {
-	db database.DBManager // Database to store the trie nodes into (and dedup)
+	db     database.DBManager // Database to store the trie nodes into (and dedup)
+	trieDB *statedb.Database  // State trie table of db, to store the trie nodes and codes into
+	snaps  *snapshot.Tree     // nil once disabled for the sync to write its tables
 
 	root    common.Hash    // Current state trie root being synced
 	tasks   []*accountTask // Current account task set being synced
@@ -455,9 +454,11 @@ type Syncer struct {
 
 // NewSyncer creates a new snapshot syncer to download the Ethereum state over the
 // snap protocol.
-func NewSyncer(db database.DBManager) *Syncer {
+func NewSyncer(db database.DBManager, trieDB *statedb.Database, snaps *snapshot.Tree) *Syncer {
 	return &Syncer{
-		db: db,
+		db:     db,
+		trieDB: trieDB,
+		snaps:  snaps,
 
 		peers:    make(map[string]SyncPeer),
 		peerJoin: new(event.Feed),
@@ -548,9 +549,17 @@ func (s *Syncer) Sync(root common.Hash, cancel chan struct{}) error {
 	// Move the trie root from any previous value, revert stateless markers for
 	// any peers and initialize the syncer if it was not yet run
 	s.lock.Lock()
+	// The sync writes potentially flakey data to the snapshot tables until it
+	// completely heals and finishes. Pause snapshot maintenance in the mean time
+	// to prevent access.
+	if s.snaps != nil {
+		s.snaps.Disable()
+		s.snaps = nil
+		logger.Warn("State snapshot is disabled")
+	}
 	s.root = root
 	s.healer = &healTask{
-		scheduler: state.NewStateSync(root, s.db, nil, nil, s.onHealState),
+		scheduler: statedb.NewStateSync(root, s.trieDB, nil, nil),
 		trieTasks: make(map[common.Hash]statedb.SyncPath),
 		codeTasks: make(map[common.Hash]struct{}),
 	}
@@ -705,13 +714,11 @@ func (s *Syncer) loadSyncStatus() {
 			}
 			s.tasks = progress.Tasks
 			for _, task := range s.tasks {
-				task.trieDb = statedb.NewDatabase(s.db)
-				task.genTrie, err = statedb.NewTrie(common.Hash{}, task.trieDb, nil)
+				task.genTrie = statedb.NewTrieBuilder(s.db)
 
 				for _, subtasks := range task.SubTasks {
 					for _, subtask := range subtasks {
-						subtask.trieDb = statedb.NewDatabase(s.db)
-						subtask.genTrie, _ = statedb.NewTrie(common.Hash{}, subtask.trieDb, nil)
+						subtask.genTrie = statedb.NewTrieBuilder(s.db)
 					}
 				}
 			}
@@ -757,14 +764,11 @@ func (s *Syncer) loadSyncStatus() {
 			// Make sure we don't overflow if the step is not a proper divisor
 			last = common.MaxHash
 		}
-		db := statedb.NewDatabase(s.db)
-		trie, _ := statedb.NewTrie(common.Hash{}, db, nil)
 		s.tasks = append(s.tasks, &accountTask{
 			Next:     next,
 			Last:     last,
 			SubTasks: make(map[common.Hash][]*storageTask),
-			genTrie:  trie,
-			trieDb:   db,
+			genTrie:  statedb.NewTrieBuilder(s.db),
 		})
 		logger.Debug("Created account sync task", "from", next, "last", last)
 		next = common.BigToHash(new(big.Int).Add(last.Big(), common.Big1))
@@ -773,19 +777,6 @@ func (s *Syncer) loadSyncStatus() {
 
 // saveSyncStatus marshals the remaining sync tasks into leveldb.
 func (s *Syncer) saveSyncStatus() {
-	// Serialize any partial progress to disk before spinning down
-	for _, task := range s.tasks {
-		if err := task.trieDb.Commit(task.genTrie.Hash(), false, 0); err != nil {
-			logger.Error("Failed to persist account slots", "err", err)
-		}
-		for _, subtasks := range task.SubTasks {
-			for _, subtask := range subtasks {
-				if err := subtask.trieDb.Commit(subtask.genTrie.Hash(), false, 0); err != nil {
-					logger.Error("Failed to persist storage slots", "err", err)
-				}
-			}
-		}
-	}
 	// Store the actual progress markers
 	progress := &SyncProgress{
 		Tasks:              s.tasks,
@@ -1773,7 +1764,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		pacc := account.GetProgramAccount(acc)
 		// Check if the account is a contract with an unknown code
 		if pacc != nil && !bytes.Equal(pacc.GetCodeHash(), types.EmptyCodeHash.Bytes()) {
-			if !s.db.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
+			if !s.trieDB.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
 				res.task.codeTasks[common.BytesToHash(pacc.GetCodeHash())] = struct{}{}
 				res.task.needCode[i] = true
 				res.task.pend++
@@ -1781,7 +1772,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		}
 		// Check if the account is a contract with an unknown storage trie
 		if pacc != nil && pacc.GetStorageRoot().Unextend() != types.EmptyRootHash {
-			if ok, err := s.db.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
+			if ok, err := s.trieDB.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
 				// If there was a previous large state retrieval in progress,
 				// don't restart it from scratch. This happens if a sync cycle
 				// is interrupted and resumed later. However, *do* update the
@@ -1823,7 +1814,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 // processBytecodeResponse integrates an already validated bytecode response
 // into the account tasks.
 func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 
 	var codes uint64
@@ -1845,7 +1836,7 @@ func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
 		}
 		// Push the bytecode into a database batch
 		codes++
-		s.db.PutCodeToBatch(batch, hash, code)
+		s.trieDB.PutCodeToBatch(batch, hash, code)
 	}
 	bytes := common.StorageSize(batch.ValueSize())
 	if err := batch.Write(); err != nil {
@@ -1941,24 +1932,18 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 					r := newHashRange(lastKey, chunks)
 
 					// Our first task is the one that was just filled by this response.
-					db := statedb.NewDatabase(s.db)
-					trie, _ := statedb.NewTrie(common.Hash{}, db, nil)
 					tasks = append(tasks, &storageTask{
 						Next:    common.Hash{},
 						Last:    r.End(),
 						root:    pacc.GetStorageRoot().Unextend(),
-						genTrie: trie,
-						trieDb:  db,
+						genTrie: statedb.NewTrieBuilder(s.db),
 					})
 					for r.Next() {
-						db := statedb.NewDatabase(s.db)
-						trie, _ := statedb.NewTrie(common.Hash{}, db, nil)
 						tasks = append(tasks, &storageTask{
 							Next:    r.Start(),
 							Last:    r.End(),
 							root:    pacc.GetStorageRoot().Unextend(),
-							genTrie: trie,
-							trieDb:  db,
+							genTrie: statedb.NewTrieBuilder(s.db),
 						})
 					}
 					for _, task := range tasks {
@@ -2003,14 +1988,11 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 		slots += len(res.hashes[i])
 
 		if i < len(res.hashes)-1 || res.subTask == nil {
-			db := statedb.NewDatabase(s.db)
-			tr, _ := statedb.NewTrie(common.Hash{}, db, nil)
+			tr := statedb.NewTrieBuilder(s.db)
 			for j := 0; j < len(res.hashes[i]); j++ {
 				tr.Update(res.hashes[i][j][:], res.slots[i][j])
 			}
-			root, _ := tr.Commit(nil)
-			_, nodeSize, _ := db.Size()
-			if err := db.Commit(root, false, 0); err != nil {
+			if _, nodeSize, err := tr.Commit(); err != nil {
 				logger.Error("Failed to persist storage slots", "err", err)
 			} else {
 				s.storageBytes += nodeSize
@@ -2033,10 +2015,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 	// Large contracts could have generated new trie nodes, flush them to disk
 	if res.subTask != nil {
 		if res.subTask.done {
-			root, _ := res.subTask.genTrie.Commit(nil)
-			_, nodeSize, _ := res.subTask.trieDb.Size()
-
-			if err := res.subTask.trieDb.Commit(root, false, 0); err != nil {
+			if root, nodeSize, err := res.subTask.genTrie.Commit(); err != nil {
 				logger.Error("Failed to persist stack slots", "root", root, "err", err)
 			} else if root == res.subTask.root {
 				s.storageBytes += nodeSize
@@ -2085,6 +2064,7 @@ func (s *Syncer) processTrienodeHealResponse(res *trienodeHealResponse) {
 		err := s.healer.scheduler.Process(statedb.SyncResult{Hash: hash, Data: node})
 		switch err {
 		case nil:
+			s.onHealNode(res.paths[i], hash, node)
 		case statedb.ErrAlreadyProcessed:
 			s.trienodeHealDups++
 		case statedb.ErrNotRequested:
@@ -2093,7 +2073,7 @@ func (s *Syncer) processTrienodeHealResponse(res *trienodeHealResponse) {
 			logger.Error("Invalid trienode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)
@@ -2130,7 +2110,7 @@ func (s *Syncer) processBytecodeHealResponse(res *bytecodeHealResponse) {
 			logger.Error("Invalid bytecode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)
@@ -2198,10 +2178,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 	// flush after finalizing task.done. It's fine even if we crash and lose this
 	// write as it will only cause more data to be downloaded during heal.
 	if task.done {
-		root, _ := task.genTrie.Commit(nil)
-		_, nodeSize, _ := task.trieDb.Size()
-
-		if err := task.trieDb.Commit(root, false, 0); err != nil {
+		if root, nodeSize, err := task.genTrie.Commit(); err != nil {
 			logger.Error("Failed to persist account slots", "root", root.String(), "err", err)
 		} else {
 			s.accountBytes += nodeSize
@@ -2273,17 +2250,15 @@ func (s *Syncer) OnAccounts(peer SyncPeer, id uint64, hashes []common.Hash, acco
 	for i, key := range hashes {
 		keys[i] = common.CopyBytes(key[:])
 	}
-	nodes := make(NodeList, len(proof))
-	for i, node := range proof {
-		nodes[i] = node
+	if proof == nil {
+		proof = [][]byte{} // nil would mean that accounts are the whole trie
 	}
-	proofdb := nodes.NodeSet()
 
 	var end []byte
 	if len(keys) > 0 {
 		end = keys[len(keys)-1]
 	}
-	cont, err := statedb.VerifyRangeProof(root, req.origin[:], end, keys, accounts, proofdb)
+	cont, err := statedb.VerifyRangeProof(root, req.origin[:], end, keys, accounts, proof)
 	if err != nil {
 		logger.Warn("Account range failed proof", "err", err)
 		// Signal this request as failed, and ready for rescheduling
@@ -2518,14 +2493,8 @@ func (s *Syncer) OnStorage(peer SyncPeer, id uint64, hashes [][]common.Hash, slo
 		for j, key := range hashes[i] {
 			keys[j] = common.CopyBytes(key[:])
 		}
-		nodes := make(NodeList, 0, len(proof))
-		if i == len(hashes)-1 {
-			for _, node := range proof {
-				nodes = append(nodes, node)
-			}
-		}
 		var err error
-		if len(nodes) == 0 {
+		if i < len(hashes)-1 || len(proof) == 0 {
 			// No proof has been attached, the response must cover the entire key
 			// space and hash to the origin root.
 			_, err = statedb.VerifyRangeProof(req.roots[i], nil, nil, keys, slots[i], nil)
@@ -2537,13 +2506,11 @@ func (s *Syncer) OnStorage(peer SyncPeer, id uint64, hashes [][]common.Hash, slo
 		} else {
 			// A proof was attached, the response is only partial, check that the
 			// returned data is indeed part of the storage trie
-			proofdb := nodes.NodeSet()
-
 			var end []byte
 			if len(keys) > 0 {
 				end = keys[len(keys)-1]
 			}
-			cont, err = statedb.VerifyRangeProof(req.roots[i], req.origin[:], end, keys, slots[i], proofdb)
+			cont, err = statedb.VerifyRangeProof(req.roots[i], req.origin[:], end, keys, slots[i], proof)
 			if err != nil {
 				s.scheduleRevertStorageRequest(req) // reschedule request
 				logger.Warn("Storage range failed proof", "err", err)
@@ -2758,26 +2725,32 @@ func (s *Syncer) onHealByteCodes(peer SyncPeer, id uint64, bytecodes [][]byte) e
 	return nil
 }
 
-// onHealState is a callback method to invoke when a flat state(account
-// or storage slot) is downloaded during the healing stage. The flat states
-// can be persisted blindly and can be fixed later in the generation stage.
-// Note it's not concurrent safe, please handle the concurrent issue outside.
-func (s *Syncer) onHealState(paths [][]byte, value []byte) error {
-	if len(paths) == 1 {
-		s.stateWriter.WriteAccountSnapshot(common.BytesToHash(paths[0]), value)
-		s.accountHealed += 1
-		s.accountHealedBytes += common.StorageSize(1 + common.HashLength + len(value))
+// onHealNode writes the flat states (accounts and storage slots) in the trie
+// node blob of hash, downloaded at path during the healing stage. The flat
+// states can be persisted blindly and can be fixed later in the generation
+// stage. Note it's not concurrent safe, please handle the concurrent issue
+// outside.
+func (s *Syncer) onHealNode(path statedb.SyncPath, hash common.Hash, blob []byte) {
+	leaves, err := path.Leaves(hash, blob)
+	if err != nil {
+		logger.Error("Invalid trienode healed", "hash", hash, "err", err)
+		return
 	}
-	if len(paths) == 2 {
-		s.stateWriter.WriteStorageSnapshot(common.BytesToHash(paths[0]), common.BytesToHash(paths[1]), value)
-		s.storageHealed += 1
-		s.storageHealedBytes += common.StorageSize(1 + 2*common.HashLength + len(value))
+	for _, leaf := range leaves {
+		if len(leaf.Keys) == 1 {
+			s.stateWriter.WriteAccountSnapshot(common.BytesToHash(leaf.Keys[0]), leaf.Value)
+			s.accountHealed += 1
+			s.accountHealedBytes += common.StorageSize(1 + common.HashLength + len(leaf.Value))
+		} else {
+			s.stateWriter.WriteStorageSnapshot(common.BytesToHash(leaf.Keys[0]), common.BytesToHash(leaf.Keys[1]), leaf.Value)
+			s.storageHealed += 1
+			s.storageHealedBytes += common.StorageSize(1 + 2*common.HashLength + len(leaf.Value))
+		}
 	}
 	if s.stateWriter.ValueSize() > database.IdealBatchSize {
 		s.stateWriter.Write() // It's fine to ignore the error here
 		s.stateWriter.Reset()
 	}
-	return nil
 }
 
 // hashSpace is the total size of the 256 bit hash space for accounts.

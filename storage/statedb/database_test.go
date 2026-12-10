@@ -20,7 +20,10 @@ package statedb
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,14 +40,24 @@ var (
 	parentExtHash = parentHash.ExtendZero()
 )
 
+// TestDatabase_OwnTables tests that a trie database opens only the tables of the
+// state, and that the ones on the same disk database share its migration.
+func TestDatabase_OwnTables(t *testing.T) {
+	diskDB := database.NewMemoryDBManager()
+	db := NewDatabase(diskDB, nil)
+	assert.NotNil(t, db.table(database.TrieNodes))
+	assert.Panics(t, func() { db.table(database.Headers) }, "a table of the chain data")
+	assert.Same(t, db.migration, NewDatabase(diskDB, nil).migration)
+	assert.Same(t, db.migration, db.Isolated().migration)
+}
+
 func TestDatabase_Reference(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
-	db := NewDatabaseWithNewCache(memDB, &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128})
+	db := NewDatabase(memDB, &Config{TrieNodeCacheConfig: &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128}})
 
-	assert.Equal(t, memDB, db.DiskDB())
 	assert.Equal(t, 1, len(db.nodes)) // {} : {}
 
-	db.Reference(childExtHash, parentExtHash)
+	db.referenceChild(childExtHash, parentExtHash)
 	assert.Equal(t, 1, len(db.nodes)) // {} : {}
 
 	child := &cachedNode{}
@@ -53,13 +66,13 @@ func TestDatabase_Reference(t *testing.T) {
 	db.nodes[parentExtHash] = parent
 
 	// Call Reference after updating db.nodes
-	db.Reference(childExtHash, parentExtHash)
+	db.referenceChild(childExtHash, parentExtHash)
 	assert.Equal(t, 3, len(db.nodes))
 	assert.Equal(t, uint64(1), child.parents)
 	assert.Equal(t, uint64(1), parent.children[childExtHash])
 
 	// Just calling Reference does not have effect
-	db.Reference(childExtHash, parentExtHash)
+	db.referenceChild(childExtHash, parentExtHash)
 	assert.Equal(t, 3, len(db.nodes))
 	assert.Equal(t, uint64(1), child.parents)
 	assert.Equal(t, uint64(1), parent.children[childExtHash])
@@ -67,10 +80,10 @@ func TestDatabase_Reference(t *testing.T) {
 
 func TestDatabase_DeReference(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
-	db := NewDatabaseWithNewCache(memDB, &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128})
+	db := NewDatabase(memDB, &Config{TrieNodeCacheConfig: &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128}})
 	assert.Equal(t, 1, len(db.nodes)) // {} : {}
 
-	db.Dereference(parentHash)
+	db.dereferenceRoot(parentHash)
 	assert.Equal(t, 1, len(db.nodes)) // {} : {}
 	assert.Equal(t, uint64(0), db.gcnodes)
 	assert.Equal(t, common.StorageSize(0), db.gcsize)
@@ -80,14 +93,14 @@ func TestDatabase_DeReference(t *testing.T) {
 	db.nodes[childExtHash] = child
 	db.nodes[parentExtHash] = parent
 
-	db.Reference(childExtHash, parentExtHash)
+	db.referenceChild(childExtHash, parentExtHash)
 	assert.Equal(t, 3, len(db.nodes))
 	assert.Equal(t, uint64(1), child.parents)
 	assert.Equal(t, uint64(1), parent.children[childExtHash])
 	assert.Equal(t, uint64(0), db.gcnodes)
 	assert.Equal(t, common.StorageSize(0), db.gcsize)
 
-	db.Dereference(parentHash)
+	db.dereferenceRoot(parentHash)
 	assert.Equal(t, 1, len(db.nodes))
 	assert.Equal(t, uint64(0), child.parents)
 	assert.Equal(t, uint64(0), parent.children[childExtHash])
@@ -97,7 +110,7 @@ func TestDatabase_DeReference(t *testing.T) {
 
 func TestDatabase_Size(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
-	db := NewDatabaseWithNewCache(memDB, &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128})
+	db := NewDatabase(memDB, &Config{TrieNodeCacheConfig: &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128}})
 
 	totalMemorySize, _, preimagesSize := db.Size()
 	assert.Equal(t, common.StorageSize(0), totalMemorySize)
@@ -108,7 +121,7 @@ func TestDatabase_Size(t *testing.T) {
 	db.nodes[childExtHash] = child
 	db.nodes[parentExtHash] = parent
 
-	db.Reference(childExtHash, parentExtHash)
+	db.referenceChild(childExtHash, parentExtHash)
 
 	totalMemorySize, _, preimagesSize = db.Size()
 	assert.Equal(t, common.StorageSize(128), totalMemorySize)
@@ -122,33 +135,77 @@ func TestDatabase_Size(t *testing.T) {
 
 func TestCache(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
-	db := NewDatabaseWithNewCache(memDB, &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 10})
+	db := NewDatabase(memDB, &Config{TrieNodeCacheConfig: &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 10}})
 
 	for range 100 {
 		key, value := common.MakeRandomBytes(256), common.MakeRandomBytes(63*1024) // fastcache can store entrie under 64KB
 		db.trieNodeCache.Set(key, value)
-		rValue, found := db.trieNodeCache.Has(key)
 
-		assert.Equal(t, true, found)
-		assert.Equal(t, value, rValue)
+		assert.Equal(t, value, db.trieNodeCache.Get(key))
 	}
 }
 
-// commitTestState commits the state of block number to memory and hands it over to db.
-func commitTestState(t *testing.T, db *Database, parent common.Hash, number uint64, must bool) (common.Hash, bool) {
-	db.RLockGCCachedNode()
-	defer db.RUnlockGCCachedNode()
+// TestDatabase_SaveCachePeriodically tests that the periodic saving goes on
+// after a turn that falls while the cache is being saved.
+func TestDatabase_SaveCachePeriodically(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fastcache")
+	cfg := &TrieNodeCacheConfig{
+		CacheType: CacheTypeLocal, LocalCacheSizeMiB: 10,
+		FastCacheFileDir: file, FastCacheSavePeriod: 20 * time.Millisecond,
+	}
+	db := NewDatabase(database.NewMemoryDBManager(), &Config{TrieNodeCacheConfig: cfg})
+	assert.NoError(t, db.beginSavingTrieNodeCache())
 
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { db.saveCachePeriodically(cfg, stop) })
+	defer wg.Wait()
+	defer close(stop)
+
+	time.Sleep(5 * cfg.FastCacheSavePeriod)
+	assert.NoDirExists(t, file, "saved while being saved")
+
+	db.savingTrieNodeCache.Store(false)
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(file)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "the periodic saving stopped")
+}
+
+// TestDatabase_SetUpPruning tests that the live pruning is enabled only on a
+// chain that has not advanced, and stays enabled regardless of the config.
+func TestDatabase_SetUpPruning(t *testing.T) {
+	db := database.NewMemoryDBManager()
+	newDB := func(cfg RetentionConfig) *Database {
+		return NewDatabase(db, &Config{Retention: cfg})
+	}
+
+	trieDB := newDB(RetentionConfig{LivePruning: true, LivePruningRetention: 1})
+	assert.Error(t, trieDB.setUpPruning(1))
+	assert.False(t, trieDB.LivePruning())
+
+	assert.NoError(t, trieDB.setUpPruning(0))
+	assert.True(t, trieDB.LivePruning())
+
+	trieDB = newDB(RetentionConfig{LivePruningRetention: 1})
+	assert.NoError(t, trieDB.setUpPruning(1))
+	assert.True(t, trieDB.LivePruning())
+
+	trieDB = newDB(RetentionConfig{})
+	assert.NoError(t, trieDB.setUpPruning(1))
+	assert.False(t, trieDB.LivePruning(), "zero retention")
+}
+
+// commitTestState commits the state of block number to db.
+func commitTestState(t *testing.T, db *Database, parent common.Hash, number uint64, must bool) (common.Hash, bool) {
 	var opts *TrieOpts
 	if db.LivePruning() {
 		opts = &TrieOpts{PruningBlockNumber: number}
 	}
-	tr, err := NewTrie(parent, db, opts)
+	tr, err := newSecureTrie(parent, db, opts)
 	require.NoError(t, err)
 	require.NoError(t, tr.TryUpdate([]byte("key"), bytes.Repeat([]byte{byte(number)}, 40)))
-	root, err := tr.Commit(nil)
-	require.NoError(t, err)
-	written, err := db.CommitState(root, number, must)
+	root, written, err := db.CommitState(tr, nil, number, must)
 	require.NoError(t, err)
 	return root, written
 }
@@ -179,8 +236,8 @@ func TestDatabase_CommitState(t *testing.T) {
 	}
 	for name, tc := range tcs {
 		t.Run(name, func(t *testing.T) {
-			db := NewDatabase(database.NewMemoryDBManager())
-			db.Start(tc.cfg)
+			db := NewDatabase(database.NewMemoryDBManager(), &Config{Retention: tc.cfg})
+			require.NoError(t, db.Start(0))
 
 			roots := make([]common.Hash, numBlocks+1)
 			for num := uint64(1); num <= numBlocks; num++ {
@@ -222,11 +279,10 @@ func TestDatabase_CommitState(t *testing.T) {
 // TestDatabase_CommitState_LivePruning tests that the nodes a state made
 // obsolete are deleted from disk after the retention.
 func TestDatabase_CommitState_LivePruning(t *testing.T) {
-	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
-	db := NewDatabase(dbm)
-	assert.False(t, db.LivePruning())
-	db.Start(RetentionConfig{CacheSize: 512, BlockInterval: 1, TriesInMemory: 128, LivePruningRetention: 3})
+	db := NewDatabase(database.NewMemoryDBManager(), &Config{Retention: RetentionConfig{
+		CacheSize: 512, BlockInterval: 1, TriesInMemory: 128, LivePruning: true, LivePruningRetention: 3,
+	}})
+	require.NoError(t, db.Start(0))
 	assert.True(t, db.LivePruning())
 
 	roots := make([]common.Hash, 11)
@@ -234,11 +290,11 @@ func TestDatabase_CommitState_LivePruning(t *testing.T) {
 		roots[num], _ = commitTestState(t, db, roots[num-1], num, false)
 	}
 	assert.Eventually(t, func() bool {
-		last, err := dbm.ReadLastPrunedBlockNumber()
+		last, err := db.ReadLastPrunedBlockNumber()
 		return err == nil && last == 7
 	}, 5*time.Second, 5*time.Millisecond)
-	assert.Empty(t, dbm.ReadPruningMarks(1, 8))
-	assert.NotEmpty(t, dbm.ReadPruningMarks(8, 0))
+	assert.Empty(t, db.readPruningMarks(1, 8))
+	assert.NotEmpty(t, db.readPruningMarks(8, 0))
 	db.Stop(10, roots[10])
 
 	// The state of a block is made obsolete by the next block.
@@ -250,6 +306,25 @@ func TestDatabase_CommitState_LivePruning(t *testing.T) {
 // TestDatabase_CommitState_NotStarted tests that a database that does not keep
 // the states of a chain refuses them.
 func TestDatabase_CommitState_NotStarted(t *testing.T) {
-	_, err := NewDatabase(database.NewMemoryDBManager()).CommitState(common.HexToHash("0x1"), 1, true)
-	assert.ErrorIs(t, err, errNotStarted)
+	db := NewDatabase(database.NewMemoryDBManager(), nil)
+	tr, err := newSecureTrie(common.Hash{}, db, nil)
+	require.NoError(t, err)
+	_, _, err = db.CommitState(tr, nil, 1, true)
+	assert.Error(t, err)
+}
+
+// TestZeroHashNode checks returning values of `(db *Database) nodeBlob` function.
+// The function should return (nil, errZeroHashNode) for default common.Hash{} value.
+func TestZeroHashNode(t *testing.T) {
+	zeroHash := common.ExtHash{}
+
+	db := database.NewMemoryDBManager()
+	sdb := NewDatabase(db, nil)
+	node, err := sdb.nodeBlob(zeroHash)
+	if err != nil {
+		assert.Equal(t, errZeroHashNode, err)
+	}
+	if node != nil {
+		t.Fatalf("node should return nil value for zero hash")
+	}
 }

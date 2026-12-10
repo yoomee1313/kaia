@@ -49,7 +49,7 @@ func TestHybridCache_Set(t *testing.T) {
 	time.Sleep(sleepDurationForAsyncBehavior)
 
 	// Type assertion to check both of local cache and remote cache
-	hybrid, ok := cache.(*HybridCache)
+	hybrid, ok := cache.(*hybridCache)
 	assert.Equal(t, ok, true)
 
 	// Check whether the item is set in the local cache
@@ -72,7 +72,7 @@ func TestHybridCache_Get(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var hybrid TrieNodeCache = &HybridCache{
+	var hybrid trieNodeCache = &hybridCache{
 		local:  localCache,
 		remote: remoteCache,
 	}
@@ -117,61 +117,5 @@ func TestHybridCache_Get(t *testing.T) {
 		// Get the item from the hybrid cache and check the validity
 		returnedVal := hybrid.Get(key)
 		assert.Equal(t, bytes.Compare(returnedVal, value), 0)
-	}
-}
-
-// TestHybridCache_Has tests whether a hybrid cache can check an item from both of local and remote caches.
-func TestHybridCache_Has(t *testing.T) {
-	storage.SkipLocalTest(t)
-
-	// Prepare caches to be integrated with a hybrid cache
-	localCache := newFastCache(getTestHybridConfig())
-	remoteCache, err := newRedisCache(getTestHybridConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var hybrid TrieNodeCache = &HybridCache{
-		local:  localCache,
-		remote: remoteCache,
-	}
-
-	// Test local cache of the hybrid cache
-	{
-		// Store an item into local cache
-		key, value := randBytes(32), randBytes(500)
-		localCache.Set(key, value)
-
-		// Get the item from the hybrid cache and check the validity
-		returnedVal, returnedExist := hybrid.Has(key)
-		assert.Equal(t, bytes.Compare(returnedVal, value), 0)
-		assert.Equal(t, returnedExist, true)
-	}
-
-	// Test remote cache of the hybrid cache
-	{
-		// Store an item into remote cache
-		key, value := randBytes(32), randBytes(500)
-		remoteCache.SetAsync(key, value)
-		time.Sleep(sleepDurationForAsyncBehavior)
-
-		// Get the item from the hybrid cache and check the validity
-		returnedVal, returnedExist := hybrid.Has(key)
-		assert.Equal(t, bytes.Compare(returnedVal, value), 0)
-		assert.Equal(t, returnedExist, true)
-	}
-
-	// Test the priority of local and remote caches
-	{
-		// Store an item into the remote cache
-		key, value := randBytes(32), randBytes(500)
-		localCache.Set(key, value)
-		remoteCache.SetAsync(key, []byte{0x11})
-		time.Sleep(sleepDurationForAsyncBehavior)
-
-		// Get the item from the hybrid cache and check the validity
-		returnedVal, returnedExist := hybrid.Has(key)
-		assert.Equal(t, bytes.Compare(returnedVal, value), 0)
-		assert.Equal(t, returnedExist, true)
 	}
 }

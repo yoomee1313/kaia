@@ -39,7 +39,7 @@ var (
 	errRedisNoEndpoint = errors.New("redis endpoint not specified")
 )
 
-type RedisCache struct {
+type redisCache struct {
 	client    redis.UniversalClient
 	setItemCh chan setItem
 }
@@ -78,7 +78,7 @@ func NewRedisClient(endpoints []string, isCluster bool) (redis.UniversalClient, 
 
 // newRedisCache creates a redis cache containing redis client and setItemCh.
 // It generates worker goroutines to process Set commands asynchronously.
-func newRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
+func newRedisCache(config *TrieNodeCacheConfig) (*redisCache, error) {
 	cli, err := NewRedisClient(config.RedisEndpoints, config.RedisClusterEnable)
 	if err != nil {
 		logger.Error("failed to create a redis client", "err", err, "endpoint", config.RedisEndpoints,
@@ -86,7 +86,7 @@ func newRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
 		return nil, err
 	}
 
-	cache := &RedisCache{
+	cache := &redisCache{
 		client:    cli,
 		setItemCh: make(chan setItem, redisSetItemChannelSize),
 	}
@@ -105,7 +105,7 @@ func newRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
 	return cache, nil
 }
 
-func (cache *RedisCache) Get(k []byte) []byte {
+func (cache *redisCache) Get(k []byte) []byte {
 	val, err := cache.client.Get(hexutil.Encode(k)).Bytes()
 	if err != nil {
 		logger.Debug("cannot get an item from redis cache", "err", err, "key", hexutil.Encode(k))
@@ -116,7 +116,7 @@ func (cache *RedisCache) Get(k []byte) []byte {
 
 // Set writes data synchronously.
 // To write data asynchronously, use SetAsync instead.
-func (cache *RedisCache) Set(k, v []byte) {
+func (cache *redisCache) Set(k, v []byte) {
 	if err := cache.client.Set(hexutil.Encode(k), v, 0).Err(); err != nil {
 		logger.Error("failed to set an item on redis cache", "err", err, "key", hexutil.Encode(k))
 	}
@@ -124,7 +124,7 @@ func (cache *RedisCache) Set(k, v []byte) {
 
 // SetAsync writes data asynchronously. Not all data is written if a setItemCh is full.
 // To write data synchronously, use Set instead.
-func (cache *RedisCache) SetAsync(k, v []byte) {
+func (cache *redisCache) SetAsync(k, v []byte) {
 	item := setItem{key: k, value: v}
 	select {
 	case cache.setItemCh <- item:
@@ -133,23 +133,15 @@ func (cache *RedisCache) SetAsync(k, v []byte) {
 	}
 }
 
-func (cache *RedisCache) Has(k []byte) ([]byte, bool) {
-	val := cache.Get(k)
-	if val == nil {
-		return nil, false
-	}
-	return val, true
-}
-
-func (cache *RedisCache) UpdateStats() interface{} {
+func (cache *redisCache) UpdateStats() interface{} {
 	return nil
 }
 
-func (cache *RedisCache) SaveToFile(filePath string, concurrency int) error {
+func (cache *redisCache) SaveToFile(filePath string, concurrency int) error {
 	return nil
 }
 
-func (cache *RedisCache) Close() error {
+func (cache *redisCache) Close() error {
 	close(cache.setItemCh)
 	return cache.client.Close()
 }

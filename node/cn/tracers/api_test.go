@@ -103,17 +103,13 @@ func newTestBackendWithConfig(t *testing.T, chainConfig *params.ChainConfig, n i
 	blocks, _ := blockchain.GenerateChain(backend.chainConfig, genesis, backend.sealer, gendb, n, generator)
 	// Import the canonical chain
 	gspec.MustCommit(backend.chaindb)
-	cacheConfig := &blockchain.CacheConfig{
-		CacheSize:           512,
-		BlockInterval:       blockchain.DefaultBlockInterval,
-		TriesInMemory:       blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
-		ArchiveMode:         true, // Archive mode
-	}
-	chain, err := blockchain.NewBlockChain(backend.chaindb, cacheConfig, backend.chainConfig, backend.sealer, vm.Config{})
+	trieDB := statedb.NewDatabase(backend.chaindb, &statedb.Config{Retention: statedb.RetentionConfig{ArchiveMode: true}})
+	chain, err := blockchain.NewBlockChainWithStores(backend.chaindb, trieDB, nil, nil, backend.chainConfig, backend.sealer, vm.Config{})
 	if err != nil {
 		t.Fatalf("failed to create tester chain: %v", err)
+	}
+	if err := trieDB.Start(chain.CurrentBlock().NumberU64()); err != nil {
+		t.Fatalf("failed to start the trie database: %v", err)
 	}
 	if n, err := chain.InsertChain(blocks); err != nil {
 		t.Fatalf("block %d: failed to insert into chain: %v", n, err)
@@ -177,7 +173,7 @@ func (b *testBackend) BadBlocks() ([]blockchain.BadBlockArgs, error) {
 }
 
 func (b *testBackend) StateAtBlock(ctx context.Context, block *types.Block, reexec uint64, base *state.StateDB, readOnly bool, preferDisk bool) (*state.StateDB, StateReleaseFunc, error) {
-	statedb, err := b.chain.StateAt(block.Root())
+	statedb, err := b.chain.StateAt(block.Header())
 	if err != nil {
 		return nil, nil, errStateNotFound
 	}

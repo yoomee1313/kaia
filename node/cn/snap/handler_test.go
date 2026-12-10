@@ -23,16 +23,20 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/networks/p2p"
+	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type testMsgRW struct {
@@ -47,48 +51,25 @@ type testDownloader struct{}
 
 func (d *testDownloader) DeliverSnapPacket(peer *Peer, packet Packet) error { return nil }
 
-type testSnapshotReader struct {
-	db   state.Database
-	snap *snapshot.Tree
-}
-
 type testKV struct {
 	k []byte
 	v []byte
 }
 
-func NewTestSnapshotReader(items []*testKV) (*testSnapshotReader, common.Hash) {
+// NewTestSnapshotReader returns the trie database and the snapshot of a
+// database holding a trie of items, and the root of the trie.
+func NewTestSnapshotReader(items []*testKV) (*statedb.Database, *snapshot.Tree, common.Hash) {
 	memdb := database.NewMemoryDBManager()
-	db := state.NewDatabase(memdb)
-	trie, _ := statedb.NewTrie(common.Hash{}, db.TrieDB(), nil)
+	db := statedb.NewDatabase(memdb, nil)
+	snaps := snapshot.New(memdb, db, 256)
+	trie := statedb.NewTrieBuilder(memdb)
 	for _, kv := range items {
 		trie.Update(kv.k, kv.v)
 	}
-	root, _ := trie.Commit(nil)
-	db.TrieDB().Commit(root, false, 0)
+	root, _, _ := trie.Commit()
 
-	snap, _ := snapshot.New(memdb, db.TrieDB(), 256, root, false, true, false)
-
-	return &testSnapshotReader{
-		db,
-		snap,
-	}, root
-}
-
-func (r *testSnapshotReader) StateCache() state.Database {
-	return r.db
-}
-
-func (r *testSnapshotReader) Snapshots() *snapshot.Tree {
-	return r.snap
-}
-
-func (r *testSnapshotReader) ContractCode(hash common.Hash) ([]byte, error) {
-	return r.db.ContractCode(hash)
-}
-
-func (r *testSnapshotReader) ContractCodeWithPrefix(hash common.Hash) ([]byte, error) {
-	return nil, nil
+	snaps.Load(root, false, true, false)
+	return db, snaps, root
 }
 
 func createMsg(msgcode uint64, data interface{}) (p2p.Msg, error) {
@@ -200,8 +181,6 @@ func TestMessageDecoding(t *testing.T) {
 }
 
 func TestHandleMessage_ReadMsgErr(t *testing.T) {
-	reader := &testSnapshotReader{}
-
 	// create test message
 	msg, _ := createMsg(GetAccountRangeMsg, []byte{0x1})
 	msg.Size = maxMessageSize + 1
@@ -210,40 +189,36 @@ func TestHandleMessage_ReadMsgErr(t *testing.T) {
 	peer.rw = &testMsgRW{reader: func() (p2p.Msg, error) { return p2p.Msg{}, testErr }}
 
 	// failed to handle message due to read msg error
-	err := HandleMessage(reader, &testDownloader{}, peer)
+	err := HandleMessage(nil, nil, &testDownloader{}, peer)
 	assert.Equal(t, err, testErr)
 }
 
 func TestHandleMessage_LargeMessageErr(t *testing.T) {
-	reader := &testSnapshotReader{}
-
 	// create test message
 	msg, _ := createMsg(GetAccountRangeMsg, []byte{0x1})
 	msg.Size = maxMessageSize + 1
 	peer := mockPeer(msg)
 
 	// failed to handle message due to too large message size
-	err := HandleMessage(reader, &testDownloader{}, peer)
+	err := HandleMessage(nil, nil, &testDownloader{}, peer)
 	assert.True(t, strings.Contains(err.Error(), errMsgTooLarge.Error()))
 }
 
 func TestHandleMessage_LargeMessageInvalidMsgErr(t *testing.T) {
-	reader := &testSnapshotReader{}
-
 	// create test message
 	msg, _ := createMsg(0x08, []byte{0x1})
 	peer := mockPeer(msg)
 
 	// failed to handle message due to too large message size
-	err := HandleMessage(reader, &testDownloader{}, peer)
+	err := HandleMessage(nil, nil, &testDownloader{}, peer)
 	assert.True(t, strings.Contains(err.Error(), errInvalidMsgCode.Error()))
 }
 
 func TestHandleMessage_GetAccountRange_EmptyItem(t *testing.T) {
 	items := []*testKV{}
-	reader, root := NewTestSnapshotReader(items)
+	trieDB, snaps, root := NewTestSnapshotReader(items)
 
-	err := HandleMessage(reader, &testDownloader{}, mockPeer(createAccountRangeReqMsg(root)))
+	err := HandleMessage(trieDB, snaps, &testDownloader{}, mockPeer(createAccountRangeReqMsg(root)))
 	assert.NoError(t, err)
 }
 
@@ -256,7 +231,7 @@ func TestHandleMessage_Success(t *testing.T) {
 		items = append(items, &testKV{key32(i), bytes})
 	}
 
-	reader, root := NewTestSnapshotReader(items)
+	trieDB, snaps, root := NewTestSnapshotReader(items)
 	var (
 		msgs []p2p.Msg
 		msg  p2p.Msg
@@ -296,7 +271,56 @@ func TestHandleMessage_Success(t *testing.T) {
 	msgs = append(msgs, msg)
 
 	for _, msg := range msgs {
-		err := HandleMessage(reader, &testDownloader{}, mockPeer(msg))
+		err := HandleMessage(trieDB, snaps, &testDownloader{}, mockPeer(msg))
 		assert.NoError(t, err)
 	}
+}
+
+// TestServiceContractStorage checks that the trie nodes and the slots of a
+// contract are served from a state with a snapshot, and no trie node without.
+func TestServiceContractStorage(t *testing.T) {
+	memdb := database.NewMemoryDBManager()
+	trieDB := statedb.NewDatabase(memdb, nil)
+	sdb, err := state.New(common.Hash{}, trieDB, nil, nil)
+	require.NoError(t, err)
+	addr := common.HexToAddress("0x1234")
+	sdb.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+	sdb.SetState(addr, common.HexToHash("0x1"), common.HexToHash("0x2"))
+	root, err := sdb.Commit(false)
+	require.NoError(t, err)
+	require.NoError(t, trieDB.Commit(root, false, 0))
+	storageRoot, err := sdb.GetContractStorageRoot(addr)
+	require.NoError(t, err)
+
+	rootPath := []byte{0} // the compact encoding of the empty path
+	addrHash := crypto.Keccak256Hash(addr.Bytes())
+	req := &GetTrieNodesPacket{
+		Root:  root,
+		Paths: []TrieNodePathSet{{rootPath}, {addrHash.Bytes(), rootPath}},
+		Bytes: softResponseLimit,
+	}
+	snaps := snapshot.New(memdb, trieDB, 256)
+	nodes, err := ServiceGetTrieNodesQuery(trieDB, snaps, req, time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, nodes)
+
+	snaps.Load(root, false, true, false)
+	nodes, err = ServiceGetTrieNodesQuery(trieDB, snaps, req, time.Now())
+	require.NoError(t, err)
+	require.Len(t, nodes, 2)
+	assert.Equal(t, root, crypto.Keccak256Hash(nodes[0]))
+	assert.Equal(t, storageRoot.Unextend(), crypto.Keccak256Hash(nodes[1]))
+
+	origin := common.HexToHash("0x1")
+	slots, proof := ServiceGetStorageRangesQuery(trieDB, snaps, &GetStorageRangesPacket{
+		Root: root, Accounts: []common.Hash{addrHash}, Origin: origin.Bytes(), Bytes: softResponseLimit,
+	})
+	require.Len(t, slots, 1)
+	require.Len(t, slots[0], 1)
+	slot := slots[0][0]
+	_, err = statedb.VerifyRangeProof(storageRoot.Unextend(), origin.Bytes(), slot.Hash.Bytes(), [][]byte{slot.Hash.Bytes()}, [][]byte{slot.Body}, proof)
+	assert.NoError(t, err)
+
+	_, err = ServiceGetTrieNodesQuery(trieDB, snaps, &GetTrieNodesPacket{Root: root, Paths: []TrieNodePathSet{{}}, Bytes: softResponseLimit}, time.Now())
+	assert.ErrorIs(t, err, errBadRequest)
 }

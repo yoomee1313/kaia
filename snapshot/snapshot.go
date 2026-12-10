@@ -175,7 +175,29 @@ type Tree struct {
 	onFlatten func() // Hook invoked when the bottom most diff layers are flattened
 }
 
-// New attempts to load an already existing snapshot from a persistent key-value
+// New returns the snapshot on diskdb, with no layer until Load loads them.
+func New(diskdb database.DBManager, triedb *statedb.Database, cache int) *Tree {
+	return &Tree{
+		diskdb: diskdb,
+		triedb: triedb,
+		cache:  cache,
+		layers: make(map[common.Hash]snapshot),
+	}
+}
+
+// Open loads the snapshot of root, the state of the chain head at block number,
+// regenerating it if loading fails. If the chain was rewound below the disk
+// layer, the snapshot recovers instead of being regenerated.
+func (t *Tree) Open(root common.Hash, number uint64, async bool) {
+	var recover bool
+	if layer := ReadRecoveryNumber(t.diskdb); layer != nil && *layer > number {
+		logger.Warn("Enabling snapshot recovery", "chainhead", number, "diskbase", *layer)
+		recover = true
+	}
+	t.Load(root, async, true, recover)
+}
+
+// Load attempts to load an already existing snapshot from a persistent key-value
 // store (with a number of memory layers from a journal), ensuring that the head
 // of the snapshot matches the expected one.
 //
@@ -190,37 +212,30 @@ type Tree struct {
 //     This case happens when the snapshot is 'ahead' of the state trie.
 //   - otherwise, the entire snapshot is considered invalid and will be recreated on
 //     a background thread.
-func New(diskdb database.DBManager, triedb *statedb.Database, cache int, root common.Hash, async bool, rebuild bool, recovery bool) (*Tree, error) {
-	// Create a new, empty snapshot tree
-	snap := &Tree{
-		diskdb: diskdb,
-		triedb: triedb,
-		cache:  cache,
-		layers: make(map[common.Hash]snapshot),
-	}
+func (t *Tree) Load(root common.Hash, async bool, rebuild bool, recovery bool) error {
 	if !async {
-		defer snap.waitBuild()
+		defer t.waitBuild()
 	}
 	// Attempt to load a previously persisted snapshot and rebuild one if failed
-	head, disabled, err := loadSnapshot(diskdb, triedb, cache, root, recovery)
+	head, disabled, err := loadSnapshot(t.diskdb, t.triedb, t.cache, root, recovery)
 	if disabled {
 		logger.Warn("Snapshot maintenance disabled (syncing)")
-		return snap, nil
+		return nil
 	}
 	if err != nil {
 		if rebuild {
 			logger.Warn("Failed to load snapshot, regenerating", "err", err)
-			snap.Rebuild(root)
-			return snap, nil
+			t.Rebuild(root)
+			return nil
 		}
-		return nil, err // Bail out the error, don't rebuild automatically.
+		return err // Bail out the error, don't rebuild automatically.
 	}
 	// Existing snapshot loaded, seed all the layers
 	for head != nil {
-		snap.layers[head.Root()] = head
+		t.layers[head.Root()] = head
 		head = head.Parent()
 	}
-	return snap, nil
+	return nil
 }
 
 // waitBuild blocks until the snapshot finishes rebuilding. This method is meant
@@ -361,6 +376,26 @@ func (t *Tree) Update(blockRoot common.Hash, parentRoot common.Hash, destructs m
 
 	t.layers[snap.root] = snap
 	return nil
+}
+
+// Add adds the changes of the block of blockRoot as a diff layer on top of the
+// snapshot of parentRoot, keeping 128 diff layers in memory.
+func (t *Tree) Add(blockRoot common.Hash, parentRoot common.Hash, destructs map[common.Hash]struct{}, accounts map[common.Hash][]byte, storage map[common.Hash]map[common.Hash][]byte) {
+	// Only update if there's a state transition
+	if blockRoot == parentRoot {
+		return
+	}
+	if err := t.Update(blockRoot, parentRoot, destructs, accounts, storage); err != nil {
+		logger.Warn("Failed to update snapshot tree", "from", parentRoot, "to", blockRoot, "err", err)
+	}
+
+	// Keep 128 diff layers in the memory, persistent layer is 129th.
+	// - head layer is paired with HEAD state
+	// - head-1 layer is paired with HEAD-1 state
+	// - head-127 layer(bottom-most diff layer) is paired with HEAD-127 state
+	if err := t.Cap(blockRoot, 128); err != nil {
+		logger.Warn("Failed to cap snapshot tree", "root", blockRoot, "layers", 128, "err", err)
+	}
 }
 
 // Cap traverses downwards the snapshot tree from a head block hash until the

@@ -43,6 +43,7 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/check.v1"
 )
 
@@ -50,8 +51,8 @@ import (
 func TestUpdateLeaks(t *testing.T) {
 	// Create an empty state database
 	memDBManager := database.NewMemoryDBManager()
-	db := memDBManager.GetMemDB()
-	state, _ := New(common.Hash{}, NewDatabase(memDBManager), nil, nil)
+	db := memDBManager.Table(database.TrieNodes)
+	state, _ := New(common.Hash{}, statedb.NewDatabase(memDBManager, nil), nil, nil)
 
 	// Update it with some accounts
 	for i := range byte(255) {
@@ -68,10 +69,11 @@ func TestUpdateLeaks(t *testing.T) {
 	}
 	// Ensure that no data was leaked into the database.
 	// DB should be empty.
-	for _, key := range db.Keys() {
-		value, _ := db.Get(key)
-		t.Errorf("State leaked into database: %x -> %x", key, value)
+	it := db.NewIterator(nil, nil)
+	for it.Next() {
+		t.Errorf("State leaked into database: %x -> %x", it.Key(), it.Value())
 	}
+	it.Release()
 }
 
 // TestObjectReadErrorSurfaces checks that a read failure met while loading an
@@ -81,20 +83,20 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	addr := common.BytesToAddress([]byte{1})
 	code := []byte{0x60, 0x00}
 
-	sdb := NewDatabase(memDBManager)
+	sdb := statedb.NewDatabase(memDBManager, nil)
 	state, _ := New(common.Hash{}, sdb, nil, nil)
 	state.SetCode(addr, code)
 	root, err := state.Commit(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sdb.TrieDB().Commit(root, false, 0); err != nil {
+	if err := sdb.Commit(root, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	memDBManager.DeleteCode(crypto.Keccak256Hash(code))
+	sdb.DeleteCode(crypto.Keccak256Hash(code))
 
 	// A fresh database bypasses the code cache that served the commit.
-	state, err = New(root, NewDatabase(memDBManager), nil, nil)
+	state, err = New(root, statedb.NewDatabase(memDBManager, nil), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +115,11 @@ func TestIntermediateLeaks(t *testing.T) {
 	transDBManager := database.NewMemoryDBManager()
 	finalDBManager := database.NewMemoryDBManager()
 
-	transDb := transDBManager.GetMemDB()
-	finalDb := finalDBManager.GetMemDB()
+	transDb := transDBManager.Table(database.TrieNodes)
+	finalDb := finalDBManager.Table(database.TrieNodes)
 
-	transState, _ := New(common.Hash{}, NewDatabase(transDBManager), nil, nil)
-	finalState, _ := New(common.Hash{}, NewDatabase(finalDBManager), nil, nil)
+	transState, _ := New(common.Hash{}, statedb.NewDatabase(transDBManager, nil), nil, nil)
+	finalState, _ := New(common.Hash{}, statedb.NewDatabase(finalDBManager, nil), nil, nil)
 
 	modify := func(state *StateDB, addr common.Address, i, tweak byte) {
 		if i%2 == 0 {
@@ -151,16 +153,18 @@ func TestIntermediateLeaks(t *testing.T) {
 	if _, err := finalState.Commit(false); err != nil {
 		t.Fatalf("failed to commit final state: %v", err)
 	}
-	for _, key := range finalDb.Keys() {
-		if _, err := transDb.Get(key); err != nil {
-			val, _ := finalDb.Get(key)
-			t.Errorf("entry missing from the transition database: %x -> %x", key, val)
+	it := finalDb.NewIterator(nil, nil)
+	for it.Next() {
+		if _, err := transDb.Get(it.Key()); err != nil {
+			t.Errorf("entry missing from the transition database: %x -> %x", it.Key(), it.Value())
 		}
 	}
-	for _, key := range transDb.Keys() {
-		if _, err := finalDb.Get(key); err != nil {
-			val, _ := transDb.Get(key)
-			t.Errorf("extra entry in the transition database: %x -> %x", key, val)
+	it.Release()
+	it = transDb.NewIterator(nil, nil)
+	defer it.Release()
+	for it.Next() {
+		if _, err := finalDb.Get(it.Key()); err != nil {
+			t.Errorf("extra entry in the transition database: %x -> %x", it.Key(), it.Value())
 		}
 	}
 }
@@ -168,7 +172,7 @@ func TestIntermediateLeaks(t *testing.T) {
 func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	addr := common.HexToAddress("0x1234")
 	newState := func() *StateDB {
-		stateDB, err := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		stateDB, err := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 		assert.NoError(t, err)
 		return stateDB
 	}
@@ -214,7 +218,7 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 // https://github.com/ethereum/go-ethereum/pull/15549.
 func TestCopy(t *testing.T) {
 	// Create a random state test to copy and modify "independently"
-	orig, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	orig, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 
 	for i := range byte(255) {
 		obj := orig.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
@@ -288,7 +292,7 @@ func TestSnapshotRandom(t *testing.T) {
 // TestStateObjects tests basic functional operations of StateObjects.
 // It will be updated by StateDB.Commit() with state objects in StateDB.stateObjects.
 func TestStateObjects(t *testing.T) {
-	stateDB, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDB, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 
 	// Update each account, it will update StateDB.stateObjects.
 	for i := range byte(128) {
@@ -305,7 +309,7 @@ func TestStateObjects(t *testing.T) {
 // TestCopiedEIP7702 tests that copied EOA has the same code related fields as the original EOA.
 // This test has been introduced since the implementation of EIP-7702.
 func TestCopiedEIP7702(t *testing.T) {
-	stateDB, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	stateDB, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 
 	testCode := common.Hex2Bytes("0xef0100")
 	testCodeHash := crypto.Keccak256Hash(testCode)
@@ -327,15 +331,15 @@ func TestCopiedEIP7702(t *testing.T) {
 // Test that invalid pruning options are prohibited.
 func TestPruningOptions(t *testing.T) {
 	opens := func(pruning bool, pruningNum bool) bool {
-		dbm := database.NewMemoryDBManager()
+		db := statedb.NewDatabase(database.NewMemoryDBManager(), nil)
 		opts := &statedb.TrieOpts{}
 		if pruning {
-			dbm.WritePruningEnabled()
+			db.EnablePruning(0)
 		}
 		if pruningNum {
 			opts.PruningBlockNumber = 1
 		}
-		_, err := New(common.Hash{}, NewDatabase(dbm), nil, opts)
+		_, err := New(common.Hash{}, db, nil, opts)
 		return err == nil
 	}
 
@@ -357,7 +361,7 @@ func TestPruningOptions(t *testing.T) {
 func TestPruningRoot(t *testing.T) {
 	addr := common.HexToAddress("0xaaaa")
 
-	makeState := func(db Database) common.Hash {
+	makeState := func(db *statedb.Database) common.Hash {
 		stateDB, _ := New(common.Hash{}, db, nil, nil)
 		stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
 		stateDB.SetState(addr, common.HexToHash("1"), common.HexToHash("2"))
@@ -368,17 +372,16 @@ func TestPruningRoot(t *testing.T) {
 	// When pruning is disabled, storage root is zero-extended.
 	dbm := database.NewMemoryDBManager()
 
-	db := NewDatabase(dbm)
+	db := statedb.NewDatabase(dbm, nil)
 	root := makeState(db)
 	stateDB, _ := New(root, db, nil, nil)
 	storageRoot, _ := stateDB.GetContractStorageRoot(addr)
 	assert.True(t, storageRoot.IsZeroExtended())
 
 	// When pruning is enabled, storage root is nonzero-extended.
-	dbm = database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	db = statedb.NewDatabase(database.NewMemoryDBManager(), nil)
+	db.EnablePruning(0)
 
-	db = NewDatabase(dbm)
 	root = makeState(db)
 	stateDB, _ = New(root, db, nil, nil) // Reopen trie to check the account stored in disk.
 	storageRoot, _ = stateDB.GetContractStorageRoot(addr)
@@ -573,7 +576,7 @@ func (test *snapshotTest) String() string {
 func (test *snapshotTest) run() bool {
 	// Run all actions and create snapshots.
 	var (
-		state, _     = New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		state, _     = New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 		snapshotRevs = make([]int, len(test.snapshots))
 		sindex       = 0
 	)
@@ -587,7 +590,7 @@ func (test *snapshotTest) run() bool {
 	// Revert all snapshots in reverse order. Each revert must yield a state
 	// that is equivalent to fresh state with all actions up the snapshot applied.
 	for sindex--; sindex >= 0; sindex-- {
-		checkstate, _ := New(common.Hash{}, state.Database(), nil, nil)
+		checkstate, _ := New(common.Hash{}, state.db, nil, nil)
 		for _, action := range test.actions[:test.snapshots[sindex]] {
 			action.fn(action, checkstate)
 		}
@@ -649,7 +652,7 @@ func (test *snapshotTest) checkEqual(state, checkstate *StateDB) error {
 func (s *StateSuite) TestSnapshotWithJournalDirties(c *check.C) {
 	s.state.GetOrNewStateObject(common.Address{})
 	root, _ := s.state.Commit(false)
-	s.state.Reset(root)
+	s.state, _ = New(root, s.state.db, nil, nil)
 
 	snapshot := s.state.Snapshot()
 	s.state.AddBalance(common.Address{}, new(big.Int))
@@ -666,7 +669,7 @@ func (s *StateSuite) TestSnapshotWithJournalDirties(c *check.C) {
 // TestCopyOfCopy tests that modified objects are carried over to the copy, and the copy of the copy.
 // See https://github.com/ethereum/go-ethereum/pull/15225#issuecomment-380191512
 func TestCopyOfCopy(t *testing.T) {
-	sdb, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	sdb, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 	addr := common.HexToAddress("aaaa")
 	sdb.SetBalance(addr, big.NewInt(42))
 
@@ -678,29 +681,13 @@ func TestCopyOfCopy(t *testing.T) {
 	}
 }
 
-// TestZeroHashNode checks returning values of `(db *Database) Node` function.
-// The function should return (nil, ErrZeroHashNode) for default common.Hash{} value.
-func TestZeroHashNode(t *testing.T) {
-	zeroHash := common.ExtHash{}
-
-	db := database.NewMemoryDBManager()
-	sdb := NewDatabase(db)
-	node, err := sdb.TrieDB().Node(zeroHash)
-	if err != nil {
-		assert.Equal(t, statedb.ErrZeroHashNode, err)
-	}
-	if node != nil {
-		t.Fatalf("node should return nil value for zero hash")
-	}
-}
-
 // TestMissingTrieNodes tests that if the statedb fails to load parts of the trie,
 // the Commit operation fails with an error
 // If we are missing trie nodes, we should not continue writing to the trie
 func TestMissingTrieNodes(t *testing.T) {
 	// Create an initial state with a few accounts
 	memDb := database.NewMemoryDBManager()
-	db := NewDatabase(memDb)
+	db := statedb.NewDatabase(memDb, nil)
 	var root common.Hash
 	state, _ := New(common.Hash{}, db, nil, nil)
 	addr := toAddr([]byte("so"))
@@ -713,18 +700,19 @@ func TestMissingTrieNodes(t *testing.T) {
 		root, _ = state.Commit(false)
 		t.Logf("root: %x", root)
 		// force-flush
-		state.Database().TrieDB().Cap(0)
+		state.db.Commit(root, false, 0)
 	}
 	// Create a new state on the old root
 	state, _ = New(root, db, nil, nil)
 	// Now we clear out the memdb
-	it := memDb.GetMemDB().NewIterator(nil, nil)
+	nodes := memDb.Table(database.TrieNodes)
+	it := nodes.NewIterator(nil, nil)
 	for it.Next() {
 		k := it.Key()
 		// Leave the root intact
 		if !bytes.Equal(k, root[:]) {
 			t.Logf("key: %x", k)
-			memDb.GetMemDB().Delete(k)
+			nodes.Delete(k)
 		}
 	}
 	balance := state.GetBalance(addr)
@@ -750,7 +738,7 @@ func TestStateDBAccessList(t *testing.T) {
 	}
 
 	memDb := database.NewMemoryDBManager()
-	db := NewDatabase(memDb)
+	db := statedb.NewDatabase(memDb, nil)
 	state, _ := New(common.Hash{}, db, nil, nil)
 	state.accessList = newAccessList()
 
@@ -916,7 +904,7 @@ func TestStateDBAccessList(t *testing.T) {
 
 func TestStateDBTransientStorage(t *testing.T) {
 	memDb := database.NewMemoryDBManager()
-	db := NewDatabase(memDb)
+	db := statedb.NewDatabase(memDb, nil)
 	state, _ := New(common.Hash{}, db, nil, nil)
 
 	key := common.Hash{0x01}
@@ -957,7 +945,7 @@ func delegationCode(target common.Address) []byte {
 
 // TestSetCodeToEOARevertRestoresCodeInfo checks that CodeInfo (not just code/hash) is restored on revert.
 func TestSetCodeToEOARevertRestoresCodeInfo(t *testing.T) {
-	state, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	state, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 	authority := common.HexToAddress("0xa11ce")
 	state.AddBalance(authority, common.Big1) // materialize the EOA before the snapshot
 
@@ -981,7 +969,7 @@ func TestSetCodeToEOARevertMatchesRoot(t *testing.T) {
 	authority := common.HexToAddress("0xa11ce")
 	target := common.HexToAddress("0xde1")
 	commitRoot := func(setCode bool) common.Hash {
-		s, _ := New(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		s, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 		s.AddBalance(authority, common.Big1)
 		s.Finalise(true, false)
 		if setCode {
@@ -999,4 +987,42 @@ func TestSetCodeToEOARevertMatchesRoot(t *testing.T) {
 		return root
 	}
 	assert.Equal(t, commitRoot(false), commitRoot(true))
+}
+
+// TestFlatTrieStorage tests that a state on the flat trie reads and writes the
+// storage of its contracts, and has the roots of the state on the Merkle trie.
+func TestFlatTrieStorage(t *testing.T) {
+	var (
+		addr = common.HexToAddress("0xaaaa")
+		slot = common.HexToHash("0x1")
+		old  = common.HexToHash("0x2")
+		val  = common.HexToHash("0x3")
+	)
+	run := func(db *statedb.Database) []common.Hash {
+		s, err := New(common.Hash{}, db, nil, &statedb.TrieOpts{CommitGenesis: true})
+		require.NoError(t, err)
+		s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+		s.SetState(addr, slot, old)
+		s.SetState(addr, common.HexToHash("0x4"), old) // the flat trie panics on a state of a single slot
+		first, err := s.Commit(false)
+		require.NoError(t, err)
+
+		s, err = New(first, db, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, old, s.GetState(addr, slot))
+		s.SetState(addr, slot, val)
+		second, err := s.Commit(false)
+		require.NoError(t, err)
+
+		s, err = New(second, db, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, val, s.GetState(addr, slot))
+		return []common.Hash{first, second}
+	}
+
+	flat := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.PebbleDB, LevelDBCacheSize: 16, OpenFilesLimit: 16})
+	defer flat.Close()
+	require.NoError(t, statedb.OpenFlatTrie(flat))
+	merkle := run(statedb.NewDatabase(database.NewMemoryDBManager(), nil))
+	require.Equal(t, merkle, run(statedb.NewDatabase(flat, nil)))
 }

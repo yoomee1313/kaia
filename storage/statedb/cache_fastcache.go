@@ -41,15 +41,15 @@ var (
 	memcacheFastInvalidValueHashErrors = metrics.NewRegisteredGauge("trie/memcache/fast/error/invalid/hash", nil)
 )
 
-type FastCache struct {
+type fastCache struct {
 	fast *fastcache.Cache
 }
 
-// newFastCache creates a FastCache with given cache size.
-// If you want auto-scaled cache size, set config.LocalCacheSizeMiB to AutoScaling.
+// newFastCache creates a fastCache with given cache size.
+// If you want auto-scaled cache size, set config.LocalCacheSizeMiB to autoScaling.
 // It returns nil if the cache size is zero.
-func newFastCache(config *TrieNodeCacheConfig) TrieNodeCache {
-	if config.LocalCacheSizeMiB == AutoScaling {
+func newFastCache(config *TrieNodeCacheConfig) trieNodeCache {
+	if config.LocalCacheSizeMiB == autoScaling {
 		config.LocalCacheSizeMiB = getTrieNodeCacheSizeMiB()
 	}
 
@@ -61,7 +61,7 @@ func newFastCache(config *TrieNodeCacheConfig) TrieNodeCache {
 		"MaxMiB", config.LocalCacheSizeMiB, "FilePath", config.FastCacheFileDir)
 
 	start := time.Now()
-	fc := &FastCache{fast: fastcache.LoadFromFileOrNew(config.FastCacheFileDir, config.LocalCacheSizeMiB*int(units.MiB))}
+	fc := &fastCache{fast: fastcache.LoadFromFileOrNew(config.FastCacheFileDir, config.LocalCacheSizeMiB*int(units.MiB))}
 	stats := fc.UpdateStats().(fastcache.Stats)
 
 	logger.Info("Initialized local trie node cache (fastCache)",
@@ -70,19 +70,15 @@ func newFastCache(config *TrieNodeCacheConfig) TrieNodeCache {
 	return fc
 }
 
-func (cache *FastCache) Get(k []byte) []byte {
+func (cache *fastCache) Get(k []byte) []byte {
 	return cache.fast.Get(nil, k)
 }
 
-func (cache *FastCache) Set(k, v []byte) {
+func (cache *fastCache) Set(k, v []byte) {
 	cache.fast.Set(k, v)
 }
 
-func (cache *FastCache) Has(k []byte) ([]byte, bool) {
-	return cache.fast.HasGet(nil, k)
-}
-
-func (cache *FastCache) UpdateStats() interface{} {
+func (cache *fastCache) UpdateStats() interface{} {
 	var stats fastcache.Stats
 	cache.fast.UpdateStats(&stats)
 
@@ -101,10 +97,10 @@ func (cache *FastCache) UpdateStats() interface{} {
 	return stats
 }
 
-func (cache *FastCache) SaveToFile(filePath string, concurrency int) error {
+func (cache *fastCache) SaveToFile(filePath string, concurrency int) error {
 	return cache.fast.SaveToFileConcurrent(filePath, concurrency)
 }
 
-func (cache *FastCache) Close() error {
+func (cache *fastCache) Close() error {
 	return nil
 }

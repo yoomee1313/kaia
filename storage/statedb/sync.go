@@ -23,14 +23,17 @@
 package statedb
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
 
 	lru "github.com/hashicorp/golang-lru"
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/prque"
+	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
 )
 
@@ -58,7 +61,7 @@ type request struct {
 	depth   int        // Depth level within the trie the node is located to prioritise DFS
 	deps    int        // Number of dependencies before allowed to commit this node
 
-	callback LeafCallback // Callback to invoke if a leaf node it reached on this branch
+	account bool // Whether the node is in the account trie, whose leaves are accounts
 }
 
 // SyncPath is a path tuple identifying a particular trie node either in a single
@@ -92,6 +95,58 @@ func newSyncPath(path []byte) SyncPath {
 		return SyncPath{hexToCompact(path)}
 	}
 	return SyncPath{hexToKeybytes(path[:64]), hexToCompact(path[64:])}
+}
+
+// hex returns the path in nibble form.
+func (p SyncPath) hex() []byte {
+	if len(p) == 1 {
+		return compactToHex(p[0])
+	}
+	return append(keybytesToHex(p[0])[:2*common.HashLength], compactToHex(p[1])...)
+}
+
+// SyncLeaf is an account, keyed by its hash, or a storage slot, keyed by the
+// hash of its account and its own.
+type SyncLeaf struct {
+	Keys  [][]byte
+	Value []byte
+}
+
+// Leaves returns the accounts and storage slots held in the trie node blob of
+// hash at p.
+func (p SyncPath) Leaves(hash common.Hash, blob []byte) ([]SyncLeaf, error) {
+	n, err := decodeNode(hash[:], blob)
+	if err != nil {
+		return nil, err
+	}
+	base := p.hex()
+	var leaves []SyncLeaf
+	add := func(suffix []byte, child node) {
+		value, ok := child.(valueNode)
+		if !ok {
+			return
+		}
+		path := append(append([]byte(nil), base...), suffix...)
+		switch len(path) {
+		case 2 * common.HashLength:
+			leaves = append(leaves, SyncLeaf{[][]byte{hexToKeybytes(path)}, value})
+		case 4 * common.HashLength:
+			leaves = append(leaves, SyncLeaf{[][]byte{hexToKeybytes(path[:2*common.HashLength]), hexToKeybytes(path[2*common.HashLength:])}, value})
+		}
+	}
+	switch n := n.(type) {
+	case *shortNode:
+		key := n.Key
+		if hasTerm(key) {
+			key = key[:len(key)-1]
+		}
+		add(key, n.Val)
+	case *fullNode:
+		for i, child := range n.Children {
+			add([]byte{byte(i)}, child)
+		}
+	}
+	return leaves, nil
 }
 
 // SyncResult is a response with requested data along with it's hash.
@@ -157,7 +212,6 @@ func (c *syncExistCache) addCode(hash common.Hash) {
 }
 
 type StateTrieReadDB interface {
-	ReadTrieNode(hash common.ExtHash) ([]byte, error)
 	HasTrieNode(hash common.ExtHash) (bool, error)
 	HasCodeWithPrefix(hash common.Hash) bool
 }
@@ -178,9 +232,17 @@ type TrieSync struct {
 	exist            *syncExistCache          // Cache of nodes and code already written during migration
 }
 
-// NewTrieSync creates a new trie data download scheduler.
-// If both bloom and cache are set, only cache is used.
-func NewTrieSync(root common.Hash, database StateTrieReadDB, callback LeafCallback, bloom *SyncBloom, lruCache *lru.Cache) *TrieSync {
+// NewStateSync creates a scheduler downloading the state of root: the account
+// trie, and the storage tries and codes of the accounts in it. If both bloom
+// and cache are set, only cache is used; the cache is mandatory when the state
+// is synced while blocks are processed.
+func NewStateSync(root common.Hash, database StateTrieReadDB, bloom *SyncBloom, lruCache *lru.Cache) *TrieSync {
+	ts := newTrieSync(database, bloom, lruCache)
+	ts.addTrie(root, nil, 0, common.Hash{}, true)
+	return ts
+}
+
+func newTrieSync(database StateTrieReadDB, bloom *SyncBloom, lruCache *lru.Cache) *TrieSync {
 	ts := &TrieSync{
 		database:         database,
 		membatch:         newSyncMemBatch(),
@@ -195,12 +257,17 @@ func NewTrieSync(root common.Hash, database StateTrieReadDB, callback LeafCallba
 	if lruCache != nil {
 		ts.exist = &syncExistCache{cache: lruCache}
 	}
-	ts.AddSubTrie(root, nil, 0, common.Hash{}, callback)
 	return ts
 }
 
 // AddSubTrie registers a new trie to the sync code, rooted at the designated parent.
-func (s *TrieSync) AddSubTrie(root common.Hash, path []byte, depth int, parent common.Hash, callback LeafCallback) {
+func (s *TrieSync) AddSubTrie(root common.Hash, path []byte, depth int, parent common.Hash) {
+	s.addTrie(root, path, depth, parent, false)
+}
+
+// addTrie registers a new trie, the account trie if account, rooted at the
+// designated parent.
+func (s *TrieSync) addTrie(root common.Hash, path []byte, depth int, parent common.Hash, account bool) {
 	// Short circuit if the trie is empty or already known
 	if root == types.EmptyRootHash {
 		return
@@ -226,10 +293,10 @@ func (s *TrieSync) AddSubTrie(root common.Hash, path []byte, depth int, parent c
 	}
 	// Assemble the new sub-trie sync request
 	req := &request{
-		path:     path,
-		hash:     root,
-		depth:    depth,
-		callback: callback,
+		path:    path,
+		hash:    root,
+		depth:   depth,
+		account: account,
 	}
 	// If this sub-trie has a designated parent, link them together
 	if parent != (common.Hash{}) {
@@ -375,11 +442,11 @@ func (s *TrieSync) Process(result SyncResult) error {
 
 // Commit flushes the data stored in the internal membatch out to persistent
 // storage, returning the number of items written and any occurred error.
-func (s *TrieSync) Commit(dbw database.Batch) (int, error) {
+func (s *TrieSync) Commit(dbw database.TablesBatch) (int, error) {
 	written := 0
 	// Dump the membatch into a database dbw
 	for key, value := range s.membatch.nodes {
-		if err := dbw.Put(database.TrieNodeKey(key.ExtendZero()), value); err != nil { // only works with hash32
+		if err := dbw.Table(database.TrieNodes).Put(TrieNodeKey(key.ExtendZero()), value); err != nil { // only works with hash32
 			return written, err
 		}
 		if s.bloom != nil {
@@ -391,7 +458,7 @@ func (s *TrieSync) Commit(dbw database.Batch) (int, error) {
 		written += 1
 	}
 	for key, value := range s.membatch.codes {
-		if err := dbw.Put(database.CodeKey(key), value); err != nil {
+		if err := dbw.Table(database.Codes).Put(key[:], value); err != nil {
 			return written, err
 		}
 		if s.bloom != nil {
@@ -482,19 +549,9 @@ func (s *TrieSync) children(req *request, object node) ([]*request, error) {
 	// Iterate over the children, and request all unknown ones
 	requests := make([]*request, 0, len(children))
 	for _, child := range children {
-		// Notify any external watcher of a new key/value node
-		if req.callback != nil {
-			if node, ok := (child.node).(valueNode); ok {
-				var paths [][]byte
-				if len(child.path) == 2*common.HashLength {
-					paths = append(paths, hexToKeybytes(child.path))
-				} else if len(child.path) == 4*common.HashLength {
-					paths = append(paths, hexToKeybytes(child.path[:2*common.HashLength]))
-					paths = append(paths, hexToKeybytes(child.path[2*common.HashLength:]))
-				}
-				if err := req.callback(paths, child.path, node, req.hash.ExtendZero(), child.depth); err != nil {
-					return nil, err
-				}
+		if node, ok := (child.node).(valueNode); ok && req.account {
+			if err := s.addAccount(child.path, child.depth, req.hash, node); err != nil {
+				return nil, err
 			}
 		}
 		// If the child references another node, resolve or schedule
@@ -522,15 +579,29 @@ func (s *TrieSync) children(req *request, object node) ([]*request, error) {
 
 			// Locally unknown node, schedule for retrieval
 			requests = append(requests, &request{
-				path:     child.path,
-				hash:     hash,
-				parents:  []*request{req},
-				depth:    child.depth,
-				callback: req.callback,
+				path:    child.path,
+				hash:    hash,
+				parents: []*request{req},
+				depth:   child.depth,
+				account: req.account,
 			})
 		}
 	}
 	return requests, nil
+}
+
+// addAccount schedules the storage trie and the code of the account leaf, at
+// hexpath below the node parent, if it is a program account.
+func (s *TrieSync) addAccount(hexpath []byte, depth int, parent common.Hash, leaf []byte) error {
+	serializer := account.NewAccountSerializer()
+	if err := rlp.Decode(bytes.NewReader(leaf), serializer); err != nil {
+		return err
+	}
+	if pa := account.GetProgramAccount(serializer.GetAccount()); pa != nil {
+		s.AddSubTrie(pa.GetStorageRoot().Unextend(), hexpath, depth+1, parent)
+		s.AddCodeEntry(common.BytesToHash(pa.GetCodeHash()), hexpath, depth+1, parent)
+	}
+	return nil
 }
 
 // commit finalizes a retrieval request and stores it into the membatch. If any

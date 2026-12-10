@@ -45,6 +45,7 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 const (
@@ -242,7 +243,6 @@ func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, isTestExecutio
 	if logs := rlpHash(st.Logs()); logs != common.Hash(post.Logs) {
 		return fmt.Errorf("post state logs hash mismatch: got %x, want %x", logs, post.Logs)
 	}
-	st, _ = state.New(root, st.Database(), nil, nil)
 	return nil
 }
 
@@ -357,7 +357,7 @@ func (t *StateTest) gasLimit(subtest StateSubtest) uint64 {
 }
 
 func MakePreState(db database.DBManager, accounts blockchain.GenesisAlloc, isTestExecutionSpecState bool, rules params.Rules) *state.StateDB {
-	sdb := state.NewDatabase(db)
+	sdb := statedb.NewDatabase(db, nil)
 	statedb, _ := state.New(common.Hash{}, sdb, nil, nil)
 	for addr, a := range accounts {
 		if isTestExecutionSpecState {
@@ -575,9 +575,7 @@ func useEthState(statedb *state.StateDB) (common.Hash, error) {
 }
 
 func useEthStateRootWithOption(statedb *state.StateDB, deleteEmptyObjects bool) (common.Hash, error) {
-	memDb := database.NewMemoryDBManager()
-	db := state.NewDatabase(memDb)
-	newState, _ := state.New(common.Hash{}, db, nil, nil)
+	newState := state.NewMemory()
 
 	for addr, acc := range statedb.RawDump().Accounts {
 		b, ok := new(big.Int).SetString(acc.Balance, 10)

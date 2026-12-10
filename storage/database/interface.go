@@ -120,7 +120,7 @@ func WriteBatches(batches ...Batch) (int, error) {
 	return bytes, nil
 }
 
-func WriteBatchesParallel(batches ...Batch) (int, error) {
+func WriteBatchesParallel(batches ...flushable) (int, error) {
 	type result struct {
 		bytes int
 		err   error
@@ -128,7 +128,7 @@ func WriteBatchesParallel(batches ...Batch) (int, error) {
 
 	resultCh := make(chan result, len(batches))
 	for _, batch := range batches {
-		go func(batch Batch) {
+		go func(batch flushable) {
 			bytes := batch.ValueSize()
 			err := batch.Write()
 			if err != nil {
@@ -150,7 +150,14 @@ func WriteBatchesParallel(batches ...Batch) (int, error) {
 	return bytes, nil
 }
 
-func WriteBatchesOverThreshold(batches ...Batch) (int, error) {
+// flushable is a Batch or a TablesBatch.
+type flushable interface {
+	ValueSize() int
+	Write() error
+	Reset()
+}
+
+func WriteBatchesOverThreshold(batches ...flushable) (int, error) {
 	bytes := 0
 	for _, batch := range batches {
 		if batch.ValueSize() >= IdealBatchSize {

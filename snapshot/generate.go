@@ -205,12 +205,12 @@ func journalProgress(db database.KeyValueWriter, marker []byte, stats *generator
 // proofResult contains the output of range proving which can be used
 // for further processing regardless if it is successful or not.
 type proofResult struct {
-	keys     [][]byte      // The key set of all elements being iterated, even proving is failed
-	vals     [][]byte      // The val set of all elements being iterated, even proving is failed
-	diskMore bool          // Set when the database has extra snapshot states since last iteration
-	trieMore bool          // Set when the trie has extra snapshot states(only meaningful for successful proving)
-	proofErr error         // Indicator whether the given state range is valid or not
-	tr       *statedb.Trie // The trie, in case the trie was resolved by the prover (may be nil)
+	keys     [][]byte          // The key set of all elements being iterated, even proving is failed
+	vals     [][]byte          // The val set of all elements being iterated, even proving is failed
+	diskMore bool              // Set when the database has extra snapshot states since last iteration
+	trieMore bool              // Set when the trie has extra snapshot states(only meaningful for successful proving)
+	proofErr error             // Indicator whether the given state range is valid or not
+	tr       statedb.StateTrie // The trie, in case the trie was resolved by the prover (may be nil)
 }
 
 // valid returns the indicator that range proof is successful or not.
@@ -240,6 +240,14 @@ func (result *proofResult) forEach(callback func(key []byte, val []byte) error) 
 	return nil
 }
 
+// openTrie opens the account trie or the storage trie of root.
+func (dl *diskLayer) openTrie(kind string, root common.Hash) (statedb.StateTrie, error) {
+	if kind == "storage" {
+		return dl.triedb.OpenStorageTrie(root.ExtendZero())
+	}
+	return dl.triedb.OpenAccountTrie(root, nil)
+}
+
 // proveRange proves the snapshot segment with particular prefix is "valid".
 // The iteration start point will be assigned if the iterator is restored from
 // the last interruption. Max will be assigned in order to limit the maximum
@@ -251,7 +259,6 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table *
 	var (
 		keys     [][]byte
 		vals     [][]byte
-		proof    = database.NewMemoryDBManager()
 		diskMore = false
 	)
 
@@ -306,25 +313,11 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table *
 
 	// The snap state is exhausted, pass the entire key/val set for verification
 	if origin == nil && !diskMore {
-		var (
-			dbm    = database.NewMemoryDBManager()
-			triedb = statedb.NewDatabase(dbm)
-		)
-		tr, _ := statedb.NewTrie(common.Hash{}, triedb, nil)
-		for i, key := range keys {
-			tr.TryUpdate(key, vals[i])
-		}
-		if gotRoot := tr.Hash(); gotRoot != root {
-			return &proofResult{
-				keys:     keys,
-				vals:     vals,
-				proofErr: fmt.Errorf("wrong root: have %#x want %#x", gotRoot, root),
-			}, nil
-		}
-		return &proofResult{keys: keys, vals: vals}, nil
+		_, err := statedb.VerifyRangeProof(root, nil, nil, keys, vals, nil)
+		return &proofResult{keys: keys, vals: vals, proofErr: err}, nil
 	}
 	// Snap state is chunked, generate edge proofs for verification.
-	tr, err := statedb.NewTrie(root, dl.triedb, nil)
+	tr, err := dl.openTrie(kind, root)
 	if err != nil {
 		stats.Log("Trie missing, state snapshotting paused", dl.root, dl.genMarker)
 		return nil, errMissingTrie
@@ -338,8 +331,13 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table *
 	if origin == nil {
 		origin = common.Hash{}.Bytes()
 	}
-	if err := tr.Prove(origin, 0, proof); err != nil {
-		logger.Debug("Failed to prove range", "kind", kind, "origin", origin, "err", err)
+	edges := [][]byte{origin}
+	if last != nil {
+		edges = append(edges, last)
+	}
+	proof, err := tr.Prove(edges...)
+	if err != nil {
+		logger.Debug("Failed to prove range", "kind", kind, "origin", origin, "last", last, "err", err)
 		return &proofResult{
 			keys:     keys,
 			vals:     vals,
@@ -347,18 +345,6 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table *
 			proofErr: err,
 			tr:       tr,
 		}, nil
-	}
-	if last != nil {
-		if err := tr.Prove(last, 0, proof); err != nil {
-			logger.Debug("Failed to prove range", "kind", kind, "last", last, "err", err)
-			return &proofResult{
-				keys:     keys,
-				vals:     vals,
-				diskMore: diskMore,
-				proofErr: err,
-				tr:       tr,
-			}, nil
-		}
 	}
 	// Verify the snapshot segment with range prover, ensure that all flat states
 	// in this range correspond to merkle trie.
@@ -436,18 +422,15 @@ func (dl *diskLayer) generateRange(root common.Hash, table *database.Table, pref
 	var snapNodeCache database.DBManager
 	if len(result.keys) > 0 {
 		snapNodeCache = database.NewMemoryDBManager()
-		snapTrieDb := statedb.NewDatabase(snapNodeCache)
-		snapTrie, _ := statedb.NewTrie(common.Hash{}, snapTrieDb, nil)
+		snapTrie := statedb.NewTrieBuilder(snapNodeCache)
 		for i, key := range result.keys {
 			snapTrie.Update(key, result.vals[i])
 		}
-		root, _ := snapTrie.Commit(nil)
-		// TODO-Kaia update proper block number
-		snapTrieDb.Commit(root, false, 0)
+		snapTrie.Commit()
 	}
 	tr := result.tr
 	if tr == nil {
-		tr, err = statedb.NewTrie(root, dl.triedb, nil)
+		tr, err = dl.openTrie(kind, root)
 		if err != nil {
 			stats.Log("Trie missing, state snapshotting paused", dl.root, dl.genMarker)
 			return false, nil, errMissingTrie

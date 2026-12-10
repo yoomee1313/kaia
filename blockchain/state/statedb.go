@@ -51,12 +51,6 @@ type revision struct {
 }
 
 var (
-	// emptyState is the known hash of an empty state trie entry.
-	emptyState = crypto.Keccak256Hash(nil)
-
-	// emptyCode is the known hash of the empty EVM bytecode.
-	emptyCode = crypto.Keccak256Hash(nil)
-
 	logger = log.NewModuleLogger(log.BlockchainState)
 
 	// TODO-Kaia EnabledExpensive and DBConfig.EnableDBPerfMetrics will be merged
@@ -66,9 +60,8 @@ var (
 // StateDBs within the Kaia protocol are used to cache stateObjects from Merkle Patricia Trie
 // and mediate the operations to them.
 type StateDB struct {
-	db       Database
-	trie     Trie
-	trieOpts *statedb.TrieOpts
+	db   *statedb.Database
+	trie statedb.StateTrie
 
 	snaps         *snapshot.Tree
 	snap          snapshot.Snapshot
@@ -102,7 +95,7 @@ type StateDB struct {
 	accessList *accessList
 
 	// Transient storage
-	transientStorage transientStorage
+	transientStorage map[common.Address]Storage
 
 	// Journal of state modifications. This is the backbone of
 	// Snapshot and RevertToSnapshot.
@@ -124,85 +117,34 @@ type StateDB struct {
 	SnapshotCommits      time.Duration
 }
 
-// Create a new state from a given trie.
-func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
-	// For FlatTrie, find the canonical block number from the state root. FlatTrie database is addressed by the block numbers, not state roots.
-	if opts == nil {
-		opts = &statedb.TrieOpts{}
-	}
-	if blockNum, err := blockNumberFromRoot(db.TrieDB().DiskDB(), root); err != nil {
-		return nil, err
-	} else {
-		opts.BaseBlockNumber = blockNum
-	}
-
-	// Open the account trie.
-	tr, err := db.OpenTrie(root, opts)
+// New opens the state of root on db, reading from snaps if it is not nil.
+func New(root common.Hash, db *statedb.Database, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
+	tr, err := db.OpenAccountTrie(root, opts)
 	if err != nil {
 		return nil, err
-	}
-
-	// For FlatTrie, supply the account trie to the storage tries.
-	if at, ok := tr.(*statedb.FlatAccountTrie); ok {
-		opts.AccountTrie = at
 	}
 
 	sdb := &StateDB{
 		db:                       db,
 		trie:                     tr,
-		trieOpts:                 opts,
-		snaps:                    snaps,
 		stateObjects:             make(map[common.Address]*stateObject),
 		stateObjectsDirtyStorage: make(map[common.Address]struct{}),
 		stateObjectsDirty:        make(map[common.Address]struct{}),
 		logs:                     make(map[common.Hash][]*types.Log),
 		preimages:                make(map[common.Hash][]byte),
 		accessList:               newAccessList(),
-		transientStorage:         newTransientStorage(),
+		transientStorage:         make(map[common.Address]Storage),
 		journal:                  newJournal(),
 	}
-	if sdb.snaps != nil {
-		if sdb.snap = sdb.snaps.Snapshot(root); sdb.snap != nil {
+	if snaps != nil {
+		if sdb.snap = snaps.Snapshot(root); sdb.snap != nil {
+			sdb.snaps = snaps
 			sdb.snapDestructs = make(map[common.Hash]struct{})
 			sdb.snapAccounts = make(map[common.Hash][]byte)
 			sdb.snapStorage = make(map[common.Hash]map[common.Hash][]byte)
 		}
 	}
 	return sdb, nil
-}
-
-func blockNumberFromRoot(dbm database.DBManager, root common.Hash) (uint64, error) {
-	// Skip if not FlatTrie.
-	dm := dbm.GetDomainsManager()
-	if dm == nil {
-		return 0, nil
-	}
-
-	// Skip if empty (i.e. temporary) trie or at genesis block.
-	if common.EmptyHash(root) || root == types.EmptyRootHash {
-		return 0, nil
-	}
-
-	num, ok, err := dm.ReadBlockNumByRoot(root.Bytes())
-	if err != nil {
-		logger.Warn("cannot find block number from stateRoot", "root", root.Hex(), "err", err)
-		return 0, err
-	} else if ok {
-		return num, nil
-	} else {
-		logger.Warn("cannot find block number from stateRoot", "root", root.Hex(), "err", nil)
-		return 0, fmt.Errorf("block number not found for root %s", root.Hex())
-	}
-}
-
-// RLockGCCachedNode locks the GC lock of CachedNode.
-func (s *StateDB) LockGCCachedNode() {
-	s.db.RLockGCCachedNode()
-}
-
-// RUnlockGCCachedNode unlocks the GC lock of CachedNode.
-func (s *StateDB) UnlockGCCachedNode() {
-	s.db.RUnlockGCCachedNode()
 }
 
 // setError remembers the first non-nil error it is called with.
@@ -216,30 +158,16 @@ func (s *StateDB) Error() error {
 	return s.dbErr
 }
 
-// Reset clears out all ephemeral state objects from the state db, but keeps
-// the underlying state trie to avoid reloading data for the next operations.
-func (s *StateDB) Reset(root common.Hash) error {
-	blockNum, err := blockNumberFromRoot(s.db.TrieDB().DiskDB(), root)
-	if err != nil {
-		return err
+// CheckRewind returns an error if the state of block head may be pruned from
+// the database of s, so that the chain cannot rewind to it.
+func (s *StateDB) CheckRewind(head uint64) error {
+	// With the live pruning enabled, an attempt to SetHead into a state-pruned block number
+	// may result in an infinite loop, trying to find the existing block (probably the genesis block).
+	// If the target `head` is below the surviving block numbers, SetHead early exits with an error.
+	if lastPruned, err := s.db.ReadLastPrunedBlockNumber(); err == nil && head <= lastPruned {
+		return fmt.Errorf("[SetHead] Cannot rewind to a state-pruned block number. lastPrunedBlock=%d targetHead=%d",
+			lastPruned, head)
 	}
-	s.trieOpts.BaseBlockNumber = blockNum
-
-	tr, err := s.db.OpenTrie(root, s.trieOpts)
-	if err != nil {
-		return err
-	}
-	s.trie = tr
-	s.stateObjects = make(map[common.Address]*stateObject)
-	s.stateObjectsDirty = make(map[common.Address]struct{})
-	s.thash = common.Hash{}
-	s.bhash = common.Hash{}
-	s.txIndex = 0
-	s.logs = make(map[common.Hash][]*types.Log)
-	s.logSize = 0
-	s.preimages = make(map[common.Hash][]byte)
-	s.clearJournalAndRefund()
-	s.accessList = newAccessList()
 	return nil
 }
 
@@ -279,9 +207,10 @@ func (s *StateDB) AddPreimage(hash common.Hash, preimage []byte) {
 	}
 }
 
-// Preimages returns a list of SHA3 preimages that have been submitted.
-func (s *StateDB) Preimages() map[common.Hash][]byte {
-	return s.preimages
+// WritePreimages writes the preimages s collected to disk. number is the block
+// of s.
+func (s *StateDB) WritePreimages(number uint64) {
+	s.db.WritePreimages(number, s.preimages)
 }
 
 // AddRefund adds gas to the refund counter
@@ -333,7 +262,7 @@ func (s *StateDB) GetNonce(addr common.Address) uint64 {
 func (s *StateDB) GetCode(addr common.Address) []byte {
 	stateObject := s.getStateObject(addr)
 	if stateObject != nil {
-		return stateObject.Code(s.db)
+		return stateObject.Code()
 	}
 	return nil
 }
@@ -373,7 +302,7 @@ func (s *StateDB) IsContractAccount(addr common.Address) bool {
 func (s *StateDB) GetCodeSize(addr common.Address) int {
 	stateObject := s.getStateObject(addr)
 	if stateObject != nil {
-		return stateObject.CodeSize(s.db)
+		return stateObject.CodeSize()
 	}
 	return 0
 }
@@ -390,7 +319,7 @@ func (s *StateDB) GetCodeHash(addr common.Address) common.Hash {
 func (s *StateDB) GetState(addr common.Address, hash common.Hash) common.Hash {
 	stateObject := s.getStateObject(addr)
 	if stateObject != nil {
-		return stateObject.GetState(s.db, hash)
+		return stateObject.GetState(hash)
 	}
 	return common.Hash{}
 }
@@ -399,7 +328,7 @@ func (s *StateDB) GetState(addr common.Address, hash common.Hash) common.Hash {
 func (s *StateDB) GetCommittedState(addr common.Address, hash common.Hash) common.Hash {
 	stateObject := s.getStateObject(addr)
 	if stateObject != nil {
-		return stateObject.GetCommittedState(s.db, hash)
+		return stateObject.GetCommittedState(hash)
 	}
 	return common.Hash{}
 }
@@ -418,18 +347,6 @@ func (s *StateDB) IsProgramAccount(addr common.Address) bool {
 	stateObject := s.getStateObject(addr)
 	if stateObject != nil {
 		return stateObject.IsProgramAccount()
-	}
-	return false
-}
-
-func (s *StateDB) IsValidCodeFormat(addr common.Address) bool {
-	stateObject := s.getStateObject(addr)
-	if stateObject != nil {
-		pa := account.GetProgramAccount(stateObject.account)
-		if pa != nil {
-			return pa.GetCodeFormat().Validate()
-		}
-		return false
 	}
 	return false
 }
@@ -455,20 +372,84 @@ func (s *StateDB) GetKey(addr common.Address) accountkey.AccountKey {
 	return accountkey.NewAccountKeyLegacy()
 }
 
-// Database retrieves the low level database supporting the lower level trie ops.
-func (s *StateDB) Database() Database {
-	return s.db
+// NewMemory returns an empty state on a database in memory, for computing a
+// state apart from any chain.
+func NewMemory() *StateDB {
+	sdb, err := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
+	if err != nil {
+		panic(err) // an empty state opens without reading
+	}
+	return sdb
 }
 
-// StorageTrie returns the storage trie of an account.
+// MemorySize returns the sizes of the trie nodes in the memory of the state
+// database of s, with and without their flush list, and of its preimages.
+func (s *StateDB) MemorySize() (common.StorageSize, common.StorageSize, common.StorageSize) {
+	return s.db.Size()
+}
+
+// CommitAndKeep commits the changes of s to its state database in memory and
+// keeps the new state there until the returned function releases it. It
+// returns the new state, opened on the same database, and its root.
+func (s *StateDB) CommitAndKeep() (*StateDB, common.Hash, func(), error) {
+	root, err := s.Commit(true)
+	if err != nil {
+		return nil, common.Hash{}, nil, err
+	}
+	next, err := New(root, s.db, nil, nil)
+	if err != nil {
+		return nil, common.Hash{}, nil, err
+	}
+	return next, root, s.db.Keep(root), nil
+}
+
+// storageTrie returns a copy of the storage trie of an account.
 // The return value is a copy and is nil for non-existent accounts.
-func (s *StateDB) StorageTrie(addr common.Address) Trie {
+func (s *StateDB) storageTrie(addr common.Address) statedb.StateTrie {
 	stateObject := s.getStateObject(addr)
 	if stateObject == nil {
 		return nil
 	}
 	cpy := stateObject.deepCopy(s)
-	return cpy.updateStorageTrie(s.db)
+	return cpy.updateStorageTrie()
+}
+
+// StorageEntry is a slot in a range of a storage: the hash of its key, the key
+// if its preimage is known, and the value.
+type StorageEntry struct {
+	Hash  common.Hash
+	Key   *common.Hash
+	Value common.Hash
+}
+
+// StorageRange returns up to max slots of the storage of addr from start, in
+// the order of the hashes of their keys, and the hash of the key of the next
+// slot if there is one.
+func (s *StateDB) StorageRange(addr common.Address, start []byte, max int) ([]StorageEntry, *common.Hash, error) {
+	st := s.storageTrie(addr)
+	if st == nil {
+		return nil, nil, fmt.Errorf("account %x doesn't exist", addr)
+	}
+	it := statedb.NewIterator(st.NodeIterator(start))
+	var entries []StorageEntry
+	for i := 0; i < max && it.Next(); i++ {
+		_, content, _, err := rlp.Split(it.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		e := StorageEntry{Hash: common.BytesToHash(it.Key), Value: common.BytesToHash(content)}
+		if preimage := st.GetKey(it.Key); preimage != nil {
+			preimage := common.BytesToHash(preimage)
+			e.Key = &preimage
+		}
+		entries = append(entries, e)
+	}
+	// Add the 'next key' so clients can continue downloading.
+	if it.Next() {
+		next := common.BytesToHash(it.Key)
+		return entries, &next, nil
+	}
+	return entries, nil, nil
 }
 
 func (s *StateDB) HasSelfDestructed(addr common.Address) bool {
@@ -522,7 +503,7 @@ func (s *StateDB) SetNonce(addr common.Address, nonce uint64) {
 }
 
 func (s *StateDB) SetCode(addr common.Address, code []byte) error {
-	stateObject := s.GetOrNewSmartContract(addr)
+	stateObject := s.getOrNewSmartContract(addr)
 	if stateObject != nil {
 		return stateObject.SetCode(crypto.Keccak256Hash(code), code)
 	}
@@ -550,9 +531,9 @@ func (s *StateDB) SetCodeToEOA(addr common.Address, code []byte, r params.Rules)
 }
 
 func (s *StateDB) SetState(addr common.Address, key, value common.Hash) {
-	stateObject := s.GetOrNewSmartContract(addr)
+	stateObject := s.getOrNewSmartContract(addr)
 	if stateObject != nil {
-		stateObject.SetState(s.db, key, value)
+		stateObject.SetState(key, value)
 	}
 }
 
@@ -626,12 +607,15 @@ func (s *StateDB) SetTransientState(addr common.Address, key, value common.Hash)
 // setTransientState is a lower level setter for transient storage. It
 // is called during a revert to prevent modifications to the journal.
 func (s *StateDB) setTransientState(addr common.Address, key, value common.Hash) {
-	s.transientStorage.Set(addr, key, value)
+	if s.transientStorage[addr] == nil {
+		s.transientStorage[addr] = make(Storage)
+	}
+	s.transientStorage[addr][key] = value
 }
 
 // GetTransientState gets transient storage for a given account.
 func (s *StateDB) GetTransientState(addr common.Address, key common.Hash) common.Hash {
-	return s.transientStorage.Get(addr, key)
+	return s.transientStorage[addr][key]
 }
 
 //
@@ -759,7 +743,7 @@ func (s *StateDB) GetOrNewStateObject(addr common.Address) *stateObject {
 }
 
 // Retrieve a state object or create a new state object if nil.
-func (s *StateDB) GetOrNewSmartContract(addr common.Address) *stateObject {
+func (s *StateDB) getOrNewSmartContract(addr common.Address) *stateObject {
 	stateObject := s.getStateObject(addr)
 	if stateObject == nil || stateObject.deleted {
 		stateObject, _ = s.createObjectWithMap(addr, account.SmartContractAccountType, map[account.AccountValueKeyType]interface{}{
@@ -836,19 +820,6 @@ func (s *StateDB) createObjectWithMap(addr common.Address, accountType account.A
 	return newobj, nil
 }
 
-// CreateAccount explicitly creates a state object. If a state object with the address
-// already exists, the balance is carried over to the new account.
-// Carrying over the balance ensures that Ether doesn't disappear.
-//
-// CreateAccount is currently used for test code only. Instead,
-// use CreateEOA, CreateSmartContractAccount, or CreateSmartContractAccountWithKey to create a typed account.
-func (s *StateDB) CreateAccount(addr common.Address) {
-	new, prev := s.createObject(addr)
-	if prev != nil {
-		new.setBalance(prev.account.GetBalance())
-	}
-}
-
 func (s *StateDB) CreateEOA(addr common.Address, humanReadable bool, key accountkey.AccountKey) {
 	values := map[account.AccountValueKeyType]interface{}{
 		account.AccountValueKeyHumanReadable: humanReadable,
@@ -911,7 +882,7 @@ func (s *StateDB) ForEachStorage(addr common.Address, cb func(key, value common.
 	if so == nil {
 		return
 	}
-	it := statedb.NewIterator(so.getStorageTrie(s.db).NodeIterator(nil))
+	it := statedb.NewIterator(so.getStorageTrie().NodeIterator(nil))
 	for it.Next() {
 		key := common.BytesToHash(s.trie.GetKey(it.Key))
 		if value, dirty := so.dirtyStorage[key]; dirty {
@@ -943,8 +914,7 @@ func (s *StateDB) Set(src *StateDB) {
 func copyStateDB(dst, src *StateDB) {
 	// Copy all the basic fields, initialize the memory ones
 	dst.db = src.db
-	dst.trie = src.db.CopyTrie(src.trie)
-	dst.trieOpts = src.trieOpts
+	dst.trie = src.trie.Copy()
 
 	dst.stateObjects = make(map[common.Address]*stateObject, len(src.stateObjects))
 	dst.stateObjectsDirty = make(map[common.Address]struct{}, len(src.stateObjectsDirty))
@@ -967,7 +937,10 @@ func copyStateDB(dst, src *StateDB) {
 	// However, it doesn't cost us much to copy an empty list, so we do it anyway
 	// to not blow up if we ever decide copy it in the middle of a transaction
 	dst.accessList = src.accessList.Copy()
-	dst.transientStorage = src.transientStorage.Copy()
+	dst.transientStorage = make(map[common.Address]Storage, len(src.transientStorage))
+	for addr, storage := range src.transientStorage {
+		dst.transientStorage[addr] = storage.Copy()
+	}
 	dst.journal = newJournal()
 
 	// Copy the dirty states, logs, and preimages
@@ -1000,11 +973,7 @@ func copyStateDB(dst, src *StateDB) {
 	// Copy preimages
 	maps.Copy(dst.preimages, src.preimages)
 
-	if src.snaps != nil {
-		// In order for the miner to be able to use and make additions
-		// to the snapshot tree, we need to copy that aswell.
-		// Otherwise, any block mined by ourselves will cause gaps in the tree,
-		// and force the miner to operate trie-backed only
+	if src.snap != nil {
 		dst.snaps = src.snaps
 		dst.snap = src.snap
 		// deep copy needed
@@ -1090,7 +1059,7 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 				delete(stateDB.snapStorage, so.addrHash)        // Clear out any previously updated storage data (may be recreated via a resurrect)
 			}
 		} else {
-			so.updateStorageTrie(stateDB.db)
+			so.updateStorageTrie()
 			so.setStorageRoot(setStorageRoot, stateDB.stateObjectsDirtyStorage)
 			stateDB.updateStateObject(so)
 		}
@@ -1103,7 +1072,7 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 	if setStorageRoot && len(stateDB.stateObjectsDirtyStorage) > 0 {
 		for addr := range stateDB.stateObjectsDirtyStorage {
 			if so := stateDB.getStateObject(addr); so != nil {
-				so.updateStorageRoot(stateDB.db)
+				so.updateStorageRoot()
 				stateDB.updateStateObject(so)
 			}
 		}
@@ -1120,7 +1089,7 @@ func (s *StateDB) IntermediateRoot(deleteEmptyObjects bool) common.Hash {
 	if EnabledExpensive {
 		defer func(start time.Time) { s.AccountHashes += time.Since(start) }(time.Now())
 	}
-	return s.trie.Hash()
+	return s.trie.HashExt().Unextend()
 }
 
 // SetTxContext sets the current transaction hash and index and block hash which is
@@ -1137,10 +1106,57 @@ func (s *StateDB) clearJournalAndRefund() {
 	s.refund = 0
 }
 
+// CommitBlock commits s as the state of block number: it commits the changes
+// to the state database, adds them to the snapshot as a new layer, and keeps
+// the state as the database keeps the states of the chain, writing it to disk
+// if must.
+func (s *StateDB) CommitBlock(number uint64, must bool) error {
+	storages, err := s.prepareCommit(true)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	root, _, err := s.db.CommitState(s.trie, storages, number, must)
+	if EnabledExpensive {
+		s.AccountCommits += time.Since(start)
+	}
+	if err != nil {
+		return err
+	}
+	s.updateSnapshots(root)
+	return nil
+}
+
+// updateSnapshots adds the changes s committed as root to the snapshot as a new
+// layer.
+func (s *StateDB) updateSnapshots(root common.Hash) {
+	if s.snap == nil {
+		return
+	}
+	if EnabledExpensive {
+		defer func(start time.Time) { s.SnapshotCommits += time.Since(start) }(time.Now())
+	}
+	s.snaps.Add(root, s.snap.Root(), s.snapDestructs, s.snapAccounts, s.snapStorage)
+	s.snap, s.snapDestructs, s.snapAccounts, s.snapStorage = nil, nil, nil, nil
+}
+
 // Commit writes the state to the underlying in-memory trie database.
-func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) {
+func (s *StateDB) Commit(deleteEmptyObjects bool) (common.Hash, error) {
+	storages, err := s.prepareCommit(deleteEmptyObjects)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	if EnabledExpensive {
+		defer func(start time.Time) { s.AccountCommits += time.Since(start) }(time.Now())
+	}
+	return s.db.CommitTries(s.trie, storages)
+}
+
+// prepareCommit writes the changes of s to its tries without committing them,
+// and returns the storage tries to commit with the account trie.
+func (s *StateDB) prepareCommit(deleteEmptyObjects bool) ([]statedb.StateTrie, error) {
 	if s.dbErr != nil {
-		return common.Hash{}, fmt.Errorf("commit aborted due to earlier error: %v", s.dbErr)
+		return nil, fmt.Errorf("commit aborted due to earlier error: %v", s.dbErr)
 	}
 
 	defer s.clearJournalAndRefund()
@@ -1150,7 +1166,10 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 	}
 
 	objectEncoder := getStateObjectEncoder(len(s.stateObjects))
-	var stateObjectsToUpdate []*stateObject
+	var (
+		stateObjectsToUpdate []*stateObject
+		storages             []statedb.StateTrie
+	)
 	// Commit objects to the trie.
 	for addr, stateObject := range s.stateObjects {
 		_, isDirty := s.stateObjectsDirty[addr]
@@ -1162,12 +1181,16 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 		case isDirty:
 			// Write any contract code associated with the state object.
 			if stateObject.code != nil && stateObject.dirtyCode {
-				s.db.TrieDB().DiskDB().WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
+				s.db.WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
 				stateObject.dirtyCode = false
 			}
 			// Write any storage changes in the state object to its storage trie.
-			if err := stateObject.CommitStorageTrie(s.db); err != nil {
-				return common.Hash{}, err
+			tr, err := stateObject.prepareStorageTrie()
+			if err != nil {
+				return nil, err
+			}
+			if tr != nil {
+				storages = append(storages, tr)
 			}
 			// Update the object in the main account trie.
 			stateObjectsToUpdate = append(stateObjectsToUpdate, stateObject)
@@ -1179,48 +1202,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 	for _, so := range stateObjectsToUpdate {
 		s.updateStateObject(so)
 	}
-
-	// Write the account trie changes, measuring the amount of wasted time
-	if EnabledExpensive {
-		defer func(start time.Time) { s.AccountCommits += time.Since(start) }(time.Now())
-	}
-	root, err = s.trie.Commit(func(_ [][]byte, _ []byte, leaf []byte, parent common.ExtHash, parentDepth int) error {
-		serializer := account.NewAccountSerializer()
-		if err := rlp.DecodeBytes(leaf, serializer); err != nil {
-			logger.Warn("RLP decode failed", "err", err, "leaf", string(leaf))
-			return nil
-		}
-		acc := serializer.GetAccount()
-		if pa := account.GetProgramAccount(acc); pa != nil {
-			if pa.GetStorageRoot().Unextend() != emptyState {
-				s.db.TrieDB().Reference(pa.GetStorageRoot(), parent)
-			}
-		}
-		return nil
-	})
-
-	// If snapshotting is enabled, update the snapshot tree with this new version
-	if s.snap != nil {
-		if EnabledExpensive {
-			defer func(start time.Time) { s.SnapshotCommits += time.Since(start) }(time.Now())
-		}
-		// Only update if there's a state transition
-		if parent := s.snap.Root(); parent != root {
-			if err := s.snaps.Update(root, parent, s.snapDestructs, s.snapAccounts, s.snapStorage); err != nil {
-				logger.Warn("Failed to update snapshot tree", "from", parent, "to", root, "err", err)
-			}
-
-			// Keep 128 diff layers in the memory, persistent layer is 129th.
-			// - head layer is paired with HEAD state
-			// - head-1 layer is paired with HEAD-1 state
-			// - head-127 layer(bottom-most diff layer) is paired with HEAD-127 state
-			if err := s.snaps.Cap(root, 128); err != nil {
-				logger.Warn("Failed to cap snapshot tree", "root", root, "layers", 128, "err", err)
-			}
-		}
-		s.snap, s.snapDestructs, s.snapAccounts, s.snapStorage = nil, nil, nil, nil
-	}
-	return root, err
+	return storages, nil
 }
 
 // GetTxHash returns the hash of current running transaction.
@@ -1243,6 +1225,75 @@ func (s *StateDB) GetContractStorageRoot(contractAddr common.Address) (common.Ex
 		return common.ExtHash{}, errNotProgramAccount
 	}
 	return pa.GetStorageRoot(), nil
+}
+
+// ModifiedAccounts returns the addresses of the accounts that differ between
+// old and s.
+func (s *StateDB) ModifiedAccounts(old *StateDB) ([]common.Address, error) {
+	iter, err := s.trie.DiffIterator(old.trie)
+	if err != nil {
+		return nil, err
+	}
+	var dirty []common.Address
+	for iter.Next() {
+		key := s.trie.GetKey(iter.Key)
+		if key == nil {
+			return nil, fmt.Errorf("no preimage found for hash %x", iter.Key)
+		}
+		dirty = append(dirty, common.BytesToAddress(key))
+	}
+	return dirty, nil
+}
+
+// ModifiedStorageNodes returns the keys in the storage trie of the contract at
+// addr in s that are not in old.
+func (s *StateDB) ModifiedStorageNodes(addr common.Address, old *StateDB) ([]common.Hash, error) {
+	oldTrie, err := old.contractStorageTrie(addr)
+	if err != nil {
+		return nil, err
+	}
+	newTrie, err := s.contractStorageTrie(addr)
+	if err != nil {
+		return nil, err
+	}
+	iter, err := newTrie.DiffIterator(oldTrie)
+	if err != nil {
+		return nil, err
+	}
+	var keys []common.Hash
+	for iter.Next() {
+		keys = append(keys, common.BytesToHash(iter.Key))
+	}
+	return keys, nil
+}
+
+func (s *StateDB) contractStorageTrie(addr common.Address) (statedb.StateTrie, error) {
+	root, err := s.GetContractStorageRoot(addr)
+	if err != nil {
+		return nil, err
+	}
+	return s.trie.OpenStorage(addr, root)
+}
+
+// GetProof returns the Merkle proof of the account of addr, and the Merkle
+// proofs of the storage slots of keys of the contract at addr. The changes to s
+// that are not committed may be missing from the proofs.
+func (s *StateDB) GetProof(addr common.Address, keys []common.Hash) ([][]byte, [][][]byte, error) {
+	accountProof, err := s.trie.Prove(crypto.Keccak256(addr.Bytes()))
+	if err != nil || len(keys) == 0 {
+		return accountProof, nil, err
+	}
+	storageTrie, err := s.contractStorageTrie(addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	storageProofs := make([][][]byte, len(keys))
+	for i, key := range keys {
+		if storageProofs[i], err = storageTrie.Prove(crypto.Keccak256(key.Bytes())); err != nil {
+			return nil, nil, err
+		}
+	}
+	return accountProof, storageProofs, nil
 }
 
 // Prepare handles the preparatory steps for executing a state transition with.
@@ -1288,7 +1339,7 @@ func (s *StateDB) Prepare(rules params.Rules, sender, feepayer, coinbase common.
 		}
 	}
 	// Reset transient storage at the beginning of transaction execution
-	s.transientStorage = newTransientStorage()
+	s.transientStorage = make(map[common.Address]Storage)
 }
 
 // AddAddressToAccessList adds the given address to the access list

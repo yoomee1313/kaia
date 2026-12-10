@@ -156,17 +156,10 @@ func (s *SupplyTestSuite) SetupTest() {
 		mSystem  = system_impl.NewSystemModule()
 		mSupply  = NewSupplyModule()
 
-		dbm         = database.NewMemoryDBManager()
-		cacheConfig = &blockchain.CacheConfig{
-			ArchiveMode:         false,
-			CacheSize:           512,
-			BlockInterval:       128,
-			TriesInMemory:       128,
-			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		}
+		dbm = database.NewMemoryDBManager()
 	)
 	genesisBlock := genesis.MustCommit(dbm)
-	chain, err := blockchain.NewBlockChain(dbm, cacheConfig, config, sealer, vm.Config{})
+	chain, err := blockchain.NewBlockChain(dbm, nil, config, sealer, vm.Config{})
 	require.NoError(t, err)
 
 	setupMockGov(mGov, config)
@@ -357,14 +350,7 @@ func setupMockStaking(mStaking *staking_mock.MockStakingModule) {
 }
 
 func setupBlocks(t *testing.T, config *params.ChainConfig, genesisBlock *types.Block, dbm database.DBManager, mGov *gov_mock.MockGovModule, mStaking *staking_mock.MockStakingModule) []*types.Block {
-	cacheConfig := &blockchain.CacheConfig{
-		ArchiveMode:         false,
-		CacheSize:           512,
-		BlockInterval:       128,
-		TriesInMemory:       128,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-	}
-	chain, err := blockchain.NewBlockChain(dbm, cacheConfig, config, faker.NewFakerWithFixedSealer(addrProposer), vm.Config{})
+	chain, err := blockchain.NewBlockChain(dbm, nil, config, faker.NewFakerWithFixedSealer(addrProposer), vm.Config{})
 	require.NoError(t, err)
 	defer chain.Stop()
 
@@ -402,8 +388,9 @@ func setupBlocks(t *testing.T, config *params.ChainConfig, genesisBlock *types.B
 		parent   = genesisBlock
 	)
 
+	trieDB := statedb.NewDatabase(dbm, nil)
 	for i := 0; i < 400; i++ {
-		stateDB, err := state.New(parent.Root(), state.NewDatabase(dbm), nil, nil)
+		stateDB, err := state.New(parent.Root(), trieDB, nil, nil)
 		require.NoError(t, err)
 
 		header := makeSupplyHeader(chain, parent, stateDB)
@@ -434,7 +421,7 @@ func setupBlocks(t *testing.T, config *params.ChainConfig, genesisBlock *types.B
 
 		root, err := stateDB.Commit(true)
 		require.NoError(t, err)
-		require.NoError(t, stateDB.Database().TrieDB().Commit(root, false, block.NumberU64()))
+		require.NoError(t, trieDB.Commit(root, false, block.NumberU64()))
 
 		blocks = append(blocks, block)
 		parent = block
@@ -567,7 +554,7 @@ func (s *SupplyTestSuite) testcases() []supplyTC {
 
 func (s *SupplyTestSuite) dumpState(num uint64) {
 	header := s.chain.GetHeaderByNumber(num)
-	stateDB, _ := s.chain.StateAt(header.Root)
+	stateDB, _ := s.chain.StateAt(header)
 	dump := stateDB.RawDump()
 
 	var out strings.Builder

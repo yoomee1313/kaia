@@ -34,7 +34,6 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
-	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/kaiachain/kaia/consensus"
@@ -160,7 +159,7 @@ func TestNewProtocolManager(t *testing.T) {
 		mockBlockChain.EXPECT().CurrentBlock().Return(block).Times(1)
 
 		pm, err := NewProtocolManager(params.TestChainConfig, downloader.FastSync, 0, nil, mockTxPool,
-			&testConsensusHandler{}, mockBlockChain, nil, 1, common.CONSENSUSNODE,
+			&testConsensusHandler{}, mockBlockChain, nil, nil, nil, 1, common.CONSENSUSNODE,
 			&Config{DownloaderDisable: true, FetcherDisable: true}, nil)
 
 		assert.NotNil(t, pm)
@@ -185,7 +184,7 @@ func TestNewProtocolManager_downloaderHoldsStakingModule(t *testing.T) {
 	mStaking.EXPECT().GetStakingInfoFromDB(uint64(0)).Return(nil).Times(1)
 
 	pm, err := NewProtocolManager(config, downloader.FullSync, 0, nil, mockTxPool,
-		&testConsensusHandler{}, mockBlockChain, db, 1, common.CONSENSUSNODE,
+		&testConsensusHandler{}, mockBlockChain, db, nil, nil, 1, common.CONSENSUSNODE,
 		&Config{FetcherDisable: true}, mStaking)
 	assert.NoError(t, err)
 
@@ -1339,22 +1338,11 @@ func newTestBackendWithGenerator(blocks int, generator func(int, *blockchain.Blo
 		Alloc:  blockchain.GenesisAlloc{testAddr: {Balance: big.NewInt(100_000_000_000_000_000)}},
 	}
 	genesis := gspec.MustCommit(db)
-	cacheConfig := &blockchain.CacheConfig{
-		CacheSize:           512,
-		BlockInterval:       blockchain.DefaultBlockInterval,
-		TriesInMemory:       blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
-		ArchiveMode:         true, // Archive mode
-	}
-	chain, _ := blockchain.NewBlockChain(db, cacheConfig, config, sealer, vm.Config{})
+	chain, _, _ := newTestBlockChain(db, statedb.RetentionConfig{ArchiveMode: true}, config, sealer)
 
 	bs, _ := blockchain.GenerateChain(config, genesis, sealer, db, blocks, generator)
 	if _, err := chain.InsertChain(bs); err != nil {
 		panic(err)
-	}
-	for i, block := range bs {
-		chain.StateCache().TrieDB().Commit(block.Root(), false, uint64(i))
 	}
 
 	return db, chain
@@ -1539,7 +1527,7 @@ func TestGetBlockHeaders(t *testing.T) {
 		},
 	}
 
-	pm, err := NewProtocolManager(params.TestChainConfig, downloader.FullSync, 1, nil, nil, faker.NewFaker(), backend, db, 1, common.ENDPOINTNODE, &Config{TxResendUseLegacy: false, TxResendInterval: 1, TxResendCount: 0}, nil)
+	pm, err := NewProtocolManager(params.TestChainConfig, downloader.FullSync, 1, nil, nil, faker.NewFaker(), backend, db, nil, nil, 1, common.ENDPOINTNODE, &Config{TxResendUseLegacy: false, TxResendInterval: 1, TxResendCount: 0}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

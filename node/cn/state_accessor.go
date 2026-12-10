@@ -30,7 +30,6 @@ import (
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/vm"
-	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/node/cn/tracers"
 	statedb2 "github.com/kaiachain/kaia/storage/statedb"
 )
@@ -63,10 +62,9 @@ var noopReleaser = tracers.StateReleaseFunc(func() {})
 //     on disk.
 func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint64, base *state.StateDB, readOnly bool, preferDisk bool) (statedb *state.StateDB, release tracers.StateReleaseFunc, err error) {
 	var (
-		current  *types.Block
-		database state.Database
-		report   = true
-		origin   = block.NumberU64()
+		current *types.Block
+		report  = true
+		origin  = block.NumberU64()
 	)
 	// The state is only for reading purposes, check the state presence in
 	// live database.
@@ -74,11 +72,8 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 		// The state is available in live database, create a reference
 		// on top to prevent garbage collection and return a release
 		// function to deref it.
-		if statedb, err = cn.blockchain.StateAt(block.Root()); err == nil {
-			statedb.Database().TrieDB().ReferenceRoot(block.Root())
-			return statedb, func() {
-				statedb.Database().TrieDB().Dereference(block.Root())
-			}, nil
+		if statedb, err = state.New(block.Root(), cn.trieDB, cn.snaps, nil); err == nil {
+			return statedb, cn.trieDB.Keep(block.Root()), nil
 		}
 	}
 	// The state is both for reading and writing, or it's unavailable in disk,
@@ -88,28 +83,23 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 		if preferDisk {
 			// Create an ephemeral trie.Database for isolating the live one. Otherwise
 			// the internal junks created by tracing will be persisted into the disk.
-			database = state.NewDatabaseWithExistingCache(cn.ChainDB(), cn.blockchain.StateCache().TrieDB().TrieNodeCache())
-			if statedb, err = state.New(block.Root(), database, nil, nil); err == nil {
+			if statedb, err = state.New(block.Root(), cn.trieDB.Isolated(), nil, nil); err == nil {
 				logger.Info("Found disk backend for state trie", "root", block.Root(), "number", block.Number())
 				return statedb, noopReleaser, nil
 			}
 		}
 		// The optional base statedb is given, mark the start point as parent block
-		statedb, database, report = base, base.Database(), false
+		statedb, report = base, false
 		current = cn.blockchain.GetBlock(block.ParentHash(), block.NumberU64()-1)
 	} else {
 		// Otherwise, try to reexec blocks until we find a state or reach our limit
 		current = block
 
-		// Create an ephemeral trie.Database for isolating the live one. Otherwise
-		// the internal junks created by tracing will be persisted into the disk.
-		database = state.NewDatabaseWithExistingCache(cn.ChainDB(), cn.blockchain.StateCache().TrieDB().TrieNodeCache())
-
 		// If we didn't check the live database, do check state over ephemeral database,
 		// otherwise we would rewind past a persisted block (specific corner case is
 		// chain tracing from the genesis).
 		if !readOnly {
-			statedb, err = state.New(current.Root(), database, nil, nil)
+			statedb, err = state.New(current.Root(), cn.trieDB.Isolated(), nil, nil)
 			if err == nil {
 				return statedb, noopReleaser, nil
 			}
@@ -125,7 +115,7 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 			}
 			current = parent
 
-			statedb, err = state.New(current.Root(), database, nil, nil)
+			statedb, err = state.New(current.Root(), cn.trieDB.Isolated(), nil, nil)
 			if err == nil {
 				break
 			}
@@ -144,7 +134,6 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 	var (
 		start  = time.Now()
 		logged time.Time
-		parent common.Hash
 	)
 	preloadRef := cn.stakingModule.AllocPreloadRef()
 	defer cn.stakingModule.FreePreloadRef(preloadRef)
@@ -173,18 +162,14 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 		if err != nil {
 			return nil, nil, fmt.Errorf("processing block %d failed: %v", current.NumberU64(), err)
 		}
-		// Finalize the state so any modifications are written to the trie
-		root, err := statedb.Commit(true)
-		if err != nil {
-			return nil, nil, err
-		}
-		statedb, err = state.New(root, database, nil, nil)
+		// Finalize the state so any modifications are written to the trie, and
+		// keep it in memory until released
+		kept, root, keep, err := statedb.CommitAndKeep()
 		if err != nil {
 			return nil, nil, fmt.Errorf("state reset after block %d failed: %v", current.NumberU64(), err)
 		}
-		database.TrieDB().ReferenceRoot(root)
-		if !common.EmptyHash(parent) {
-			database.TrieDB().Dereference(parent)
+		if release != nil {
+			release()
 			if current.Header().Root != root {
 				err = fmt.Errorf("mismatching state root block expected %x reexecuted %x", current.Header().Root, root)
 				// Logging here because something went wrong when the state roots disagree even if the execution was successful.
@@ -192,16 +177,16 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 				return nil, nil, fmt.Errorf("incorrectly regenerated historical state for block %d: %v", current.NumberU64(), err)
 			}
 		}
-		parent = root
+		statedb, release = kept, keep
 	}
 	// This is required when using `stateAtBlock` to cache the staking info at the current block.
 	cn.stakingModule.PreloadFromState(preloadRef, current.Header(), statedb)
 	if report {
-		nodes, _, imgs := database.TrieDB().Size()
+		nodes, _, imgs := statedb.MemorySize()
 		logger.Info("Historical state regenerated", "block", current.NumberU64(), "elapsed", time.Since(start), "nodes", nodes, "preimages", imgs)
 	}
 
-	return statedb, func() { database.TrieDB().Dereference(block.Root()) }, nil
+	return statedb, release, nil
 }
 
 // stateAtTransaction returns the execution environment of a certain transaction.

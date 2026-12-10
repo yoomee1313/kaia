@@ -194,7 +194,7 @@ func TestStackTrieInsertAndHash(t *testing.T) {
 
 func TestSizeBug(t *testing.T) {
 	st := NewStackTrie()
-	nt, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	nt, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 
 	leaf := common.FromHex("290decd9548b62a8d60345a988386fc84ba6bc95484008f6362f93160ef3e563")
 	value := common.FromHex("94cf40d0d2b44f2b66e07cace1372ca42b73cf21a3")
@@ -209,7 +209,7 @@ func TestSizeBug(t *testing.T) {
 
 func TestEmptyBug(t *testing.T) {
 	st := NewStackTrie()
-	nt, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	nt, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 
 	// leaf := common.FromHex("290decd9548b62a8d60345a988386fc84ba6bc95484008f6362f93160ef3e563")
 	// value := common.FromHex("94cf40d0d2b44f2b66e07cace1372ca42b73cf21a3")
@@ -235,7 +235,7 @@ func TestEmptyBug(t *testing.T) {
 
 func TestValLength56(t *testing.T) {
 	st := NewStackTrie()
-	nt, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	nt, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 
 	// leaf := common.FromHex("290decd9548b62a8d60345a988386fc84ba6bc95484008f6362f93160ef3e563")
 	// value := common.FromHex("94cf40d0d2b44f2b66e07cace1372ca42b73cf21a3")
@@ -260,7 +260,7 @@ func TestValLength56(t *testing.T) {
 // which causes a lot of node-within-node. This case was found via fuzzing.
 func TestUpdateSmallNodes(t *testing.T) {
 	st := NewStackTrie()
-	nt, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	nt, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	kvs := []struct {
 		K string
 		V string
@@ -288,7 +288,7 @@ func TestUpdateSmallNodes(t *testing.T) {
 func TestUpdateVariableKeys(t *testing.T) {
 	t.SkipNow()
 	st := NewStackTrie()
-	nt, _ := NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+	nt, _ := newMerkleTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	kvs := []struct {
 		K string
 		V string
@@ -350,50 +350,5 @@ func TestStacktrieNotModifyValues(t *testing.T) {
 			t.Fatalf("item %d, have %#x want %#x", i, have, want)
 		}
 
-	}
-}
-
-// TestStacktrieSerialization tests that the stacktrie works well if we
-// serialize/unserialize it a lot
-func TestStacktrieSerialization(t *testing.T) {
-	var (
-		st       = NewStackTrie()
-		nt, _    = NewTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
-		keyB     = big.NewInt(1)
-		keyDelta = big.NewInt(1)
-		vals     [][]byte
-		keys     [][]byte
-	)
-	getValue := func(i int) []byte {
-		if i%2 == 0 { // large
-			return crypto.Keccak256(big.NewInt(int64(i)).Bytes())
-		} else { // small
-			return big.NewInt(int64(i)).Bytes()
-		}
-	}
-	for i := range 10 {
-		vals = append(vals, getValue(i))
-		keys = append(keys, common.BigToHash(keyB).Bytes())
-		keyB = keyB.Add(keyB, keyDelta)
-		keyDelta.Add(keyDelta, common.Big1)
-	}
-	for i, k := range keys {
-		nt.TryUpdate(k, common.CopyBytes(vals[i]))
-	}
-
-	for i, k := range keys {
-		blob, err := st.MarshalBinary()
-		if err != nil {
-			t.Fatal(err)
-		}
-		newSt, err := NewFromBinary(blob)
-		if err != nil {
-			t.Fatal(err)
-		}
-		st = newSt
-		st.TryUpdate(k, common.CopyBytes(vals[i]))
-	}
-	if have, want := st.Hash(), nt.Hash(); have != want {
-		t.Fatalf("have %#x want %#x", have, want)
 	}
 }

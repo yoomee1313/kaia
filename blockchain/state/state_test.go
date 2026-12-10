@@ -32,6 +32,7 @@ import (
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	checker "gopkg.in/check.v1"
 )
 
@@ -48,7 +49,7 @@ func (s *StateSuite) TestDump(c *checker.C) {
 	// generate a few entries
 	obj1 := s.state.GetOrNewStateObject(toAddr([]byte{0x01}))
 	obj1.AddBalance(big.NewInt(22))
-	obj2 := s.state.GetOrNewSmartContract(toAddr([]byte{0x01, 0x02}))
+	obj2 := s.state.getOrNewSmartContract(toAddr([]byte{0x01, 0x02}))
 	obj2.SetCode(crypto.Keccak256Hash([]byte{3, 3, 3, 3, 3, 3, 3}), []byte{3, 3, 3, 3, 3, 3, 3})
 	obj3 := s.state.GetOrNewStateObject(toAddr([]byte{0x02}))
 	obj3.SetBalance(big.NewInt(44))
@@ -96,7 +97,7 @@ func (s *StateSuite) TestDump(c *checker.C) {
 
 func (s *StateSuite) SetUpTest(c *checker.C) {
 	s.db = database.NewMemoryDBManager()
-	s.state, _ = New(common.Hash{}, NewDatabase(s.db), nil, nil)
+	s.state, _ = New(common.Hash{}, statedb.NewDatabase(s.db, nil), nil, nil)
 }
 
 func (s *StateSuite) TestNull(c *checker.C) {
@@ -153,7 +154,7 @@ func (s *StateSuite) TestSnapshotEmpty(c *checker.C) {
 // This test is to compare deleted/non-deleted stateObject after restoring.
 func TestSnapshotForDeletedObject(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
-	state, _ := New(common.Hash{}, NewDatabase(memDB), nil, nil)
+	state, _ := New(common.Hash{}, statedb.NewDatabase(memDB, nil), nil, nil)
 
 	stateObjAddr0 := toAddr([]byte("so0"))
 	stateObjAddr1 := toAddr([]byte("so1"))
@@ -175,7 +176,7 @@ func TestSnapshotForDeletedObject(t *testing.T) {
 	state.setStateObject(so0)
 
 	root, _ := state.Commit(false)
-	state.Reset(root)
+	state, _ = New(root, state.db, nil, nil)
 
 	// and one with deleted == true
 	so1 := state.getStateObject(stateObjAddr1)
@@ -196,8 +197,8 @@ func TestSnapshotForDeletedObject(t *testing.T) {
 	state.RevertToSnapshot(snapshot)
 
 	so0Restored := state.getStateObject(stateObjAddr0)
-	so0Restored.GetState(state.db, storageAddr) // Update lazily-loaded values before comparing.
-	so0Restored.Code(state.db)                  // Update lazily-loaded values before comparing.
+	so0Restored.GetState(storageAddr) // Update lazily-loaded values before comparing.
+	so0Restored.Code()                // Update lazily-loaded values before comparing.
 
 	// non-deleted stateObject should be equal before/after restoring.
 	compareStateObjects(so0Restored, so0, t)

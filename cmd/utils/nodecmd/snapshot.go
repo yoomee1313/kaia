@@ -26,11 +26,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/kaiachain/kaia/blockchain"
-	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/cmd/utils"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/snapshot"
@@ -84,16 +82,6 @@ Count the number of nodes in the state-trie db.
 		},
 	},
 }
-
-var (
-	midAccountCnt  = uint64(0)
-	midStorageCnt  = uint64(0)
-	codeCnt        = uint64(0)
-	leafAccountCnt = uint64(0)
-	leafStorageCnt = uint64(0)
-	unknownCnt     = uint64(0)
-	mutex          = &sync.Mutex{}
-)
 
 // getConfig returns a database config with the given context.
 func getConfig(ctx *cli.Context) *database.DBConfig {
@@ -159,7 +147,8 @@ func verifyState(ctx *cli.Context) error {
 		return fmt.Errorf("head block missing: %v", head.String())
 	}
 
-	snaptree, err := snapshot.New(db, statedb.NewDatabase(db), 256, headBlock.Root(), false, false, false)
+	snaptree := snapshot.New(db, statedb.NewDatabase(db, nil), 256)
+	err := snaptree.Load(headBlock.Root(), false, false, false)
 	if err != nil {
 		logger.Error("Failed to open snapshot tree", "err", err)
 		return err
@@ -185,8 +174,6 @@ func verifyState(ctx *cli.Context) error {
 }
 
 func traceTrie(ctx *cli.Context) error {
-	var childWait, logWait sync.WaitGroup
-
 	stack := MakeFullNode(ctx)
 	dbm := stack.OpenDatabase(getConfig(ctx))
 	cdb := blockchain.NewChainDB(dbm)
@@ -215,88 +202,17 @@ func traceTrie(ctx *cli.Context) error {
 
 	logger.Info("Trace Start", "BlockNum", blockNumber)
 
-	sdb, err := state.New(root, state.NewDatabase(dbm), nil, nil)
+	counts, err := statedb.NewDatabase(dbm, nil).CountTrieNodes(root)
 	if err != nil {
-		return fmt.Errorf("Failed to open newDB trie : %v", err)
+		logger.Error("Error Finished", "Root Hash", root, "Message", err)
 	}
-	trieDB := sdb.Database().TrieDB()
-
-	// Get root-node childrens to create goroutine by number of childrens
-	children, err := trieDB.NodeChildren(root.ExtendZero())
-	if err != nil {
-		return fmt.Errorf("Fail get childrens of root : %v", err)
-	}
-
-	midAccountCnt, midStorageCnt, codeCnt, leafAccountCnt, leafStorageCnt, unknownCnt = 0, 0, 0, 0, 0, 0
-	endFlag := false
-
-	childWait.Add(len(children))
-	// create logging goroutine
-	logWait.Go(func() {
-		for !endFlag {
-			time.Sleep(time.Second * 5)
-			logger.Info("Trie Tracer", "AccNode", midAccountCnt, "AccLeaf", leafAccountCnt, "StrgNode", midStorageCnt, "StrgLeaf", leafStorageCnt, "Unknown", unknownCnt, "CodeAcc", codeCnt)
-		}
-		logger.Info("Trie Tracer Finished", "AccNode", midAccountCnt, "AccLeaf", leafAccountCnt, "StrgNode", midStorageCnt, "StrgLeaf", leafStorageCnt, "Unknown", unknownCnt, "CodeAcc", codeCnt)
-	})
-
-	// Create goroutine by number of childrens
-	for _, child := range children {
-		go func(child common.Hash) {
-			defer childWait.Done()
-			doTraceTrie(sdb.Database(), child)
-		}(child.Unextend())
-	}
-
-	childWait.Wait()
-	endFlag = true
-	logWait.Wait()
-	return nil
-}
-
-func doTraceTrie(db state.Database, root common.Hash) (resultErr error) {
-	logger.Info("Trie Tracer Start", "Hash Root", root)
-	// Create and iterate a state trie rooted in a sub-node
-	oldState, err := state.New(root, db, nil, nil)
-	if err != nil {
-		logger.Error("can not open trie DB", err.Error())
-		panic(err)
-	}
-
-	oldIt := state.NewNodeIterator(oldState)
-
-	for oldIt.Next() {
-		mutex.Lock()
-		switch oldIt.Type {
-		case "state":
-			midAccountCnt++
-		case "storage":
-			midStorageCnt++
-		case "code":
-			codeCnt++
-		case "state_leaf":
-			leafAccountCnt++
-		case "storage_leaf":
-			leafStorageCnt++
-		default:
-			unknownCnt++
-		}
-		mutex.Unlock()
-	}
-	if oldIt.Error != nil {
-		logger.Error("Error Finished", "Root Hash", root, "Message", oldIt.Error)
-	}
-	logger.Info("Trie Tracer Finished", "Root Hash", root, "AccNode", midAccountCnt, "AccLeaf", leafAccountCnt, "StrgNode", midStorageCnt, "StrgLeaf", leafStorageCnt, "Unknown", unknownCnt, "CodeAcc", codeCnt)
+	logger.Info("Trie Tracer Finished", "AccNode", counts.AccountNodes, "AccLeaf", counts.AccountLeaves, "StrgNode", counts.StorageNodes, "StrgLeaf", counts.StorageLeaves, "CodeAcc", counts.Codes)
 	return nil
 }
 
 func iterateTrie(ctx *cli.Context) error {
 	stack := MakeFullNode(ctx)
 	dbm := stack.OpenDatabase(getConfig(ctx))
-	sdb, err := state.New(common.Hash{}, state.NewDatabase(dbm), nil, nil)
-	if err != nil {
-		return fmt.Errorf("Failed to open newDB trie : %v", err)
-	}
 
 	logger.Info("TrieDB Iterator Start", "node count : all node count, nil node count : key or value is nil node count")
 	cnt, nilCnt := uint64(0), uint64(0)
@@ -307,7 +223,7 @@ func iterateTrie(ctx *cli.Context) error {
 		}
 	}()
 
-	it := sdb.Database().TrieDB().DiskDB().GetStateTrieDB().NewIterator(nil, nil)
+	it := dbm.Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
 	defer it.Release()
 	for it.Next() {
 		cnt++

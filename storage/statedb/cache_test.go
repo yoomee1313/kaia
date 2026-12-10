@@ -35,14 +35,14 @@ func TestNewTrieNodeCache(t *testing.T) {
 		expectedType reflect.Type
 		err          error
 	}{
-		{getTestFastCacheConfig(), reflect.TypeFor[*FastCache](), nil},
-		{getTestRedisConfig(), reflect.TypeFor[*RedisCache](), nil},
-		{getTestHybridConfig(), reflect.TypeFor[*HybridCache](), nil},
+		{getTestFastCacheConfig(), reflect.TypeFor[*fastCache](), nil},
+		{getTestRedisConfig(), reflect.TypeFor[*redisCache](), nil},
+		{getTestHybridConfig(), reflect.TypeFor[*hybridCache](), nil},
 		{nil, nil, errNilTrieNodeCacheConfig},
 	}
 
 	for _, tc := range testCases {
-		cache, err := NewTrieNodeCache(tc.cacheConfig)
+		cache, err := newTrieNodeCache(tc.cacheConfig)
 		assert.Equal(t, err, tc.err)
 		assert.Equal(t, reflect.TypeOf(cache), tc.expectedType)
 	}

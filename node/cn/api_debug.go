@@ -72,7 +72,10 @@ func (api *DebugCNAPI) DumpBlock(ctx context.Context, blockNrOrHash rpc.BlockNum
 			return state.Dump{}, fmt.Errorf("block %v not found", blockNrOrHashString)
 		}
 	}
-	stateDb, err := api.cn.BlockChain().StateAtWithPersistent(block.Root())
+	if !api.cn.trieDB.DoesExistNodeInPersistent(block.Root().ExtendZero()) {
+		return state.Dump{}, errors.New("the node does not exist in cached node")
+	}
+	stateDb, err := state.New(block.Root(), api.cn.trieDB, api.cn.snaps, nil)
 	if err != nil {
 		return state.Dump{}, err
 	}
@@ -104,21 +107,13 @@ func (api *DebugCNAPI) DumpStateTrie(ctx context.Context, blockNrOrHash rpc.Bloc
 		Tries: make([]Trie, 0),
 	}
 
-	db := state.NewDatabaseWithExistingCache(api.cn.chainDB, api.cn.blockchain.StateCache().TrieDB().TrieNodeCache())
-	stateDB, err := state.New(block.Root(), db, nil, nil)
-	if err != nil {
+	// The nodes are returned up to where the walk ends, even if it ends early.
+	nodes, err := api.cn.trieDB.Isolated().TrieNodes(block.Root())
+	if err != nil && len(nodes) == 0 {
 		return DumpStateTrieResult{}, err
 	}
-	it := state.NewNodeIterator(stateDB)
-	for it.Next() {
-		t := Trie{
-			it.Type,
-			it.Hash.String(),
-			it.Parent.String(),
-			statedb.HexPathToString(it.Path),
-		}
-
-		result.Tries = append(result.Tries, t)
+	for _, n := range nodes {
+		result.Tries = append(result.Tries, Trie{n.Type, n.Hash.String(), n.Parent.String(), statedb.HexPathToString(n.Path)})
 	}
 	return result, nil
 }
@@ -174,29 +169,24 @@ func (api *DebugCNAPI) GetModifiedAccountsByHash(startHash common.Hash, endHash 
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 func (api *DebugCNAPI) getModifiedAccounts(startBlock, endBlock *types.Block) ([]common.Address, error) {
-	trieDB := api.cn.blockchain.StateCache().TrieDB()
-
-	oldTrie, err := statedb.NewSecureTrie(startBlock.Root(), trieDB, nil)
+	oldState, newState, err := api.statesAt(startBlock, endBlock)
 	if err != nil {
 		return nil, err
 	}
-	newTrie, err := statedb.NewSecureTrie(endBlock.Root(), trieDB, nil)
+	return newState.ModifiedAccounts(oldState)
+}
+
+// statesAt opens the states of startBlock and endBlock.
+func (api *DebugCNAPI) statesAt(startBlock, endBlock *types.Block) (*state.StateDB, *state.StateDB, error) {
+	oldState, err := api.cn.blockchain.StateAt(startBlock.Header())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	diff, _ := statedb.NewDifferenceIterator(oldTrie.NodeIterator([]byte{}), newTrie.NodeIterator([]byte{}))
-	iter := statedb.NewIterator(diff)
-
-	var dirty []common.Address
-	for iter.Next() {
-		key := newTrie.GetKey(iter.Key)
-		if key == nil {
-			return nil, fmt.Errorf("no preimage found for hash %x", iter.Key)
-		}
-		dirty = append(dirty, common.BytesToAddress(key))
+	newState, err := api.cn.blockchain.StateAt(endBlock.Header())
+	if err != nil {
+		return nil, nil, err
 	}
-	return dirty, nil
+	return oldState, newState, nil
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
@@ -244,39 +234,24 @@ func (api *DebugCNAPI) GetModifiedStorageNodesByNumber(ctx context.Context, cont
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 func (api *DebugCNAPI) getModifiedStorageNodes(contractAddr common.Address, startBlock, endBlock *types.Block, printDetail *bool) (int, error) {
-	startBlockRoot, err := api.cn.blockchain.GetContractStorageRoot(startBlock, api.cn.blockchain.StateCache(), contractAddr)
-	if err != nil {
-		return 0, err
-	}
-	endBlockRoot, err := api.cn.blockchain.GetContractStorageRoot(endBlock, api.cn.blockchain.StateCache(), contractAddr)
-	if err != nil {
-		return 0, err
-	}
-
-	trieDB := api.cn.blockchain.StateCache().TrieDB()
-	oldTrie, err := statedb.NewSecureStorageTrie(startBlockRoot, trieDB, nil)
-	if err != nil {
-		return 0, err
-	}
-	newTrie, err := statedb.NewSecureStorageTrie(endBlockRoot, trieDB, nil)
-	if err != nil {
-		return 0, err
-	}
-
-	diff, _ := statedb.NewDifferenceIterator(oldTrie.NodeIterator([]byte{}), newTrie.NodeIterator([]byte{}))
-	iter := statedb.NewIterator(diff)
-
 	logger.Info("Start collecting the modified storage nodes", "contractAddr", contractAddr.String(),
 		"startBlock", startBlock.NumberU64(), "endBlock", endBlock.NumberU64())
 	start := time.Now()
-	numModifiedNodes := 0
-	for iter.Next() {
-		numModifiedNodes++
-		if printDetail != nil && *printDetail {
+	oldState, newState, err := api.statesAt(startBlock, endBlock)
+	if err != nil {
+		return 0, err
+	}
+	keys, err := newState.ModifiedStorageNodes(contractAddr, oldState)
+	if err != nil {
+		return 0, err
+	}
+	if printDetail != nil && *printDetail {
+		for _, key := range keys {
 			logger.Info("modified storage trie nodes", "contractAddr", contractAddr.String(),
-				"nodeHash", common.BytesToHash(iter.Key).String())
+				"nodeHash", key.String())
 		}
 	}
+	numModifiedNodes := len(keys)
 	logger.Info("Finished collecting the modified storage nodes", "contractAddr", contractAddr.String(),
 		"startBlock", startBlock.NumberU64(), "endBlock", endBlock.NumberU64(), "numModifiedNodes", numModifiedNodes, "elapsed", time.Since(start))
 	return numModifiedNodes, nil

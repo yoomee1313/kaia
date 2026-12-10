@@ -28,36 +28,62 @@ import (
 	"fmt"
 
 	"github.com/kaiachain/kaia/blockchain/state"
+	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StartWarmUp retrieves all state/storage tries of the latest committed state root and caches the tries.
 func (api *DebugStorageCNAPI) StartWarmUp(minLoad uint) error {
-	return api.cn.blockchain.StartWarmUp(minLoad)
+	head, err := api.persistedHead()
+	if err != nil {
+		return err
+	}
+	return api.cn.trieDB.StartWarmUp(head.Number.Uint64(), head.Root, minLoad)
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StartContractWarmUp retrieves a storage trie of the latest state root and caches the trie
 // corresponding to the given contract address.
 func (api *DebugStorageCNAPI) StartContractWarmUp(contractAddr common.Address, minLoad uint) error {
-	return api.cn.blockchain.StartContractWarmUp(contractAddr, minLoad)
+	head, err := api.persistedHead()
+	if err != nil {
+		return err
+	}
+	return api.cn.trieDB.StartContractWarmUp(head.Number.Uint64(), head.Root, contractAddr, minLoad)
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StopWarmUp stops the warming up process.
 func (api *DebugStorageCNAPI) StopWarmUp() error {
-	return api.cn.blockchain.StopWarmUp()
+	return api.cn.trieDB.StopWarmUp()
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StartCollectingTrieStats  collects state/storage trie statistics and print in the log.
 func (api *DebugStorageCNAPI) StartCollectingTrieStats(contractAddr common.Address) error {
-	return api.cn.blockchain.StartCollectingTrieStats(contractAddr)
+	head, err := api.persistedHead()
+	if err != nil {
+		return err
+	}
+	return api.cn.trieDB.StartCollectingTrieStats(head.Number.Uint64(), head.Root, contractAddr)
+}
+
+// persistedHead returns the header of the newest canonical block whose state is
+// on disk.
+func (api *DebugStorageCNAPI) persistedHead() (*types.Header, error) {
+	bc := api.cn.blockchain
+	for head := bc.CurrentBlock().Header(); head != nil; head = bc.GetHeaderByNumber(head.Number.Uint64() - 1) {
+		if api.cn.trieDB.DoesExistNodeInPersistent(head.Root.ExtendZero()) {
+			return head, nil
+		}
+		if head.Number.Sign() == 0 {
+			break
+		}
+	}
+	return nil, errors.New("no state on disk")
 }
 
 // DebugStorageCNAPI is the collection of CN full node APIs exposed over
@@ -75,7 +101,7 @@ func NewDebugStorageCNAPI(config *params.ChainConfig, cn *CN) *DebugStorageCNAPI
 
 // Preimage is a debug API function that returns the preimage for a sha3 hash, if known.
 func (api *DebugStorageCNAPI) Preimage(ctx context.Context, hash common.Hash) (hexutil.Bytes, error) {
-	if preimage := api.cn.ChainDB().ReadPreimage(hash); preimage != nil {
+	if preimage := api.cn.trieDB.ReadPreimage(hash); preimage != nil {
 		return preimage, nil
 	}
 	return nil, errors.New("unknown preimage")
@@ -107,32 +133,17 @@ func (api *DebugStorageCNAPI) StorageRangeAt(ctx context.Context, blockHash comm
 	}
 	defer release()
 
-	st := statedb.StorageTrie(contractAddress)
-	if st == nil {
-		return StorageRangeResult{}, fmt.Errorf("account %x doesn't exist", contractAddress)
-	}
-	return storageRangeAt(st, keyStart, maxResult)
+	return storageRangeAt(statedb, contractAddress, keyStart, maxResult)
 }
 
-func storageRangeAt(st state.Trie, start []byte, maxResult int) (StorageRangeResult, error) {
-	it := statedb.NewIterator(st.NodeIterator(start))
-	result := StorageRangeResult{Storage: storageMap{}}
-	for i := 0; i < maxResult && it.Next(); i++ {
-		_, content, _, err := rlp.Split(it.Value)
-		if err != nil {
-			return StorageRangeResult{}, err
-		}
-		e := storageEntry{Value: common.BytesToHash(content)}
-		if preimage := st.GetKey(it.Key); preimage != nil {
-			preimage := common.BytesToHash(preimage)
-			e.Key = &preimage
-		}
-		result.Storage[common.BytesToHash(it.Key)] = e
+func storageRangeAt(statedb *state.StateDB, addr common.Address, start []byte, maxResult int) (StorageRangeResult, error) {
+	entries, next, err := statedb.StorageRange(addr, start, maxResult)
+	if err != nil {
+		return StorageRangeResult{}, err
 	}
-	// Add the 'next key' so clients can continue downloading.
-	if it.Next() {
-		next := common.BytesToHash(it.Key)
-		result.NextKey = &next
+	result := StorageRangeResult{Storage: storageMap{}, NextKey: next}
+	for _, e := range entries {
+		result.Storage[e.Hash] = storageEntry{Key: e.Key, Value: e.Value}
 	}
 	return result, nil
 }

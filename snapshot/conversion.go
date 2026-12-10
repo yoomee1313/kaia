@@ -314,16 +314,9 @@ func generateTrieRoot(it Iterator, accountHash common.Hash, generatorFn trieGene
 }
 
 func trieGenerate(in chan trieKV, out chan common.Hash) {
-	db := statedb.NewDatabase(database.NewMemoryDBManager())
-	t, _ := statedb.NewTrie(common.Hash{}, db, nil)
+	t := statedb.NewTrieBuilder(database.NewMemoryDBManager())
 	for leaf := range in {
-		t.TryUpdate(leaf.key[:], leaf.value)
+		t.Update(leaf.key[:], leaf.value)
 	}
-	var root common.Hash
-	if db == nil {
-		root = t.Hash()
-	} else {
-		root, _ = t.Commit(nil)
-	}
-	out <- root
+	out <- t.Hash()
 }

@@ -113,8 +113,10 @@ type Downloader struct {
 	queue *queue   // Scheduler for selecting the hashes to download
 	peers *peerSet // Set of active peers from which download can proceed
 
-	stateDB    database.DBManager // Database to state sync into (and deduplicate via)
-	stateBloom *statedb.SyncBloom // Bloom filter for fast trie node and contract code existence checks
+	stateDB     database.DBManager // Database to state sync into (and deduplicate via)
+	stateTrieDB *statedb.Database  // State trie of stateDB
+	snaps       *snapshot.Tree     // nil if the snapshot is disabled
+	stateBloom  *statedb.SyncBloom // Bloom filter for fast trie node and contract code existence checks
 
 	rttEstimate   uint64 // Round trip time to target for download requests
 	rttConfidence uint64 // Confidence in the estimated RTT (unit: millionths to allow atomic ops)
@@ -226,15 +228,12 @@ type BlockChain interface {
 	// InsertReceiptChain inserts a batch of receipts into the local chain.
 	InsertReceiptChain(types.Blocks, []types.Receipts) (int, error)
 
-	// Snapshots returns the blockchain snapshot tree.
-	Snapshots() *snapshot.Tree
-
 	// Config retrieves the blockchain configuration.
 	Config() *params.ChainConfig
 }
 
 // New creates a new downloader to fetch hashes and blocks from remote peers.
-func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloom, mux *event.TypeMux, chain BlockChain, lightchain LightChain, stakingModule staking.StakingModule, dropPeer peerDropFn, proposerPolicy uint64) *Downloader {
+func New(mode SyncMode, stateDB database.DBManager, trieDB *statedb.Database, snaps *snapshot.Tree, stateBloom *statedb.SyncBloom, mux *event.TypeMux, chain BlockChain, lightchain LightChain, stakingModule staking.StakingModule, dropPeer peerDropFn, proposerPolicy uint64) *Downloader {
 	if lightchain == nil {
 		lightchain = chain
 	}
@@ -242,6 +241,8 @@ func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloo
 	dl := &Downloader{
 		mode:                      uint32(mode),
 		stateDB:                   stateDB,
+		stateTrieDB:               trieDB,
+		snaps:                     snaps,
 		stateBloom:                stateBloom,
 		mux:                       mux,
 		isStakingInfoRecovery:     false,
@@ -264,7 +265,7 @@ func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloo
 		headerProcCh:              make(chan []*types.Header, 1),
 		quitCh:                    make(chan struct{}),
 		stateCh:                   make(chan dataPack),
-		SnapSyncer:                snap.NewSyncer(stateDB),
+		SnapSyncer:                snap.NewSyncer(stateDB, trieDB, snaps),
 		stateSyncStart:            make(chan *stateSync),
 		syncStatsState: stateSyncStats{
 			processed: readFastTrieProgress(stateDB.Table(database.FastTrieProgress)),
@@ -416,13 +417,6 @@ func (d *Downloader) synchronise(id string, hash common.Hash, td *big.Int, mode 
 
 	if mode == SnapSync {
 		if !d.snapSync {
-			// Snap sync uses the snapshot namespace to store potentially flakey data until
-			// sync completely heals and finishes. Pause snapshot maintenance in the mean
-			// time to prevent access.
-			if snapshots := d.blockchain.Snapshots(); snapshots != nil { // Only nil in tests
-				snapshots.Disable()
-				logger.Warn("State snapshot is disabled")
-			}
 			logger.Warn("Enabling snapshot sync prototype")
 			d.snapSync = true
 		}
@@ -1933,8 +1927,17 @@ func (d *Downloader) commitPivotBlock(result *fetchResult) error {
 	if _, err := d.blockchain.InsertReceiptChain([]*types.Block{block}, []types.Receipts{result.Receipts}); err != nil {
 		return err
 	}
+	if err := d.stateTrieDB.CheckMerkleState(block.Root()); err != nil {
+		return err
+	}
 	if err := d.blockchain.FastSyncCommitHead(block.Hash()); err != nil {
 		return err
+	}
+
+	// Destroy any existing state snapshot and regenerate it in the background,
+	// also resuming the normal maintenance of any previously paused snapshot.
+	if d.snaps != nil {
+		d.snaps.Rebuild(block.Root())
 	}
 	atomic.StoreInt32(&d.committed, 1)
 

@@ -39,6 +39,7 @@ import (
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 type TwoOperandTestcase struct {
@@ -71,7 +72,7 @@ func (c contractRef) FeePayer() common.Address {
 
 func TestOpTstore(t *testing.T) {
 	var (
-		statedb, _     = state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+		statedb        = state.NewMemory()
 		env            = NewEVM(BlockContext{}, TxContext{}, statedb, params.TestChainConfig, &Config{})
 		stack          = newstack()
 		mem            = NewMemory()
@@ -85,8 +86,8 @@ func TestOpTstore(t *testing.T) {
 	)
 
 	// Add a stateObject for the caller and the contract being called
-	statedb.CreateAccount(caller)
-	statedb.CreateAccount(to)
+	statedb.GetOrNewStateObject(caller)
+	statedb.GetOrNewStateObject(to)
 
 	env.interpreter = evmInterpreter
 	pc := uint64(0)
@@ -387,7 +388,7 @@ func TestJsonTestcases(t *testing.T) {
 }
 
 func initStateDB(db database.DBManager) *state.StateDB {
-	sdb := state.NewDatabase(db)
+	sdb := statedb.NewDatabase(db, nil)
 	statedb, _ := state.New(common.Hash{}, sdb, nil, nil)
 
 	contractAddress := common.HexToAddress("0x18f30de96ce789fe778b9a5f420f6fdbbd9b34d8")

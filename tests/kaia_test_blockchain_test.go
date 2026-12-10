@@ -48,7 +48,9 @@ import (
 	valset_impl "github.com/kaiachain/kaia/kaiax/valset/impl"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work"
 	"github.com/kaiachain/kaia/work/builder"
 )
@@ -78,7 +80,7 @@ var (
 	nodeAddr = common.StringToAddress("nodeAddr")
 )
 
-func NewBCDataWithConfigs(maxAccounts, numValidators int, chainCfg *params.ChainConfig, cacheConfig *blockchain.CacheConfig) (*BCData, error) {
+func NewBCDataWithConfigs(maxAccounts, numValidators int, chainCfg *params.ChainConfig, stores *storeConfig) (*BCData, error) {
 	if chainCfg == nil {
 		return nil, errors.New("chainConfig is nil")
 	}
@@ -125,7 +127,7 @@ func NewBCDataWithConfigs(maxAccounts, numValidators int, chainCfg *params.Chain
 	}
 	////////////////////////////////////////////////////////////////////////////////
 	// Make a blockchain
-	bc, genesis, err := initBlockChain(chainDb, cacheConfig, addrs, validatorAddresses, nil, engine.NewSealer(chainCfg, validatorPrivKeys[0]), chainCfg)
+	bc, genesis, err := initBlockChain(chainDb, stores, addrs, validatorAddresses, nil, engine.NewSealer(chainCfg, validatorPrivKeys[0]), chainCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +256,7 @@ func (bcdata *BCData) MineABlock(transactions types.Transactions, signer types.S
 	}
 	prof.Profile("mine_prepareHeader", time.Now().Sub(start))
 
-	statedb, err := bcdata.bc.PrunableStateAt(bcdata.bc.CurrentBlock().Root(), bcdata.bc.CurrentBlock().NumberU64())
+	statedb, err := bcdata.bc.PrunableStateAt(bcdata.bc.CurrentBlock().Header())
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -573,7 +575,7 @@ func NewDatabase(dir string, dbType database.DBType) database.DBManager {
 	}
 }
 
-func initBlockChain(db database.DBManager, cacheConfig *blockchain.CacheConfig, coinbaseAddrs []*common.Address, validators []common.Address,
+func initBlockChain(db database.DBManager, stores *storeConfig, coinbaseAddrs []*common.Address, validators []common.Address,
 	genesis *blockchain.Genesis, sealer consensus.Sealer, config *params.ChainConfig,
 ) (*blockchain.BlockChain, *blockchain.Genesis, error) {
 	if config == nil {
@@ -624,7 +626,7 @@ func initBlockChain(db database.DBManager, cacheConfig *blockchain.CacheConfig, 
 
 	genesis.Config = &cfg
 
-	chain, err := blockchain.NewBlockChain(db, cacheConfig, genesis.Config, sealer, vm.Config{})
+	chain, err := newTestBlockChain(db, stores, genesis.Config, sealer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -684,4 +686,36 @@ func sealBlock(b *types.Block, sealer consensus.Sealer, chainConfig *params.Chai
 		return nil, err
 	}
 	return b.WithSeal(header), nil
+}
+
+// storeConfig configures the stores a test chain keeps its states in.
+type storeConfig struct {
+	retention         statedb.RetentionConfig
+	trieNodeCache     *statedb.TrieNodeCacheConfig
+	snapshotCacheSize int
+}
+
+// newTestBlockChain returns the chain of NewBlockChain, or if stores is not nil,
+// the chain on the stores it configures, started here.
+func newTestBlockChain(db database.DBManager, stores *storeConfig, config *params.ChainConfig, sealer consensus.Sealer) (*blockchain.BlockChain, error) {
+	if stores == nil {
+		return blockchain.NewBlockChain(db, nil, config, sealer, vm.Config{})
+	}
+	trieDB := statedb.NewDatabase(db, &statedb.Config{TrieNodeCacheConfig: stores.trieNodeCache, Retention: stores.retention})
+	var snaps *snapshot.Tree
+	if stores.snapshotCacheSize > 0 {
+		snaps = snapshot.New(db, trieDB, stores.snapshotCacheSize)
+	}
+	chain, err := blockchain.NewBlockChainWithStores(db, trieDB, snaps, nil, config, sealer, vm.Config{})
+	if err != nil {
+		return nil, err
+	}
+	head := chain.CurrentBlock()
+	if err := trieDB.Start(head.NumberU64()); err != nil {
+		return nil, err
+	}
+	if snaps != nil {
+		snaps.Open(head.Root(), head.NumberU64(), true)
+	}
+	return chain, nil
 }

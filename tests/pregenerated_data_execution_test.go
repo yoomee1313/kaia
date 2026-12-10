@@ -251,6 +251,6 @@ func getExecutionTestDefaultTC() *preGeneratedTC {
 		numTotalSenders:    10000,
 		filePicker:         sequentialIndex,
 		addrPicker:         sequentialIndex,
-		cacheConfig:        defaultCacheConfig(),
+		stores:             defaultStores(),
 	}
 }

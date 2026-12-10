@@ -29,6 +29,8 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/storage/database"
 )
 
 // TrieOpts consists of trie operation options
@@ -40,12 +42,8 @@ type TrieOpts struct {
 	// This option is only viable when the pruning is enabled on database.
 	PruningBlockNumber uint64
 
-	// FlatTrie will read the states as of BaseBlockNumber.
-	BaseBlockNumber uint64
-	// If CommitGenesis is true, FlatTrie will commit to block 0. Otherwise, it will commit to (BaseBlockNumber+1).
+	// If CommitGenesis is true, FlatTrie will commit to block 0. Otherwise, it will commit to the block after the one of its root.
 	CommitGenesis bool
-	// Parent account trie, required for FlatStorageTrie.
-	AccountTrie *FlatAccountTrie
 }
 
 // LeafCallback is a callback type invoked when a trie operation reaches a leaf
@@ -64,12 +62,12 @@ type TrieOpts struct {
 // for extracting the raw states(leaf nodes) with corresponding paths.
 type LeafCallback func(paths [][]byte, hexpath []byte, leaf []byte, parent common.ExtHash, parentDepth int) error
 
-// Trie is a Merkle Patricia Trie.
+// merkleTrie is a Merkle Patricia Trie.
 // The zero value is an empty trie with no database.
-// Use NewTrie to create a trie that sits on top of a database.
+// Use newMerkleTrie to create a trie that sits on top of a database.
 //
-// Trie is not safe for concurrent use.
-type Trie struct {
+// merkleTrie is not safe for concurrent use.
+type merkleTrie struct {
 	TrieOpts
 	db           *Database
 	root         node
@@ -77,55 +75,56 @@ type Trie struct {
 
 	pruning           bool // True if the underlying database has pruning enabled.
 	storage           bool // If storage and Pruning are both true, root hash is attached a fresh nonce.
+	account           bool // If true, a commit references the storage tries of the accounts from the nodes holding them.
 	pruningMarksCache map[common.ExtHash]uint64
 }
 
 // newFlag returns the cache flag value for a newly created node.
-func (t *Trie) newFlag() nodeFlag {
+func (t *merkleTrie) newFlag() nodeFlag {
 	return nodeFlag{dirty: true}
 }
 
-// NewTrie creates a trie with an existing root node from db.
+// newMerkleTrie creates a trie with an existing root node from db.
 //
 // If root is the zero hash or the sha3 hash of an empty string, the
 // trie is initially empty and does not require a database. Otherwise,
-// NewTrie will panic if db is nil and returns a MissingNodeError if root does
+// newMerkleTrie will panic if db is nil and returns a MissingNodeError if root does
 // not exist in the database. Accessing the trie loads nodes from db on demand.
-func NewTrie(root common.Hash, db *Database, opts *TrieOpts) (*Trie, error) {
+func newMerkleTrie(root common.Hash, db *Database, opts *TrieOpts) (*merkleTrie, error) {
 	return newTrie(root.ExtendZero(), db, opts, false)
 }
 
-// NewStorageTrie creates a storage trie with an existing root node from db.
+// newMerkleStorageTrie creates a storage trie with an existing root node from db.
 //
 // If root is the zero hash or the sha3 hash of an empty string, the
 // trie is initially empty and does not require a database. Otherwise,
-// NewTrie will panic if db is nil and returns a MissingNodeError if root does
+// newMerkleTrie will panic if db is nil and returns a MissingNodeError if root does
 // not exist in the database. Accessing the trie loads nodes from db on demand.
 //
 // A storage trie is identified with an ExtHash root node. With Live Pruning enabled,
 // its root hash will be extended with a nonzero nonce.
-func NewStorageTrie(root common.ExtHash, db *Database, opts *TrieOpts) (*Trie, error) {
+func newMerkleStorageTrie(root common.ExtHash, db *Database, opts *TrieOpts) (*merkleTrie, error) {
 	return newTrie(root, db, opts, true)
 }
 
-func newTrie(root common.ExtHash, db *Database, opts *TrieOpts, storage bool) (*Trie, error) {
+func newTrie(root common.ExtHash, db *Database, opts *TrieOpts, storage bool) (*merkleTrie, error) {
 	if db == nil {
-		panic("statedb.NewTrie called without a database")
+		panic("statedb.newTrie called without a database")
 	}
 	if opts == nil {
 		opts = &TrieOpts{}
 	}
 
-	trie := &Trie{
+	trie := &merkleTrie{
 		TrieOpts:          *opts,
 		db:                db,
 		originalRoot:      root,
-		pruning:           db.diskDB.ReadPruningEnabled(),
+		pruning:           db.readPruningEnabled(),
 		storage:           storage,
 		pruningMarksCache: make(map[common.ExtHash]uint64),
 	}
 	if !trie.pruning && trie.PruningBlockNumber != 0 {
-		return nil, ErrPruningDisabled
+		return nil, errPruningDisabled
 	}
 	if !common.EmptyExtHash(root) && root.Unextend() != types.EmptyRootHash {
 		rootnode, err := trie.resolveHash(root[:], nil)
@@ -139,13 +138,13 @@ func newTrie(root common.ExtHash, db *Database, opts *TrieOpts, storage bool) (*
 
 // NodeIterator returns an iterator that returns nodes of the trie. Iteration starts at
 // the key after the given start key.
-func (t *Trie) NodeIterator(start []byte) NodeIterator {
+func (t *merkleTrie) NodeIterator(start []byte) NodeIterator {
 	return newNodeIterator(t, start)
 }
 
 // Get returns the value for key stored in the trie.
 // The value bytes must not be modified by the caller.
-func (t *Trie) Get(key []byte) []byte {
+func (t *merkleTrie) Get(key []byte) []byte {
 	res, err := t.TryGet(key)
 	if err != nil {
 		logger.Error("Unhandled trie error in Trie.Get", "err", err)
@@ -156,7 +155,7 @@ func (t *Trie) Get(key []byte) []byte {
 // TryGet returns the value for key stored in the trie.
 // The value bytes must not be modified by the caller.
 // If a node was not found in the database, a MissingNodeError is returned.
-func (t *Trie) TryGet(key []byte) ([]byte, error) {
+func (t *merkleTrie) TryGet(key []byte) ([]byte, error) {
 	key = keybytesToHex(key)
 	value, newroot, didResolve, err := t.tryGet(t.root, key, 0)
 	if err == nil && didResolve {
@@ -165,7 +164,7 @@ func (t *Trie) TryGet(key []byte) ([]byte, error) {
 	return value, err
 }
 
-func (t *Trie) tryGet(origNode node, key []byte, pos int) (value []byte, newnode node, didResolve bool, err error) {
+func (t *merkleTrie) tryGet(origNode node, key []byte, pos int) (value []byte, newnode node, didResolve bool, err error) {
 	switch n := (origNode).(type) {
 	case nil:
 		return nil, nil, false, nil
@@ -203,7 +202,7 @@ func (t *Trie) tryGet(origNode node, key []byte, pos int) (value []byte, newnode
 
 // TryGetNode attempts to retrieve a trie node by compact-encoded path. It is not
 // possible to use keybyte-encoding as the path might contain odd nibbles.
-func (t *Trie) TryGetNode(path []byte) ([]byte, int, error) {
+func (t *merkleTrie) TryGetNode(path []byte) ([]byte, int, error) {
 	item, newroot, resolved, err := t.tryGetNode(t.root, compactToHex(path), 0)
 	if err != nil {
 		return nil, resolved, err
@@ -217,7 +216,7 @@ func (t *Trie) TryGetNode(path []byte) ([]byte, int, error) {
 	return item, resolved, err
 }
 
-func (t *Trie) tryGetNode(origNode node, path []byte, pos int) (item []byte, newnode node, resolved int, err error) {
+func (t *merkleTrie) tryGetNode(origNode node, path []byte, pos int) (item []byte, newnode node, resolved int, err error) {
 	// If non-existent path requested, abort
 	if origNode == nil {
 		return nil, nil, 0, nil
@@ -236,7 +235,7 @@ func (t *Trie) tryGetNode(origNode node, path []byte, pos int) (item []byte, new
 		if hash == nil {
 			return nil, origNode, 0, errors.New("non-consensus node")
 		}
-		blob, err := t.db.Node(common.BytesToExtHash(hash))
+		blob, err := t.db.nodeBlob(common.BytesToExtHash(hash))
 		return blob, origNode, 1, err
 	}
 	// Path still needs to be traversed, descend into children
@@ -278,13 +277,91 @@ func (t *Trie) tryGetNode(origNode node, path []byte, pos int) (item []byte, new
 	}
 }
 
+// Prove constructs a merkle proof for keys. The result contains all encoded nodes
+// on the paths to the values at keys, from the root down, each node once. The value
+// itself is also included in the last node of its path and can be retrieved by
+// verifying the proof.
+//
+// If the trie does not contain a value for a key, the returned proof contains all
+// nodes of the longest existing prefix of the key (at least the root node), ending
+// with the node that proves the absence of the key.
+//
+// The proof is not nil, which VerifyRangeProof takes for the whole trie.
+func (t *merkleTrie) Prove(keys ...[]byte) ([][]byte, error) {
+	proof := [][]byte{}
+	seen := make(map[string]struct{})
+	for _, key := range keys {
+		nodes, err := t.proveKey(key)
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range nodes {
+			if _, ok := seen[string(node)]; !ok {
+				seen[string(node)] = struct{}{}
+				proof = append(proof, node)
+			}
+		}
+	}
+	return proof, nil
+}
+
+func (t *merkleTrie) proveKey(key []byte) ([][]byte, error) {
+	// Collect all nodes on the path to key.
+	key = keybytesToHex(key)
+	nodes := []node{}
+	tn := t.root
+	for len(key) > 0 && tn != nil {
+		switch n := tn.(type) {
+		case *shortNode:
+			if len(key) < len(n.Key) || !bytes.Equal(n.Key, key[:len(n.Key)]) {
+				// The trie doesn't contain the key.
+				tn = nil
+			} else {
+				tn = n.Val
+				key = key[len(n.Key):]
+			}
+			nodes = append(nodes, n)
+		case *fullNode:
+			tn = n.Children[key[0]]
+			key = key[1:]
+			nodes = append(nodes, n)
+		case hashNode:
+			var err error
+			tn, err = t.resolveHash(n, nil)
+			if err != nil {
+				logger.Error(fmt.Sprintf("Unhandled trie error: %v", err))
+				return nil, err
+			}
+		default:
+			panic(fmt.Sprintf("%T: invalid node: %v", tn, tn))
+		}
+	}
+	hasher := newHasher(nil)
+	defer returnHasherToPool(hasher)
+
+	var proof [][]byte
+	for i, n := range nodes {
+		// Don't bother checking for errors here since hasher panics
+		// if encoding doesn't work and we're not writing to any database.
+		n, _ = hasher.hashChildren(n, nil, false)
+		hn, _ := hasher.store(n, nil, false, false)
+		if _, ok := hn.(hashNode); ok || i == 0 {
+			// If the node's database encoding is a hash (or is the
+			// root node), it becomes a proof element.
+			enc, _ := rlp.EncodeToBytes(hasher.nodeForHashing(n))
+			proof = append(proof, enc)
+		}
+	}
+	return proof, nil
+}
+
 // Update associates key with value in the trie. Subsequent calls to
 // Get will return value. If value has length zero, any existing value
 // is deleted from the trie and calls to Get will return nil.
 //
 // The value bytes must not be modified by the caller while they are
 // stored in the trie.
-func (t *Trie) Update(key, value []byte) {
+func (t *merkleTrie) Update(key, value []byte) {
 	if err := t.TryUpdate(key, value); err != nil {
 		logger.Error("Unhandled trie error in Trie.Update", "err", err)
 	}
@@ -298,14 +375,14 @@ func (t *Trie) Update(key, value []byte) {
 // stored in the trie.
 //
 // If a node was not found in the database, a MissingNodeError is returned.
-func (t *Trie) TryUpdate(key, value []byte) error {
+func (t *merkleTrie) TryUpdate(key, value []byte) error {
 	hexKey := keybytesToHex(key)
 	return t.TryUpdateWithHexKey(hexKey, value)
 }
 
 // TryUpdateWithHexKey uses pre-generated hexKey.
-// It is both called from TryUpdate and SecureTrie.TryUpdateWithKeys.
-func (t *Trie) TryUpdateWithHexKey(hexKey, value []byte) error {
+// It is both called from TryUpdate and secureTrie.TryUpdateWithKeys.
+func (t *merkleTrie) TryUpdateWithHexKey(hexKey, value []byte) error {
 	if len(value) != 0 {
 		_, n, err := t.insert(t.root, nil, hexKey, valueNode(value))
 		if err != nil {
@@ -322,7 +399,7 @@ func (t *Trie) TryUpdateWithHexKey(hexKey, value []byte) error {
 	return nil
 }
 
-func (t *Trie) insert(n node, prefix, key []byte, value node) (bool, node, error) {
+func (t *merkleTrie) insert(n node, prefix, key []byte, value node) (bool, node, error) {
 	if len(key) == 0 {
 		if v, ok := n.(valueNode); ok {
 			return !bytes.Equal(v, value.(valueNode)), value, nil
@@ -395,7 +472,7 @@ func (t *Trie) insert(n node, prefix, key []byte, value node) (bool, node, error
 }
 
 // Delete removes any existing value for key from the trie.
-func (t *Trie) Delete(key []byte) {
+func (t *merkleTrie) Delete(key []byte) {
 	if err := t.TryDelete(key); err != nil {
 		logger.Error("Unhandled trie error in Trie.Delete", "err", err)
 	}
@@ -403,7 +480,7 @@ func (t *Trie) Delete(key []byte) {
 
 // TryDelete removes any existing value for key from the trie.
 // If a node was not found in the database, a MissingNodeError is returned.
-func (t *Trie) TryDelete(key []byte) error {
+func (t *merkleTrie) TryDelete(key []byte) error {
 	k := keybytesToHex(key)
 	_, n, err := t.delete(t.root, nil, k)
 	if err != nil {
@@ -416,7 +493,7 @@ func (t *Trie) TryDelete(key []byte) error {
 // delete returns the new root of the trie with key deleted.
 // It reduces the trie to minimal form by simplifying
 // nodes on the way up after deleting recursively.
-func (t *Trie) delete(n node, prefix, key []byte) (bool, node, error) {
+func (t *merkleTrie) delete(n node, prefix, key []byte) (bool, node, error) {
 	switch n := n.(type) {
 	case *shortNode:
 		matchlen := prefixLen(key, n.Key)
@@ -535,14 +612,14 @@ func concat(s1 []byte, s2 ...byte) []byte {
 	return r
 }
 
-func (t *Trie) resolve(n node, prefix []byte) (node, error) {
+func (t *merkleTrie) resolve(n node, prefix []byte) (node, error) {
 	if n, ok := n.(hashNode); ok {
 		return t.resolveHash(n, prefix)
 	}
 	return n, nil
 }
 
-func (t *Trie) resolveHash(n hashNode, prefix []byte) (node, error) {
+func (t *merkleTrie) resolveHash(n hashNode, prefix []byte) (node, error) {
 	hash := common.BytesToExtHash(n)
 	node, fromDB := t.db.node(hash)
 	if t.Prefetching && fromDB {
@@ -556,13 +633,13 @@ func (t *Trie) resolveHash(n hashNode, prefix []byte) (node, error) {
 
 // Hash returns the root hash of the trie. It does not write to the
 // database and can be used even if the trie doesn't have one.
-func (t *Trie) Hash() common.Hash {
+func (t *merkleTrie) Hash() common.Hash {
 	return t.HashExt().Unextend()
 }
 
 // HashExt returns the root hash of the trie in ExtHash type. It does not write to the
 // database and can be used even if the trie doesn't have one.
-func (t *Trie) HashExt() common.ExtHash {
+func (t *merkleTrie) HashExt() common.ExtHash {
 	hash, cached := t.hashRoot(nil, nil)
 	t.root = cached
 	return hash
@@ -570,24 +647,27 @@ func (t *Trie) HashExt() common.ExtHash {
 
 // Commit writes all nodes to the trie's memory database, tracking the internal
 // and external (for account tries) references. Returns the root hash.
-func (t *Trie) Commit(onleaf LeafCallback) (root common.Hash, err error) {
+func (t *merkleTrie) Commit(onleaf LeafCallback) (root common.Hash, err error) {
 	extroot, err := t.CommitExt(onleaf)
 	return extroot.Unextend(), err
 }
 
 // CommitExt writes all nodes to the trie's memory database, tracking the internal
 // and external (for account tries) references. Returns the root hash in ExtHash type.
-func (t *Trie) CommitExt(onleaf LeafCallback) (root common.ExtHash, err error) {
+func (t *merkleTrie) CommitExt(onleaf LeafCallback) (root common.ExtHash, err error) {
 	if t.db == nil {
 		panic("commit called on trie with nil database")
 	}
 	t.commitPruningMarks()
+	if onleaf == nil && t.account {
+		onleaf = t.db.referenceStorage
+	}
 	hash, cached := t.hashRoot(t.db, onleaf)
 	t.root = cached
 	return hash, nil
 }
 
-func (t *Trie) hashRoot(db *Database, onleaf LeafCallback) (common.ExtHash, node) {
+func (t *merkleTrie) hashRoot(db *Database, onleaf LeafCallback) (common.ExtHash, node) {
 	if t.root == nil {
 		return types.EmptyRootHash.ExtendZero(), nil
 	}
@@ -603,11 +683,11 @@ func (t *Trie) hashRoot(db *Database, onleaf LeafCallback) (common.ExtHash, node
 	return hash, cached
 }
 
-// Mark the node for later pruning by writing PruningMark to database.
-func (t *Trie) markPrunableNode(n node) {
+// Mark the node for later pruning by writing pruningMark to database.
+func (t *merkleTrie) markPrunableNode(n node) {
 	// Mark nodes only if both conditions are met:
 	// - t.pruning: database has pruning enabled, i.e. nodes are stored with ExtHash
-	// - t.PruningBlockNumber: requested pruning through state.New -> OpenTrie -> NewTrie.
+	// - t.PruningBlockNumber: requested pruning through the TrieOpts the state opens the trie with.
 	if !t.pruning || t.PruningBlockNumber == 0 {
 		return
 	}
@@ -626,7 +706,7 @@ func (t *Trie) markPrunableNode(n node) {
 }
 
 // commitPruningMarks writes all the pruning marks
-func (t *Trie) commitPruningMarks() {
+func (t *merkleTrie) commitPruningMarks() {
 	if len(t.pruningMarksCache) > 0 {
 		t.db.lock.Lock()
 		for hash, blockNum := range t.pruningMarksCache {
@@ -647,4 +727,42 @@ func GetHashAndHexKey(key []byte) ([]byte, []byte) {
 	returnHasherToPool(h)
 	hexKey := keybytesToHex(hashKey)
 	return hashKey, hexKey
+}
+
+// TrieBuilder builds the account trie or a storage trie of a state, or a part of
+// it, from the hashes of its keys and their values.
+//
+// TrieBuilder is not safe for concurrent use.
+type TrieBuilder struct {
+	db   *Database
+	trie *merkleTrie
+}
+
+// NewTrieBuilder returns the builder of an empty trie, which writes the trie to
+// diskDB.
+func NewTrieBuilder(diskDB database.DBManager) *TrieBuilder {
+	db := NewDatabase(diskDB, nil)
+	trie, _ := newTrie(common.ExtHash{}, db, nil, false)
+	return &TrieBuilder{db: db, trie: trie}
+}
+
+// Update sets the value of the key with hash.
+func (b *TrieBuilder) Update(hash, value []byte) {
+	b.trie.Update(hash, value)
+}
+
+// Hash returns the root of the trie.
+func (b *TrieBuilder) Hash() common.Hash {
+	return b.trie.Hash()
+}
+
+// Commit writes the trie to disk, and returns its root and the size of the nodes
+// written.
+func (b *TrieBuilder) Commit() (common.Hash, common.StorageSize, error) {
+	root, err := b.trie.Commit(nil)
+	if err != nil {
+		return common.Hash{}, 0, err
+	}
+	_, size, _ := b.db.Size()
+	return root, size, b.db.Commit(root, false, 0)
 }

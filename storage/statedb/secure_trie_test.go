@@ -31,19 +31,20 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/stretchr/testify/require"
 )
 
-func newEmptySecureTrie() *SecureTrie {
-	trie, _ := NewSecureTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager()), nil)
+func newEmptySecureTrie() *secureTrie {
+	trie, _ := newSecureTrie(common.Hash{}, NewDatabase(database.NewMemoryDBManager(), nil), nil)
 	return trie
 }
 
 // makeTestSecureTrie creates a large enough secure trie for testing.
-func makeTestSecureTrie() (*Database, *SecureTrie, map[string][]byte) {
+func makeTestSecureTrie() (*Database, *secureTrie, map[string][]byte) {
 	// Create an empty trie
-	triedb := NewDatabase(database.NewMemoryDBManager())
+	triedb := NewDatabase(database.NewMemoryDBManager(), nil)
 
-	trie, _ := NewSecureTrie(common.Hash{}, triedb, nil)
+	trie, _ := newSecureTrie(common.Hash{}, triedb, nil)
 
 	// Fill it with some arbitrary data
 	content := make(map[string][]byte)
@@ -112,12 +113,28 @@ func TestSecureGetKey(t *testing.T) {
 	}
 }
 
+// TestSecureTrieProve tests that the proof of the hash of a key verifies against
+// the root hash.
+func TestSecureTrieProve(t *testing.T) {
+	_, trie, content := makeTestSecureTrie()
+	root := trie.Hash()
+	for key, value := range content {
+		hashKey := crypto.Keccak256([]byte(key))
+		proof, err := trie.Prove(hashKey)
+		require.NoError(t, err)
+
+		got, err := verifyProof(root, hashKey, proof)
+		require.NoError(t, err)
+		require.Equal(t, value, got)
+	}
+}
+
 func TestSecureTrieConcurrency(t *testing.T) {
 	// Create an initial trie and copy if for concurrent access
 	_, trie, _ := makeTestSecureTrie()
 
 	threads := runtime.NumCPU()
-	tries := make([]*SecureTrie, threads)
+	tries := make([]*secureTrie, threads)
 	for i := range threads {
 		cpy := *trie
 		tries[i] = &cpy
@@ -155,20 +172,20 @@ func TestSecureTrieConcurrency(t *testing.T) {
 // the nodes the original still uses.
 func TestSecureTrieCopyPruningMarks(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
-	db := NewDatabase(dbm)
+	NewDatabase(dbm, nil).writePruningEnabled()
+	db := NewDatabase(dbm, nil)
 
-	trie, _ := NewSecureTrie(common.Hash{}, db, nil)
+	trie, _ := newSecureTrie(common.Hash{}, db, nil)
 	for i := range byte(16) {
 		trie.Update([]byte{i}, []byte{i})
 	}
 	root, _ := trie.Commit(nil)
 
-	orig, err := NewSecureTrie(root, db, &TrieOpts{PruningBlockNumber: 2})
+	orig, err := newSecureTrie(root, db, &TrieOpts{PruningBlockNumber: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpy := orig.Copy()
+	cpy := orig.Copy().(*secureTrie)
 	cpy.Update([]byte{0}, []byte("changed"))
 	cpy.Hash()
 

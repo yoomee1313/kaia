@@ -33,7 +33,6 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
-	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus/engine"
 	"github.com/kaiachain/kaia/crypto"
@@ -268,7 +267,7 @@ func (bcdata *BCData) GenABlockWithTxPoolWithoutAccountMap(txPool *blockchain.Tx
 		return err
 	}
 
-	stateDB, err := bcdata.bc.StateAt(bcdata.bc.CurrentBlock().Root())
+	stateDB, err := bcdata.bc.StateAt(bcdata.bc.CurrentBlock().Header())
 	if err != nil {
 		return err
 	}
@@ -379,7 +378,7 @@ func NewBCDataForPreGeneratedTest(testDataDir string, tc *preGeneratedTC) (*BCDa
 	var bc *blockchain.BlockChain
 	var genesis *blockchain.Genesis
 	if tc.isGenerateTest {
-		bc, genesis, err = initBlockChain(chainDB, tc.cacheConfig, addrs, validatorAddresses, nil, s, Forks["Byzantium"])
+		bc, genesis, err = initBlockChain(chainDB, tc.stores, addrs, validatorAddresses, nil, s, Forks["Byzantium"])
 	} else {
 		chainConfig, err := getChainConfig(chainDB)
 		if err != nil {
@@ -387,7 +386,7 @@ func NewBCDataForPreGeneratedTest(testDataDir string, tc *preGeneratedTC) (*BCDa
 		}
 		genesis = blockchain.DefaultTestGenesisBlock()
 		genesis.Config = chainConfig
-		bc, err = blockchain.NewBlockChain(chainDB, tc.cacheConfig, chainConfig, nil, vm.Config{})
+		bc, err = newTestBlockChain(chainDB, tc.stores, chainConfig, nil)
 	}
 
 	mGov := gov_impl.NewGovModule()
@@ -472,21 +471,19 @@ func getChainConfig(chainDB database.DBManager) (*params.ChainConfig, error) {
 	return chainConfig, nil
 }
 
-// defaultCacheConfig returns cache config for data generation tests.
-func defaultCacheConfig() *blockchain.CacheConfig {
-	return &blockchain.CacheConfig{
-		ArchiveMode:   false,
-		CacheSize:     512,
-		BlockInterval: blockchain.DefaultBlockInterval,
-		TriesInMemory: blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: &statedb.TrieNodeCacheConfig{
-			CacheType:          statedb.CacheTypeLocal,
-			LocalCacheSizeMiB:  4096,
-			FastCacheFileDir:   "",
-			RedisEndpoints:     nil,
-			RedisClusterEnable: false,
+// defaultStores returns the store config for data generation tests.
+func defaultStores() *storeConfig {
+	return &storeConfig{
+		retention: statedb.RetentionConfig{
+			CacheSize:     512,
+			BlockInterval: blockchain.DefaultBlockInterval,
+			TriesInMemory: blockchain.DefaultTriesInMemory,
 		},
-		SnapshotCacheSize: 512,
+		trieNodeCache: &statedb.TrieNodeCacheConfig{
+			CacheType:         statedb.CacheTypeLocal,
+			LocalCacheSizeMiB: 4096,
+		},
+		snapshotCacheSize: 512,
 	}
 }
 

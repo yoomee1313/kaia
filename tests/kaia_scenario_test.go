@@ -46,7 +46,6 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work/builder"
 	"github.com/stretchr/testify/assert"
@@ -1692,7 +1691,7 @@ func TestValidateSender(t *testing.T) {
 
 	initialBalance := big.NewInt(1000000)
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	statedb.CreateEOA(anon.Addr, false, anon.AccKey)
 	statedb.SetNonce(anon.Addr, nonce)
 	statedb.SetBalance(anon.Addr, initialBalance)
@@ -1902,7 +1901,7 @@ func TestTxBundle(t *testing.T) {
 		)
 		bundleFuncMaker func(rewardBase, anon *TestAccountType, signer types.Signer, amount, gasPrice *big.Int,
 		) func([]*types.Transaction, []*builder.Bundle) []*builder.Bundle
-		cacheConfig *blockchain.CacheConfig
+		stores *storeConfig
 	}{
 		{
 			// TestTxBundleRevert tests a following scenario:
@@ -1963,7 +1962,7 @@ func TestTxBundle(t *testing.T) {
 			name:            "TestTxBundleWithLivePruningByMiner",
 			runScenario:     makeTestTxBundleLivePruningScenario(true),
 			bundleFuncMaker: bundleEachTwoTxs,
-			cacheConfig:     cacheConfigForLivePruning(),
+			stores:          storesForLivePruning(),
 		},
 		{
 			// TestTxBundleWithoutLivePruningByMiner tests a following scenario:
@@ -1977,7 +1976,7 @@ func TestTxBundle(t *testing.T) {
 			name:            "TestTxBundleWithoutLivePruningByMiner",
 			runScenario:     makeTestTxBundleLivePruningScenario(false),
 			bundleFuncMaker: bundleEachTwoTxs,
-			cacheConfig:     cacheConfigForLivePruning(),
+			stores:          storesForLivePruning(),
 		},
 	}
 
@@ -1988,7 +1987,7 @@ func TestTxBundle(t *testing.T) {
 
 			// Initialize blockchain
 			start := time.Now()
-			bcdata, err := NewBCDataWithConfigs(6, 4, Forks["Byzantium"], tc.cacheConfig)
+			bcdata, err := NewBCDataWithConfigs(6, 4, Forks["Byzantium"], tc.stores)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2257,7 +2256,7 @@ func testTxBundleTimeOutScenario(t *testing.T, bcdata *BCData, rewardBase, valid
 func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.T, *BCData, *TestAccountType, *TestAccountType, *TestAccountType, *AccountMap, *profile.Profiler, []kaiax.TxBundlingModule) {
 	return func(t *testing.T, bcdata *BCData, rewardBase, validator, anon *TestAccountType, accountMap *AccountMap, prof *profile.Profiler, txBundlingModules []kaiax.TxBundlingModule) {
 		if livePruningEnabled {
-			bcdata.db.WritePruningEnabled()
+			statedb.NewDatabase(bcdata.db, nil).EnablePruning(0)
 		}
 
 		bcdata.EnableMiner()
@@ -2304,16 +2303,15 @@ func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.
 	}
 }
 
-func cacheConfigForLivePruning() *blockchain.CacheConfig {
-	return &blockchain.CacheConfig{
-		ArchiveMode:          false,
-		CacheSize:            0,
-		BlockInterval:        1,
-		TriesInMemory:        blockchain.DefaultTriesInMemory,
-		LivePruningRetention: 1,
-		TrieNodeCacheConfig:  statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:    512,
-		SnapshotAsyncGen:     true,
+func storesForLivePruning() *storeConfig {
+	return &storeConfig{
+		retention: statedb.RetentionConfig{
+			CacheSize:            0,
+			BlockInterval:        1,
+			TriesInMemory:        blockchain.DefaultTriesInMemory,
+			LivePruningRetention: 1,
+		},
+		snapshotCacheSize: 512,
 	}
 }
 

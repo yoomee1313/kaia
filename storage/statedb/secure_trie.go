@@ -23,59 +23,61 @@
 package statedb
 
 import (
+	"fmt"
+
 	"github.com/kaiachain/kaia/common"
 )
 
-// SecureTrie wraps a trie with key hashing. In a secure trie, all
+// secureTrie wraps a trie with key hashing. In a secure trie, all
 // access operations hash the key using keccak256. This prevents
 // calling code from creating long chains of nodes that
 // increase the access time.
 //
-// Contrary to a regular trie, a SecureTrie can only be created with
-// NewTrie and must have an attached database. The database also stores
+// Contrary to a regular trie, a secureTrie can only be created with
+// newMerkleTrie and must have an attached database. The database also stores
 // the preimage of each key.
 //
-// SecureTrie is not safe for concurrent use.
-type SecureTrie struct {
-	trie             Trie
+// secureTrie is not safe for concurrent use.
+type secureTrie struct {
+	trie             merkleTrie
 	hashKeyBuf       [common.HashLength]byte
 	secKeyCache      map[string][]byte
-	secKeyCacheOwner *SecureTrie // Pointer to self, replace the key cache on mismatch
+	secKeyCacheOwner *secureTrie // Pointer to self, replace the key cache on mismatch
 }
 
-// NewSecureTrie creates a trie with an existing root node from a backing database
+// newSecureTrie creates a trie with an existing root node from a backing database
 // and optional intermediate in-memory node pool.
 //
 // If root is the zero hash or the sha3 hash of an empty string, the
-// trie is initially empty. Otherwise, NewTrie will panic if db is nil
+// trie is initially empty. Otherwise, newMerkleTrie will panic if db is nil
 // and returns MissingNodeError if the root node cannot be found.
 //
 // Accessing the trie loads nodes from the database or node pool on demand.
 // Loaded nodes are kept around until their 'cache generation' expires.
 // A new cache generation is created by each call to Commit.
 // cachelimit sets the number of past cache generations to keep.
-func NewSecureTrie(root common.Hash, db *Database, opts *TrieOpts) (*SecureTrie, error) {
-	trie, err := NewTrie(root, db, opts)
+func newSecureTrie(root common.Hash, db *Database, opts *TrieOpts) (*secureTrie, error) {
+	trie, err := newMerkleTrie(root, db, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &SecureTrie{trie: *trie}, nil
+	return &secureTrie{trie: *trie}, nil
 }
 
-func NewSecureStorageTrie(root common.ExtHash, db *Database, opts *TrieOpts) (*SecureTrie, error) {
-	trie, err := NewStorageTrie(root, db, opts)
+func newSecureStorageTrie(root common.ExtHash, db *Database, opts *TrieOpts) (*secureTrie, error) {
+	trie, err := newMerkleStorageTrie(root, db, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &SecureTrie{trie: *trie}, nil
+	return &secureTrie{trie: *trie}, nil
 }
 
 // Get returns the value for key stored in the trie.
 // The value bytes must not be modified by the caller.
-func (t *SecureTrie) Get(key []byte) []byte {
+func (t *secureTrie) Get(key []byte) []byte {
 	res, err := t.TryGet(key)
 	if err != nil {
-		logger.Error("Unhandled trie error in SecureTrie.Get", "err", err)
+		logger.Error("Unhandled trie error in secureTrie.Get", "err", err)
 	}
 	return res
 }
@@ -83,13 +85,18 @@ func (t *SecureTrie) Get(key []byte) []byte {
 // TryGet returns the value for key stored in the trie.
 // The value bytes must not be modified by the caller.
 // If a node was not found in the database, a MissingNodeError is returned.
-func (t *SecureTrie) TryGet(key []byte) ([]byte, error) {
+func (t *secureTrie) TryGet(key []byte) ([]byte, error) {
 	return t.trie.TryGet(t.hashKey(key))
+}
+
+// Prove returns the merkle proofs of the keys with hashes.
+func (t *secureTrie) Prove(hashes ...[]byte) ([][]byte, error) {
+	return t.trie.Prove(hashes...)
 }
 
 // TryGetNode attempts to retrieve a trie node by compact-encoded path. It is not
 // possible to use keybyte-encoding as the path might contain odd nibbles.
-func (t *SecureTrie) TryGetNode(path []byte) ([]byte, int, error) {
+func (t *secureTrie) TryGetNode(path []byte) ([]byte, int, error) {
 	return t.trie.TryGetNode(path)
 }
 
@@ -99,9 +106,9 @@ func (t *SecureTrie) TryGetNode(path []byte) ([]byte, int, error) {
 //
 // The value bytes must not be modified by the caller while they are
 // stored in the trie.
-func (t *SecureTrie) Update(key, value []byte) {
+func (t *secureTrie) Update(key, value []byte) {
 	if err := t.TryUpdate(key, value); err != nil {
-		logger.Error("Unhandled trie error in SecureTrie.Update", "err", err)
+		logger.Error("Unhandled trie error in secureTrie.Update", "err", err)
 	}
 }
 
@@ -113,7 +120,7 @@ func (t *SecureTrie) Update(key, value []byte) {
 // stored in the trie.
 //
 // If a node was not found in the database, a MissingNodeError is returned.
-func (t *SecureTrie) TryUpdate(key, value []byte) error {
+func (t *secureTrie) TryUpdate(key, value []byte) error {
 	hk := t.hashKey(key)
 	err := t.trie.TryUpdate(hk, value)
 	if err != nil {
@@ -125,7 +132,7 @@ func (t *SecureTrie) TryUpdate(key, value []byte) error {
 
 // TryUpdateWithKeys does basically same thing that TryUpdate does.
 // Only difference is that it uses pre-encoded hashKey and hexKey.
-func (t *SecureTrie) TryUpdateWithKeys(key, hashKey, hexKey, value []byte) error {
+func (t *secureTrie) TryUpdateWithKeys(key, hashKey, hexKey, value []byte) error {
 	err := t.trie.TryUpdateWithHexKey(hexKey, value)
 	if err != nil {
 		return err
@@ -135,15 +142,15 @@ func (t *SecureTrie) TryUpdateWithKeys(key, hashKey, hexKey, value []byte) error
 }
 
 // Delete removes any existing value for key from the trie.
-func (t *SecureTrie) Delete(key []byte) {
+func (t *secureTrie) Delete(key []byte) {
 	if err := t.TryDelete(key); err != nil {
-		logger.Error("Unhandled trie error in SecureTrie.Delete", "err", err)
+		logger.Error("Unhandled trie error in secureTrie.Delete", "err", err)
 	}
 }
 
 // TryDelete removes any existing value for key from the trie.
 // If a node was not found in the database, a MissingNodeError is returned.
-func (t *SecureTrie) TryDelete(key []byte) error {
+func (t *secureTrie) TryDelete(key []byte) error {
 	hk := t.hashKey(key)
 	delete(t.getSecKeyCache(), string(hk))
 	return t.trie.TryDelete(hk)
@@ -151,7 +158,7 @@ func (t *SecureTrie) TryDelete(key []byte) error {
 
 // GetKey returns the sha3 preimage of a hashed key that was
 // previously used to store a value.
-func (t *SecureTrie) GetKey(shaKey []byte) []byte {
+func (t *secureTrie) GetKey(shaKey []byte) []byte {
 	if key, ok := t.getSecKeyCache()[string(shaKey)]; ok {
 		return key
 	}
@@ -164,7 +171,7 @@ func (t *SecureTrie) GetKey(shaKey []byte) []byte {
 //
 // Committing flushes nodes from memory. Subsequent Get calls will load nodes
 // from the database.
-func (t *SecureTrie) Commit(onleaf LeafCallback) (root common.Hash, err error) {
+func (t *secureTrie) Commit(onleaf LeafCallback) (root common.Hash, err error) {
 	// Commit the trie to its intermediate node database
 	t.commitPreimages()
 	return t.trie.Commit(onleaf)
@@ -175,14 +182,14 @@ func (t *SecureTrie) Commit(onleaf LeafCallback) (root common.Hash, err error) {
 //
 // Committing flushes nodes from memory. Subsequent Get calls will load nodes
 // from the database.
-func (t *SecureTrie) CommitExt(onleaf LeafCallback) (root common.ExtHash, err error) {
+func (t *secureTrie) CommitExt(onleaf LeafCallback) (root common.ExtHash, err error) {
 	// Commit the trie to its intermediate node database
 	t.commitPreimages()
 	return t.trie.CommitExt(onleaf)
 }
 
 // commitPreimages writes all the pre-images to the actual disk database
-func (t *SecureTrie) commitPreimages() {
+func (t *secureTrie) commitPreimages() {
 	if len(t.getSecKeyCache()) > 0 {
 		t.trie.db.lock.Lock()
 		for hk, key := range t.secKeyCache {
@@ -194,17 +201,23 @@ func (t *SecureTrie) commitPreimages() {
 	}
 }
 
-func (t *SecureTrie) Hash() common.Hash {
+func (t *secureTrie) Hash() common.Hash {
 	return t.trie.Hash()
 }
 
-func (t *SecureTrie) HashExt() common.ExtHash {
+func (t *secureTrie) HashExt() common.ExtHash {
 	return t.trie.HashExt()
+}
+
+// OpenStorage opens the storage trie of root, with the database and the options
+// of the account trie t.
+func (t *secureTrie) OpenStorage(_ common.Address, root common.ExtHash) (StateTrie, error) {
+	return newSecureStorageTrie(root, t.trie.db, &t.trie.TrieOpts)
 }
 
 // Copy returns a copy of the trie. The copy keeps its own pruning marks, so
 // that the nodes its changes make obsolete are not marked in the original.
-func (t *SecureTrie) Copy() *SecureTrie {
+func (t *secureTrie) Copy() StateTrie {
 	cpy := *t
 	cpy.trie.pruningMarksCache = make(map[common.ExtHash]uint64, len(t.trie.pruningMarksCache))
 	for hash, number := range t.trie.pruningMarksCache {
@@ -215,14 +228,25 @@ func (t *SecureTrie) Copy() *SecureTrie {
 
 // NodeIterator returns an iterator that returns nodes of the underlying trie. Iteration
 // starts at the key after the given start key.
-func (t *SecureTrie) NodeIterator(start []byte) NodeIterator {
+func (t *secureTrie) NodeIterator(start []byte) NodeIterator {
 	return t.trie.NodeIterator(start)
+}
+
+// DiffIterator returns an iterator over the leaves of t that are not in base,
+// in the order of their hashed keys.
+func (t *secureTrie) DiffIterator(base StateTrie) (*Iterator, error) {
+	b, ok := base.(*secureTrie)
+	if !ok {
+		return nil, fmt.Errorf("cannot diff against %T", base)
+	}
+	diff, _ := newDifferenceIterator(b.NodeIterator([]byte{}), t.NodeIterator([]byte{}))
+	return NewIterator(diff), nil
 }
 
 // hashKey returns the hash of key as an ephemeral buffer.
 // The caller must not hold onto the return value because it will become
 // invalid on the next call to hashKey or secKey.
-func (t *SecureTrie) hashKey(key []byte) []byte {
+func (t *secureTrie) hashKey(key []byte) []byte {
 	h := newHasher(nil)
 	h.sha.Reset()
 	h.sha.Write(key)
@@ -234,7 +258,7 @@ func (t *SecureTrie) hashKey(key []byte) []byte {
 // getSecKeyCache returns the current secure key cache, creating a new one if
 // ownership changed (i.e. the current secure trie is a copy of another owning
 // the actual cache).
-func (t *SecureTrie) getSecKeyCache() map[string][]byte {
+func (t *secureTrie) getSecKeyCache() map[string][]byte {
 	if t != t.secKeyCacheOwner {
 		t.secKeyCacheOwner = t
 		t.secKeyCache = make(map[string][]byte)

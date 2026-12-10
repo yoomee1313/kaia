@@ -53,10 +53,6 @@ func TestRedisCache(t *testing.T) {
 
 	getValue := cache.Get(key)
 	assert.Equal(t, bytes.Compare(value, getValue), 0)
-
-	hasValue, ok := cache.Has(key)
-	assert.Equal(t, ok, true)
-	assert.Equal(t, bytes.Compare(value, hasValue), 0)
 }
 
 // TestRedisCache_Set_LargeData check whether redis cache can store an large data (5MB).
@@ -88,10 +84,6 @@ func TestRedisCache_SetAsync(t *testing.T) {
 
 	getValue := cache.Get(key)
 	assert.Equal(t, bytes.Compare(value, getValue), 0)
-
-	hasValue, ok := cache.Has(key)
-	assert.Equal(t, ok, true)
-	assert.Equal(t, bytes.Compare(value, hasValue), 0)
 }
 
 // TestRedisCache_SetAsync_LargeData check whether redis cache can store an large data asynchronously (5MB).
@@ -198,7 +190,7 @@ func TestRedisCache_Timeout(t *testing.T) {
 
 	// wait for server to spawn
 	<-serverReady
-	var cache TrieNodeCache = &RedisCache{redis.NewClient(&redis.Options{
+	var cache trieNodeCache = &redisCache{redis.NewClient(&redis.Options{
 		Addr:         "localhost:11234",
 		DialTimeout:  redisCacheDialTimeout,
 		ReadTimeout:  redisCacheTimeout,
@@ -209,18 +201,13 @@ func TestRedisCache_Timeout(t *testing.T) {
 	key, value := randBytes(32), randBytes(500)
 
 	start := time.Now()
-	redisCache := cache.(*RedisCache) // Because RedisCache.Set writes item asynchronously, use RedisCache.set
+	redisCache := cache.(*redisCache) // Because redisCache.Set writes item asynchronously, use redisCache.set
 	redisCache.Set(key, value)
 	t.Log(time.Since(start))
 	assert.Equal(t, redisCacheTimeout, time.Since(start).Round(redisCacheTimeout/2))
 
 	start = time.Now()
 	_ = cache.Get(key)
-	t.Log(time.Since(start))
-	assert.Equal(t, redisCacheTimeout, time.Since(start).Round(redisCacheTimeout/2))
-
-	start = time.Now()
-	_, _ = cache.Has(key)
 	t.Log(time.Since(start))
 	assert.Equal(t, redisCacheTimeout, time.Since(start).Round(redisCacheTimeout/2))
 }

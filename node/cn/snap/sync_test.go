@@ -155,9 +155,9 @@ type testPeer struct {
 	test          *testing.T
 	remote        *Syncer
 	logger        log.Logger
-	accountTrie   *statedb.Trie
+	accountTrie   *testTrie
 	accountValues entrySlice
-	storageTries  map[common.Hash]*statedb.Trie
+	storageTries  map[common.Hash]*testTrie
 	storageValues map[common.Hash]entrySlice
 
 	accountRequestHandler accountHandlerFunc
@@ -294,18 +294,14 @@ func createAccountRequestResponse(t *testPeer, root common.Hash, origin common.H
 	// Unless we send the entire trie, we need to supply proofs
 	// Actually, we need to supply proofs either way! This seems to be an implementation
 	// quirk in go-ethereum
-	proof := NewNodeSet()
-	if err := t.accountTrie.Prove(origin[:], 0, proof); err != nil {
-		t.logger.Error("Could not prove inexistence of origin", "origin", origin, "error", err)
-	}
+	edges := [][]byte{origin[:]}
 	if len(keys) > 0 {
-		lastK := (keys[len(keys)-1])[:]
-		if err := t.accountTrie.Prove(lastK, 0, proof); err != nil {
-			t.logger.Error("Could not prove last item", "error", err)
-		}
+		edges = append(edges, keys[len(keys)-1][:])
 	}
-	for _, blob := range proof.NodeList() {
-		proofs = append(proofs, blob)
+	if proof, err := t.accountTrie.Prove(edges...); err != nil {
+		t.logger.Error("Could not prove account range", "origin", origin, "error", err)
+	} else {
+		proofs = append(proofs, proof...)
 	}
 	return keys, vals, proofs
 }
@@ -374,23 +370,19 @@ func createStorageRequestResponse(t *testPeer, root common.Hash, accounts []comm
 		if originHash != (common.Hash{}) || (abort && len(keys) > 0) {
 			// If we're aborting, we need to prove the first and last item
 			// This terminates the response (and thus the loop)
-			proof := NewNodeSet()
 			stTrie := t.storageTries[account]
 
 			// Here's a potential gotcha: when constructing the proof, we cannot
 			// use the 'origin' slice directly, but must use the full 32-byte
 			// hash form.
-			if err := stTrie.Prove(originHash[:], 0, proof); err != nil {
-				t.logger.Error("Could not prove inexistence of origin", "origin", originHash, "error", err)
-			}
+			edges := [][]byte{originHash[:]}
 			if len(keys) > 0 {
-				lastK := (keys[len(keys)-1])[:]
-				if err := stTrie.Prove(lastK, 0, proof); err != nil {
-					t.logger.Error("Could not prove last item", "error", err)
-				}
+				edges = append(edges, keys[len(keys)-1][:])
 			}
-			for _, blob := range proof.NodeList() {
-				proofs = append(proofs, blob)
+			if proof, err := stTrie.Prove(edges...); err != nil {
+				t.logger.Error("Could not prove storage range", "origin", originHash, "error", err)
+			} else {
+				proofs = append(proofs, proof...)
 			}
 			break
 		}
@@ -432,24 +424,19 @@ func createStorageRequestResponseAlwaysProve(t *testPeer, root common.Hash, acco
 		if exit {
 			// If we're aborting, we need to prove the first and last item
 			// This terminates the response (and thus the loop)
-			proof := NewNodeSet()
 			stTrie := t.storageTries[account]
 
 			// Here's a potential gotcha: when constructing the proof, we cannot
 			// use the 'origin' slice directly, but must use the full 32-byte
 			// hash form.
-			if err := stTrie.Prove(origin[:], 0, proof); err != nil {
-				t.logger.Error("Could not prove inexistence of origin", "origin", origin,
-					"error", err)
-			}
+			edges := [][]byte{origin[:]}
 			if len(keys) > 0 {
-				lastK := (keys[len(keys)-1])[:]
-				if err := stTrie.Prove(lastK, 0, proof); err != nil {
-					t.logger.Error("Could not prove last item", "error", err)
-				}
+				edges = append(edges, keys[len(keys)-1][:])
 			}
-			for _, blob := range proof.NodeList() {
-				proofs = append(proofs, blob)
+			if proof, err := stTrie.Prove(edges...); err != nil {
+				t.logger.Error("Could not prove storage range", "origin", origin, "error", err)
+			} else {
+				proofs = append(proofs, proof...)
 			}
 			break
 		}
@@ -615,24 +602,22 @@ func TestSyncBloatedProof(t *testing.T) {
 			vals = append(vals, entry.v)
 		}
 		// The proofs
-		proof := NewNodeSet()
-		if err := t.accountTrie.Prove(origin[:], 0, proof); err != nil {
-			t.logger.Error("Could not prove origin", "origin", origin, "error", err)
-		}
+		proved := [][]byte{origin[:]}
 		// The bloat: add proof of every single element
 		for _, entry := range t.accountValues {
-			if err := t.accountTrie.Prove(entry.k, 0, proof); err != nil {
-				t.logger.Error("Could not prove item", "error", err)
-			}
+			proved = append(proved, entry.k)
+		}
+		proof, err := t.accountTrie.Prove(proved...)
+		if err != nil {
+			t.logger.Error("Could not prove items", "origin", origin, "error", err)
+			return err
 		}
 		// And remove one item from the elements
 		if len(keys) > 2 {
 			keys = append(keys[:1], keys[2:]...)
 			vals = append(vals[:1], vals[2:]...)
 		}
-		for _, blob := range proof.NodeList() {
-			proofs = append(proofs, blob)
-		}
+		proofs = append(proofs, proof...)
 		if err := t.remote.OnAccounts(t, requestId, keys, vals, proofs); err != nil {
 			t.logger.Info("remote error on delivery (as expected)", "error", err)
 			t.term()
@@ -648,7 +633,7 @@ func TestSyncBloatedProof(t *testing.T) {
 
 func setupSyncer(peers ...*testPeer) *Syncer {
 	stateDb := database.NewMemoryDBManager()
-	syncer := NewSyncer(stateDb)
+	syncer := NewSyncer(stateDb, statedb.NewDatabase(stateDb, nil), nil)
 	for _, peer := range peers {
 		syncer.Register(peer)
 		peer.remote = syncer
@@ -1411,10 +1396,42 @@ func getCodeByHash(hash common.Hash) []byte {
 	return nil
 }
 
+// testTrie is a trie on disk. The peers share it, so each call opens it.
+type testTrie struct {
+	db   *statedb.Database
+	root common.Hash
+}
+
+func newTestTrie(db database.DBManager, trie *statedb.TrieBuilder) *testTrie {
+	root, _, err := trie.Commit()
+	if err != nil {
+		panic(err)
+	}
+	return &testTrie{db: statedb.NewDatabase(db, nil), root: root}
+}
+
+func (t *testTrie) Hash() common.Hash { return t.root }
+
+func (t *testTrie) TryGetNode(path []byte) ([]byte, int, error) {
+	tr, err := t.db.OpenAccountTrie(t.root, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return tr.TryGetNode(path)
+}
+
+func (t *testTrie) Prove(hashes ...[]byte) ([][]byte, error) {
+	tr, err := t.db.OpenAccountTrie(t.root, nil)
+	if err != nil {
+		return nil, err
+	}
+	return tr.Prove(hashes...)
+}
+
 // makeAccountTrieNoStorage spits out a trie, along with the leafs
-func makeAccountTrieNoStorage(n int) (*statedb.Trie, entrySlice) {
-	db := statedb.NewDatabase(database.NewMemoryDBManager())
-	accTrie, _ := statedb.NewTrie(common.Hash{}, db, nil)
+func makeAccountTrieNoStorage(n int) (*testTrie, entrySlice) {
+	db := database.NewMemoryDBManager()
+	accTrie := statedb.NewTrieBuilder(db)
 	var entries entrySlice
 	for i := uint64(1); i <= uint64(n); i++ {
 		acc, _ := genExternallyOwnedAccount(i, big.NewInt(int64(i)))
@@ -1426,20 +1443,19 @@ func makeAccountTrieNoStorage(n int) (*statedb.Trie, entrySlice) {
 		entries = append(entries, elem)
 	}
 	sort.Sort(entries)
-	accTrie.Commit(nil)
-	return accTrie, entries
+	return newTestTrie(db, accTrie), entries
 }
 
 // makeBoundaryAccountTrie constructs an account trie. Instead of filling
 // accounts normally, this function will fill a few accounts which have
 // boundary hash.
-func makeBoundaryAccountTrie(n int) (*statedb.Trie, entrySlice) {
+func makeBoundaryAccountTrie(n int) (*testTrie, entrySlice) {
 	var (
 		entries    entrySlice
 		boundaries []common.Hash
 
-		db      = statedb.NewDatabase(database.NewMemoryDBManager())
-		trie, _ = statedb.NewTrie(common.Hash{}, db, nil)
+		db   = database.NewMemoryDBManager()
+		trie = statedb.NewTrieBuilder(db)
 	)
 	// Initialize boundaries
 	var next common.Hash
@@ -1476,18 +1492,17 @@ func makeBoundaryAccountTrie(n int) (*statedb.Trie, entrySlice) {
 		entries = append(entries, elem)
 	}
 	sort.Sort(entries)
-	trie.Commit(nil)
-	return trie, entries
+	return newTestTrie(db, trie), entries
 }
 
 // makeAccountTrieWithStorageWithUniqueStorage creates an account trie where each accounts
 // has a unique storage set.
-func makeAccountTrieWithStorageWithUniqueStorage(accounts, slots int, code bool) (*statedb.Trie, entrySlice, map[common.Hash]*statedb.Trie, map[common.Hash]entrySlice) {
+func makeAccountTrieWithStorageWithUniqueStorage(accounts, slots int, code bool) (*testTrie, entrySlice, map[common.Hash]*testTrie, map[common.Hash]entrySlice) {
 	var (
-		db             = statedb.NewDatabase(database.NewMemoryDBManager())
-		accTrie, _     = statedb.NewTrie(common.Hash{}, db, nil)
+		db             = database.NewMemoryDBManager()
+		accTrie        = statedb.NewTrieBuilder(db)
 		entries        entrySlice
-		storageTries   = make(map[common.Hash]*statedb.Trie)
+		storageTries   = make(map[common.Hash]*testTrie)
 		storageEntries = make(map[common.Hash]entrySlice)
 	)
 	// Create n accounts in the trie
@@ -1500,7 +1515,6 @@ func makeAccountTrieWithStorageWithUniqueStorage(accounts, slots int, code bool)
 		// Create a storage trie
 		stTrie, stEntries := makeStorageTrieWithSeed(uint64(slots), i, db)
 		stRoot := stTrie.Hash()
-		stTrie.Commit(nil)
 		acc, _ := genSmartContractAccount(i, big.NewInt(int64(i)), stRoot, codehash)
 		serializer := account.NewAccountSerializerWithAccount(acc)
 		value, _ := rlp.EncodeToBytes(serializer)
@@ -1513,22 +1527,21 @@ func makeAccountTrieWithStorageWithUniqueStorage(accounts, slots int, code bool)
 	}
 	sort.Sort(entries)
 
-	accTrie.Commit(nil)
-	return accTrie, entries, storageTries, storageEntries
+	return newTestTrie(db, accTrie), entries, storageTries, storageEntries
 }
 
 // makeAccountTrieWithStorage spits out a trie, along with the leafs
-func makeAccountTrieWithStorage(accounts, slots int, code, boundary bool, uneven bool) (*statedb.Trie, entrySlice, map[common.Hash]*statedb.Trie, map[common.Hash]entrySlice) {
+func makeAccountTrieWithStorage(accounts, slots int, code, boundary bool, uneven bool) (*testTrie, entrySlice, map[common.Hash]*testTrie, map[common.Hash]entrySlice) {
 	var (
-		db             = statedb.NewDatabase(database.NewMemoryDBManager())
-		accTrie, _     = statedb.NewTrie(common.Hash{}, db, nil)
+		db             = database.NewMemoryDBManager()
+		accTrie        = statedb.NewTrieBuilder(db)
 		entries        entrySlice
-		storageTries   = make(map[common.Hash]*statedb.Trie)
+		storageTries   = make(map[common.Hash]*testTrie)
 		storageEntries = make(map[common.Hash]entrySlice)
 	)
 	// Make a storage trie which we reuse for the whole lot
 	var (
-		stTrie    *statedb.Trie
+		stTrie    *testTrie
 		stEntries entrySlice
 	)
 	if boundary {
@@ -1558,17 +1571,15 @@ func makeAccountTrieWithStorage(accounts, slots int, code, boundary bool, uneven
 		storageEntries[common.BytesToHash(key)] = stEntries
 	}
 	sort.Sort(entries)
-	stTrie.Commit(nil)
-	accTrie.Commit(nil)
-	return accTrie, entries, storageTries, storageEntries
+	return newTestTrie(db, accTrie), entries, storageTries, storageEntries
 }
 
 // makeUnevenStorageTrie constructs a storage tries will states distributed in
 // different range unevenly.
-func makeUnevenStorageTrie(slots int, db *statedb.Database) (*statedb.Trie, entrySlice) {
+func makeUnevenStorageTrie(slots int, db database.DBManager) (*testTrie, entrySlice) {
 	var (
 		entries entrySlice
-		trie, _ = statedb.NewTrie(types.EmptyRootHash, db, nil)
+		trie    = statedb.NewTrieBuilder(db)
 		chosen  = make(map[byte]struct{})
 	)
 	for range 3 {
@@ -1591,15 +1602,14 @@ func makeUnevenStorageTrie(slots int, db *statedb.Database) (*statedb.Trie, entr
 		}
 	}
 	sort.Sort(entries)
-	trie.Commit(nil)
-	return trie, entries
+	return newTestTrie(db, trie), entries
 }
 
 // makeStorageTrieWithSeed fills a storage trie with n items, returning the
-// not-yet-committed trie and the sorted entries. The seeds can be used to ensure
+// trie and the sorted entries. The seeds can be used to ensure
 // that tries are unique.
-func makeStorageTrieWithSeed(n, seed uint64, db *statedb.Database) (*statedb.Trie, entrySlice) {
-	trie, _ := statedb.NewTrie(common.Hash{}, db, nil)
+func makeStorageTrieWithSeed(n, seed uint64, db database.DBManager) (*testTrie, entrySlice) {
+	trie := statedb.NewTrieBuilder(db)
 	var entries entrySlice
 	for i := uint64(1); i <= n; i++ {
 		// store 'x' at slot 'x'
@@ -1614,18 +1624,17 @@ func makeStorageTrieWithSeed(n, seed uint64, db *statedb.Database) (*statedb.Tri
 		entries = append(entries, elem)
 	}
 	sort.Sort(entries)
-	trie.Commit(nil)
-	return trie, entries
+	return newTestTrie(db, trie), entries
 }
 
 // makeBoundaryStorageTrie constructs a storage trie. Instead of filling
 // storage slots normally, this function will fill a few slots which have
 // boundary hash.
-func makeBoundaryStorageTrie(n int, db *statedb.Database) (*statedb.Trie, entrySlice) {
+func makeBoundaryStorageTrie(n int, db database.DBManager) (*testTrie, entrySlice) {
 	var (
 		entries    entrySlice
 		boundaries []common.Hash
-		trie, _    = statedb.NewTrie(common.Hash{}, db, nil)
+		trie       = statedb.NewTrieBuilder(db)
 	)
 	// Initialize boundaries
 	var next common.Hash
@@ -1665,14 +1674,13 @@ func makeBoundaryStorageTrie(n int, db *statedb.Database) (*statedb.Trie, entryS
 		entries = append(entries, elem)
 	}
 	sort.Sort(entries)
-	trie.Commit(nil)
-	return trie, entries
+	return newTestTrie(db, trie), entries
 }
 
 func verifyTrie(db database.DBManager, root common.Hash, t *testing.T) {
 	t.Helper()
-	triedb := statedb.NewDatabase(db)
-	accTrie, err := statedb.NewTrie(root, triedb, nil)
+	triedb := statedb.NewDatabase(db, nil)
+	accTrie, err := triedb.OpenAccountTrie(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1687,7 +1695,7 @@ func verifyTrie(db database.DBManager, root common.Hash, t *testing.T) {
 		pacc := account.GetProgramAccount(acc)
 		accounts++
 		if pacc != nil && pacc.GetStorageRoot().Unextend() != types.EmptyRootHash {
-			storeTrie, err := statedb.NewSecureStorageTrie(pacc.GetStorageRoot(), triedb, nil)
+			storeTrie, err := triedb.OpenStorageTrie(pacc.GetStorageRoot())
 			if err != nil {
 				t.Fatal(err)
 			}

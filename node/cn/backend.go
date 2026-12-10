@@ -69,11 +69,16 @@ import (
 	"github.com/kaiachain/kaia/node/cn/tracers"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work"
 )
 
-var errCNLightSync = errors.New("can't run cn.CN in light sync mode")
+var (
+	errCNLightSync      = errors.New("can't run cn.CN in light sync mode")
+	errFlatTrieSnapshot = errors.New("the flat trie does not support the state snapshot")
+)
 
 //go:generate mockgen -destination=./mocks/lesserver_mock.go -package=mocks github.com/kaiachain/kaia/node/cn LesServer
 type LesServer interface {
@@ -136,6 +141,8 @@ type CN struct {
 
 	// DB interfaces
 	chainDB database.DBManager // Block chain database
+	trieDB  *statedb.Database
+	snaps   *snapshot.Tree // nil if the snapshot is disabled
 
 	eventMux       *event.TypeMux
 	engine         consensus.Engine
@@ -230,6 +237,9 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	if err := checkSyncMode(config); err != nil {
 		return nil, err
 	}
+	if config.UseFlatTrie && config.SnapshotCacheSize > 0 {
+		return nil, errFlatTrieSnapshot
+	}
 
 	chainDB := CreateDB(ctx, config, "chaindata")
 
@@ -277,47 +287,49 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 		}
 	}
 	var (
-		sealer      = engine.NewSealer(chainConfig, ctx.NodeKey())
-		vmConfig    = config.getVMConfig()
-		cacheConfig = &blockchain.CacheConfig{
+		sealer   = engine.NewSealer(chainConfig, ctx.NodeKey())
+		vmConfig = config.getVMConfig()
+		bcConfig = &blockchain.Config{
+			SenderTxHashIndexing:     config.SenderTxHashIndexing,
+			KES:                      config.KES,
+			NumFetcherPrefetchWorker: config.NumFetcherPrefetchWorker,
+			UseSnapshotForPrefetch:   config.UseSnapshotForPrefetch,
+		}
+	)
+
+	cn.trieDB = statedb.NewDatabase(chainDB, &statedb.Config{
+		TrieNodeCacheConfig: &config.TrieNodeCacheConfig,
+		Retention: statedb.RetentionConfig{
 			ArchiveMode:          config.NoPruning,
 			CacheSize:            config.TrieCacheSize,
 			BlockInterval:        config.TrieBlockInterval,
 			TriesInMemory:        config.TriesInMemory,
+			LivePruning:          config.LivePruning,
 			LivePruningRetention: config.LivePruningRetention,
-			TrieNodeCacheConfig:  &config.TrieNodeCacheConfig,
-			KES:                  config.KES,
-			SenderTxHashIndexing: config.SenderTxHashIndexing,
-			SnapshotCacheSize:    config.SnapshotCacheSize,
-			SnapshotAsyncGen:     config.SnapshotAsyncGen,
-		}
-	)
-
-	bc, err := blockchain.NewBlockChain(chainDB, cacheConfig, cn.chainConfig, sealer, vmConfig)
+		},
+	})
+	if config.SnapshotCacheSize > 0 {
+		cn.snaps = snapshot.New(chainDB, cn.trieDB, config.SnapshotCacheSize)
+	}
+	bc, err := blockchain.NewBlockChainWithStores(chainDB, cn.trieDB, cn.snaps, bcConfig, cn.chainConfig, sealer, vmConfig)
 	if err != nil {
 		return nil, err
 	}
-	bc.SetCanonicalBlock(config.StartBlockNumber)
-
-	// Write the live pruning flag to database if the node is started for the first time
-	if config.LivePruning && !chainDB.ReadPruningEnabled() {
-		if bc.CurrentBlock().NumberU64() > 0 {
-			return nil, errors.New("cannot enable live pruning after chain has advanced")
+	head := bc.CurrentBlock().Header()
+	if err := cn.trieDB.Start(head.Number.Uint64()); err != nil {
+		return nil, err
+	}
+	if cn.snaps != nil {
+		cn.snaps.Open(head.Root, head.Number.Uint64(), config.SnapshotAsyncGen)
+	}
+	if m := cn.trieDB.MigrationStatus(); m.InProgress {
+		if header := bc.GetHeaderByNumber(m.BlockNumber); header == nil {
+			logger.Error("Failed to get the block of the state migration", "blockNumber", m.BlockNumber)
+		} else if err := cn.trieDB.ResumeMigration(header.Root); err != nil {
+			logger.Error("Failed to resume the state migration", "err", err)
 		}
-		logger.Info("Writing live pruning flag to database")
-		chainDB.WritePruningEnabled()
 	}
-
-	// Live pruning is enabled according to the flag in database
-	// regardless of the command line flag --state.live-pruning
-	// But live pruning is disabled when --state.live-pruning-retention=0
-	if chainDB.ReadPruningEnabled() && config.LivePruningRetention != 0 {
-		logger.Info("Live pruning is enabled", "retention", config.LivePruningRetention)
-	} else if !chainDB.ReadPruningEnabled() {
-		logger.Info("Live pruning is disabled because flag not stored in database")
-	} else if config.LivePruningRetention == 0 {
-		logger.Info("Live pruning is disabled because retention is set to zero")
-	}
+	bc.SetCanonicalBlock(config.StartBlockNumber)
 
 	cn.blockchain = bc
 
@@ -362,12 +374,12 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	cn.txPool = blockchain.NewTxPool(config.TxPool, cn.chainConfig, bc, mGov)
 
 	// Permit the downloader to use the trie cache allowance during fast sync
-	cacheLimit := cacheConfig.TrieNodeCacheConfig.LocalCacheSizeMiB
+	cacheLimit := config.TrieNodeCacheConfig.LocalCacheSizeMiB
 	handler, ok := cn.engine.(consensus.Handler)
 	if !ok {
 		return nil, errUnsupportedEnginePolicy
 	}
-	if cn.protocolManager, err = NewProtocolManager(cn.chainConfig, config.SyncMode, config.NetworkId, cn.eventMux, cn.txPool, handler, cn.blockchain, chainDB, cacheLimit, ctx.NodeType(), config, cn.stakingModule); err != nil {
+	if cn.protocolManager, err = NewProtocolManager(cn.chainConfig, config.SyncMode, config.NetworkId, cn.eventMux, cn.txPool, handler, cn.blockchain, chainDB, cn.trieDB, cn.snaps, cacheLimit, ctx.NodeType(), config, cn.stakingModule); err != nil {
 		return nil, err
 	}
 
@@ -683,9 +695,14 @@ func CreateDB(ctx *node.ServiceContext, config *Config, name string) database.DB
 		LevelDBCacheSize: config.LevelDBCacheSize, LevelDBCompression: config.LevelDBCompression,
 		PebbleDBCacheSize: config.PebbleDBCacheSize, OpenFilesLimit: database.GetOpenFilesLimit(),
 		LevelDBBufferPool: config.LevelDBBufferPool, EnableDBPerfMetrics: config.EnableDBPerfMetrics, RocksDBConfig: &config.RocksDBConfig, DynamoDBConfig: &config.DynamoDBConfig,
-		UseFlatTrie: config.UseFlatTrie,
 	}
-	return ctx.OpenDatabase(dbc)
+	dbm := ctx.OpenDatabase(dbc)
+	if config.UseFlatTrie {
+		if err := statedb.OpenFlatTrie(dbm); err != nil {
+			logger.Crit("Failed to open the flat trie", "err", err)
+		}
+	}
+	return dbm
 }
 
 // APIs returns the collection of RPC services the ethereum package offers.
@@ -957,6 +974,17 @@ func (s *CN) Stop() error {
 	s.txPool.Stop()
 	s.miner.Close()
 	s.blockchain.Stop()
+	head := s.blockchain.CurrentBlock()
+	var snapBase common.Hash
+	if s.snaps != nil {
+		var err error
+		if snapBase, err = s.snaps.Journal(head.Root()); err != nil {
+			logger.Error("Failed to journal state snapshot", "err", err)
+		}
+		s.snaps.Release()
+	}
+	s.trieDB.Stop(head.NumberU64(), head.Root(), snapBase)
+	s.trieDB.Close()
 	s.chainDB.Close()
 	s.eventMux.Stop()
 

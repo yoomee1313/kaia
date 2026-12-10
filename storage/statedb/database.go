@@ -27,10 +27,14 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/erigontech/erigon-lib/kaiatrie"
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/common/lru"
 	"github.com/kaiachain/kaia/common/prque"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/rlp"
@@ -67,39 +71,35 @@ var (
 
 	// metric of total node number
 	memcacheNodesGauge = metrics.NewRegisteredGauge("trie/memcache/nodes", nil)
-
-	// metrics of the states kept in memory
-	trieDBNodesSizeBytesGauge = metrics.NewRegisteredGauge("klay/triedb/nodessizebytes", nil)
-	trieDBPreimagesSizeGauge  = metrics.NewRegisteredGauge("klay/triedb/preimagessizebytes", nil)
 )
 
 // commitResultChSizeLimit limits the size of channel used for commitResult.
 const commitResultChSizeLimit = 100 * 10000
 
-// AutoScaling is for auto-scaling cache size. If cacheSize is set to this value,
+// autoScaling is for auto-scaling cache size. If cacheSize is set to this value,
 // cache size is set scaling to physical memory
-const AutoScaling = -1
+const autoScaling = -1
 
-type DatabaseReader interface {
-	// Get retrieves the value associated with key from the database.
-	Get(key []byte) (value []byte, err error)
-
-	// Has retrieves whether a key is present in the database.
-	Has(key []byte) (bool, error)
+// Config is the configuration of a Database.
+type Config struct {
+	TrieNodeCacheConfig *TrieNodeCacheConfig // the cache of the trie nodes read from disk; nil for none
+	Retention           RetentionConfig      // how the states committed by CommitState are kept
 }
 
 // Database is an intermediate write layer between the trie data structures and
 // the disk database. The aim is to accumulate trie writes in-memory and only
 // periodically flush a couple tries to disk, garbage collecting the remainder.
 type Database struct {
-	diskDB database.DBManager // Persistent storage for matured trie nodes
+	tables    map[database.TableID]table // Tables of the state, by tableIDs
+	migration *migration                 // Shared by the Databases on the same disk database
+	flat      *kaiatrie.DomainsManager   // Flat trie of the disk database, nil if it has none
 
 	nodes  map[common.ExtHash]*cachedNode // Data and references relationships of a trie node
 	oldest common.ExtHash                 // Oldest tracked node, flush-list head
 	newest common.ExtHash                 // Newest tracked node, flush-list tail
 
 	preimages    map[common.Hash][]byte // Preimages of nodes from the secure trie
-	pruningMarks []database.PruningMark // Trie node pruning marks from the pruning trie
+	pruningMarks []pruningMark          // Trie node pruning marks from the pruning trie
 
 	gctime  time.Duration      // Time spent on garbage collection since last commit
 	gcnodes uint64             // Nodes garbage collected since last commit
@@ -115,47 +115,20 @@ type Database struct {
 
 	lock sync.RWMutex
 
-	trieNodeCache                TrieNodeCache        // GC friendly memory cache of trie node RLPs
-	trieNodeCacheConfig          *TrieNodeCacheConfig // Configuration of trieNodeCache
-	savingTrieNodeCacheTriggered bool                 // Whether saving trie node cache has been triggered or not
+	trieNodeCache       trieNodeCache        // GC friendly memory cache of trie node RLPs
+	trieNodeCacheConfig *TrieNodeCacheConfig // Configuration of trieNodeCache
+	savingTrieNodeCache atomic.Bool          // Whether the trie node cache is being saved to file
 
-	// Set by Start
+	code codeCache // Contract codes read from disk and their sizes
+
 	retention RetentionConfig     // How the states committed by CommitState are kept
-	inMemory  *prque.Prque        // The states kept in memory, the oldest first
-	chGC      chan committedState // Delivers the states kept in memory to gcLoop
-	chPrune   chan uint64         // Delivers the blocks whose states are written to disk to pruneLoop
-	quit      chan struct{}       // Closed by Stop
-	wg        sync.WaitGroup      // The loops started by Start
-}
+	inMemory  *prque.Prque        // The roots of the states kept in memory, by block number
+	chGC      chan committedState // The states committed to memory, to gcLoop
+	chPrune   chan uint64         // The blocks whose state was written to disk, to pruneLoop
+	quit      chan struct{}       // Stops the loops Start started; nil unless started
+	wg        sync.WaitGroup      // The loops Start started
 
-// RetentionConfig is how the states committed to memory are kept: when they
-// are written to disk, and when the trie nodes they made obsolete are deleted.
-type RetentionConfig struct {
-	ArchiveMode          bool   // Every state is written to disk at once and none is kept in memory
-	CacheSize            int    // MiB of trie nodes in memory before the matured ones are written to disk
-	BlockInterval        uint   // The state of every BlockInterval-th block is written to disk
-	TriesInMemory        uint64 // The number of recent states kept in memory
-	LivePruningRetention uint64 // Blocks before the nodes a state made obsolete are deleted. If zero, they are not deleted
-}
-
-// committedState is the state of a block.
-type committedState struct {
-	root   common.Hash
-	number uint64
-}
-
-// rawNode is a simple binary blob used to differentiate between collapsed trie
-// nodes and already encoded RLP binary blobs (while at the same time store them
-// in the same cache fields).
-type rawNode []byte
-
-func (n rawNode) canUnload(uint16, uint16) bool { panic("this should never end up in a live trie") }
-func (n rawNode) cache() (hashNode, bool)       { panic("this should never end up in a live trie") }
-func (n rawNode) fstring(ind string) string     { panic("this should never end up in a live trie") }
-func (n rawNode) lenEncoded() uint16            { panic("this should never end up in a live trie") }
-func (n rawNode) EncodeRLP(w io.Writer) error {
-	_, err := w.Write([]byte(n))
-	return err
+	commitMu sync.Mutex // Held while a state is committed, and while the migration starts
 }
 
 // rawFullNode represents only the useful data content of a full node, with the
@@ -163,10 +136,9 @@ func (n rawNode) EncodeRLP(w io.Writer) error {
 // the same RLP encoding as the original parent.
 type rawFullNode [17]node
 
-func (n rawFullNode) canUnload(uint16, uint16) bool { panic("this should never end up in a live trie") }
-func (n rawFullNode) cache() (hashNode, bool)       { panic("this should never end up in a live trie") }
-func (n rawFullNode) fstring(ind string) string     { panic("this should never end up in a live trie") }
-func (n rawFullNode) lenEncoded() uint16            { panic("this should never end up in a live trie") }
+func (n rawFullNode) cache() (hashNode, bool)   { panic("this should never end up in a live trie") }
+func (n rawFullNode) fstring(ind string) string { panic("this should never end up in a live trie") }
+func (n rawFullNode) lenEncoded() uint16        { panic("this should never end up in a live trie") }
 
 func (n rawFullNode) EncodeRLP(w io.Writer) error {
 	var nodes [17]node
@@ -189,9 +161,6 @@ type rawShortNode struct {
 	Val node
 }
 
-func (n rawShortNode) canUnload(uint16, uint16) bool {
-	panic("this should never end up in a live trie")
-}
 func (n rawShortNode) cache() (hashNode, bool)   { panic("this should never end up in a live trie") }
 func (n rawShortNode) fstring(ind string) string { panic("this should never end up in a live trie") }
 func (n rawShortNode) lenEncoded() uint16        { panic("this should never end up in a live trie") }
@@ -199,8 +168,7 @@ func (n rawShortNode) lenEncoded() uint16        { panic("this should never end 
 // cachedNode is all the information we know about a single cached trie node
 // in the memory database write layer.
 type cachedNode struct {
-	node node // Cached collapsed trie node, or raw rlp data
-	// TODO-Kaia: need to change data type of this if we increase the code size limit
+	node node   // Cached collapsed trie node
 	size uint16 // Byte size of the useful cached data
 
 	parents  uint64                    // Number of live nodes referencing this one
@@ -210,21 +178,14 @@ type cachedNode struct {
 	flushNext common.ExtHash // Next node in the flush-list
 }
 
-// rlp returns the raw rlp encoded blob of the cached trie node, either directly
-// from the cache, or by regenerating it from the collapsed node.
+// rlp returns the raw rlp encoded blob of the cached trie node, regenerating it
+// from the collapsed node.
 func (n *cachedNode) rlp() []byte {
-	if node, ok := n.node.(rawNode); ok {
-		return node
-	}
 	return nodeToBytes(n.node)
 }
 
-// obj returns the decoded and expanded trie node, either directly from the cache,
-// or by regenerating it from the rlp encoded blob.
+// obj returns the expanded trie node, regenerating it from the collapsed node.
 func (n *cachedNode) obj(hash common.ExtHash) node {
-	if node, ok := n.node.(rawNode); ok {
-		return mustDecodeNode(hash[:], node)
-	}
 	return expandNode(hash[:], n.node)
 }
 
@@ -235,9 +196,7 @@ func (n *cachedNode) childs() []common.ExtHash {
 	for child := range n.children {
 		children = append(children, child)
 	}
-	if _, ok := n.node.(rawNode); !ok {
-		gatherChildren(n.node, &children)
-	}
+	gatherChildren(n.node, &children)
 	return children
 }
 
@@ -255,7 +214,7 @@ func gatherChildren(n node, children *[]common.ExtHash) {
 	case hashNode:
 		*children = append(*children, common.BytesToExtHash(n))
 
-	case valueNode, nil, rawNode:
+	case valueNode, nil:
 
 	default:
 		panic(fmt.Sprintf("unknown node type: %T", n))
@@ -280,7 +239,7 @@ func simplifyNode(n node) node {
 		}
 		return node
 
-	case valueNode, hashNode, rawNode:
+	case valueNode, hashNode:
 		return n
 
 	default:
@@ -325,38 +284,30 @@ func expandNode(hash hashNode, n node) node {
 }
 
 // NewDatabase creates a new trie database to store ephemeral trie content before
-// its written out to disk or garbage collected.
-func NewDatabase(diskDB database.DBManager) *Database {
-	return NewDatabaseWithNewCache(diskDB, GetEmptyTrieNodeCacheConfig())
-}
-
-// NewDatabaseWithNewCache creates a new trie database to store ephemeral trie content
-// before its written out to disk or garbage collected. It also acts as a read cache
-// for nodes loaded from disk.
-func NewDatabaseWithNewCache(diskDB database.DBManager, cacheConfig *TrieNodeCacheConfig) *Database {
-	trieNodeCache, err := NewTrieNodeCache(cacheConfig)
-	if err != nil {
-		logger.Error("Invalid trie node cache config", "err", err, "config", cacheConfig)
+// its written out to disk or garbage collected. It also acts as a read cache for
+// nodes loaded from disk, if config has a trie node cache. A nil config is for a
+// database that is not started. The flat trie, if any, must be open already.
+func NewDatabase(diskDB database.DBManager, config *Config) *Database {
+	if config == nil {
+		config = &Config{}
+	}
+	var cache trieNodeCache
+	if config.TrieNodeCacheConfig != nil {
+		var err error
+		if cache, err = newTrieNodeCache(config.TrieNodeCacheConfig); err != nil {
+			logger.Error("Invalid trie node cache config", "err", err, "config", config.TrieNodeCacheConfig)
+		}
 	}
 
 	return &Database{
-		diskDB:              diskDB,
+		tables:              openTables(diskDB),
+		migration:           migrationOf(diskDB),
+		flat:                flatTrie(diskDB),
 		nodes:               map[common.ExtHash]*cachedNode{{}: {}},
 		preimages:           make(map[common.Hash][]byte),
-		trieNodeCache:       trieNodeCache,
-		trieNodeCacheConfig: cacheConfig,
-	}
-}
-
-// NewDatabaseWithExistingCache creates a new trie database to store ephemeral trie content
-// before its written out to disk or garbage collected. It also acts as a read cache
-// for nodes loaded from disk.
-func NewDatabaseWithExistingCache(diskDB database.DBManager, cache TrieNodeCache) *Database {
-	return &Database{
-		diskDB:        diskDB,
-		nodes:         map[common.ExtHash]*cachedNode{{}: {}},
-		preimages:     make(map[common.Hash][]byte),
-		trieNodeCache: cache,
+		trieNodeCache:       cache,
+		trieNodeCacheConfig: config.TrieNodeCacheConfig,
+		retention:           config.Retention,
 	}
 }
 
@@ -374,42 +325,27 @@ func getTrieNodeCacheSizeMiB() int {
 	}
 }
 
-// DiskDB retrieves the persistent database backing the trie database.
-func (db *Database) DiskDB() database.DBManager {
-	return db.diskDB
+// Isolated returns a new trie database on the tables and the trie node cache of
+// db, with no trie node in memory. The tries committed to its memory stay out of
+// db, but what it writes to disk, as by Commit and WriteCode, and the flat trie
+// are shared with db.
+func (db *Database) Isolated() *Database {
+	return &Database{
+		tables:        db.tables,
+		migration:     db.migration,
+		flat:          db.flat,
+		nodes:         map[common.ExtHash]*cachedNode{{}: {}},
+		preimages:     make(map[common.Hash][]byte),
+		trieNodeCache: db.trieNodeCache,
+	}
 }
 
-// TrieNodeCache retrieves the trieNodeCache of the trie database.
-func (db *Database) TrieNodeCache() TrieNodeCache {
-	return db.trieNodeCache
-}
-
-// GetTrieNodeCacheConfig returns the configuration of TrieNodeCache.
-func (db *Database) GetTrieNodeCacheConfig() *TrieNodeCacheConfig {
-	return db.trieNodeCacheConfig
-}
-
-// GetTrieNodeLocalCacheByteLimit returns the byte size of trie node cache.
-func (db *Database) GetTrieNodeLocalCacheByteLimit() uint64 {
-	return uint64(db.trieNodeCacheConfig.LocalCacheSizeMiB) * 1024 * 1024
-}
-
-// RLockGCCachedNode locks the GC lock of CachedNode.
-func (db *Database) RLockGCCachedNode() {
-	db.gcLock.RLock()
-}
-
-// RUnlockGCCachedNode unlocks the GC lock of CachedNode.
-func (db *Database) RUnlockGCCachedNode() {
-	db.gcLock.RUnlock()
-}
-
-// NodeChildren retrieves the children of the given hash trie
-func (db *Database) NodeChildren(hash common.ExtHash) ([]common.ExtHash, error) {
+// nodeChildren retrieves the children of the given hash trie
+func (db *Database) nodeChildren(hash common.ExtHash) ([]common.ExtHash, error) {
 	childrenHash := make([]common.ExtHash, 0, 16)
 
 	if common.EmptyExtHash(hash) {
-		return childrenHash, ErrZeroHashNode
+		return childrenHash, errZeroHashNode
 	}
 
 	n, _ := db.node(hash)
@@ -493,7 +429,7 @@ func (db *Database) insertPreimage(hash common.Hash, preimage []byte) {
 // insertPruningMark writes a new pruning mark to the memory database.
 // Note, this method assumes that the database's lock is held!
 func (db *Database) insertPruningMark(hash common.ExtHash, blockNum uint64) {
-	db.pruningMarks = append(db.pruningMarks, database.PruningMark{
+	db.pruningMarks = append(db.pruningMarks, pruningMark{
 		Number: blockNum,
 		Hash:   hash,
 	})
@@ -509,6 +445,22 @@ func (db *Database) getCachedNode(hash common.ExtHash) []byte {
 		}
 	}
 	return nil
+}
+
+// DoesExistNodeInPersistent returns if the node exists on the persistent database or its cache.
+func (db *Database) DoesExistNodeInPersistent(hash common.ExtHash) bool {
+	// Retrieve the node from DB cache if available
+	if enc := db.getCachedNode(hash); enc != nil {
+		return true
+	}
+
+	// Content unavailable in DB cache, attempt to retrieve from disk
+	enc, err := db.ReadTrieNode(hash)
+	if err == nil && len(enc) > 0 {
+		return true
+	}
+
+	return false
 }
 
 // setCachedNode stores an encoded node to the trie node cache if enabled.
@@ -544,8 +496,8 @@ func (db *Database) node(hash common.ExtHash) (n node, fromDB bool) {
 	}
 
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
-	if err != nil || enc == nil {
+	enc, err := db.ReadTrieNode(hash)
+	if err != nil || len(enc) == 0 {
 		return nil, true
 	}
 	db.setCachedNode(hash, enc)
@@ -553,11 +505,23 @@ func (db *Database) node(hash common.ExtHash) (n node, fromDB bool) {
 	return mustDecodeNode(hash[:], enc), true
 }
 
-// Node retrieves an encoded cached trie node from memory. If it cannot be found
+// nodeBlob retrieves an encoded cached trie node from memory. If it cannot be found
 // cached, the method queries the persistent database for the content.
-func (db *Database) Node(hash common.ExtHash) ([]byte, error) {
+func (db *Database) nodeBlob(hash common.ExtHash) ([]byte, error) {
+	return db.nodeBlobFrom(db.table(database.TrieNodes), hash)
+}
+
+// nodeFromOld is nodeBlob reading only the current table, which has all the
+// nodes, during the state trie migration.
+func (db *Database) nodeFromOld(hash common.ExtHash) ([]byte, error) {
+	return db.nodeBlobFrom(db.table(database.TrieNodes).(*migratedTable).cur, hash)
+}
+
+// nodeBlobFrom retrieves an encoded trie node from memory or, failing that,
+// from t.
+func (db *Database) nodeBlobFrom(t table, hash common.ExtHash) ([]byte, error) {
 	if common.EmptyExtHash(hash) {
-		return nil, ErrZeroHashNode
+		return nil, errZeroHashNode
 	}
 	// Retrieve the node from the trie node cache if available
 	if enc := db.getCachedNode(hash); enc != nil {
@@ -573,65 +537,12 @@ func (db *Database) Node(hash common.ExtHash) ([]byte, error) {
 		return node.rlp(), nil
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
-	if err == nil && enc != nil {
+	enc, err := readTrieNode(t, hash)
+	if err == nil && len(enc) > 0 {
 		db.setCachedNode(hash, enc)
 		recordTrieCacheMiss()
 	}
 	return enc, err
-}
-
-// NodeFromOld retrieves an encoded cached trie node from memory. If it cannot be found
-// cached, the method queries the old persistent database for the content.
-func (db *Database) NodeFromOld(hash common.ExtHash) ([]byte, error) {
-	if common.EmptyExtHash(hash) {
-		return nil, ErrZeroHashNode
-	}
-	// Retrieve the node from the trie node cache if available
-	if enc := db.getCachedNode(hash); enc != nil {
-		return enc, nil
-	}
-
-	// Retrieve the node from cache if available
-	db.lock.RLock()
-	node := db.nodes[hash]
-	db.lock.RUnlock()
-
-	if node != nil {
-		return node.rlp(), nil
-	}
-	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNodeFromOld(hash)
-	if err == nil && enc != nil {
-		db.setCachedNode(hash, enc)
-		recordTrieCacheMiss()
-	}
-	return enc, err
-}
-
-// DoesExistCachedNode returns if the node exists on cached trie node in memory.
-func (db *Database) DoesExistCachedNode(hash common.ExtHash) bool {
-	// Retrieve the node from cache if available
-	db.lock.RLock()
-	_, ok := db.nodes[hash]
-	db.lock.RUnlock()
-	return ok
-}
-
-// DoesExistNodeInPersistent returns if the node exists on the persistent database or its cache.
-func (db *Database) DoesExistNodeInPersistent(hash common.ExtHash) bool {
-	// Retrieve the node from DB cache if available
-	if enc := db.getCachedNode(hash); enc != nil {
-		return true
-	}
-
-	// Content unavailable in DB cache, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
-	if err == nil && enc != nil {
-		return true
-	}
-
-	return false
 }
 
 // preimage retrieves a cached trie node pre-image from memory. If it cannot be
@@ -646,13 +557,13 @@ func (db *Database) preimage(hash common.Hash) []byte {
 		return preimage
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	return db.diskDB.ReadPreimage(hash)
+	return db.ReadPreimage(hash)
 }
 
-// Nodes retrieves the hashes of all the nodes cached within the memory database.
+// cachedNodes retrieves the hashes of all the nodes cached within the memory database.
 // This method is extremely expensive and should only be used to validate internal
 // states in test code.
-func (db *Database) Nodes() []common.ExtHash {
+func (db *Database) cachedNodes() []common.ExtHash {
 	db.lock.RLock()
 	defer db.lock.RUnlock()
 
@@ -665,31 +576,39 @@ func (db *Database) Nodes() []common.ExtHash {
 	return hashes
 }
 
-// ReferenceRoot adds a new reference for a state root.
+// Keep keeps the state of root, committed to memory, in memory until the
+// returned function releases it. Releasing it again does nothing.
+func (db *Database) Keep(root common.Hash) (release func()) {
+	db.referenceRoot(root)
+	var once sync.Once
+	return func() { once.Do(func() { db.dereferenceRoot(root) }) }
+}
+
+// referenceRoot adds a new reference for a state root.
 // This function is used to add reference for a state root node,
 // which is an external node, all internal trie nodes
 // are referenced together by database itself.
-// Use ReferenceRoot to reference a state root, otherwise use Reference.
-func (db *Database) ReferenceRoot(root common.Hash) {
+// Use referenceRoot to reference a state root, otherwise use referenceChild.
+func (db *Database) referenceRoot(root common.Hash) {
 	db.lock.Lock()
 	defer db.lock.Unlock()
 
 	db.reference(root.ExtendZero(), common.ExtHash{})
 }
 
-// Reference adds a new reference from a parent node to a child node.
+// referenceChild adds a new reference from a parent node to a child node.
 // This function is used to add reference between internal trie node
 // and external node(e.g. storage trie root), all internal trie nodes
 // are referenced together by database itself.
-// Use ReferenceRoot to reference a state root, otherwise use Reference.
-func (db *Database) Reference(child common.ExtHash, parent common.ExtHash) {
+// Use referenceRoot to reference a state root, otherwise use referenceChild.
+func (db *Database) referenceChild(child common.ExtHash, parent common.ExtHash) {
 	db.lock.Lock()
 	defer db.lock.Unlock()
 
 	db.reference(child, parent)
 }
 
-// reference is the private locked version of Reference.
+// reference is the private locked version of referenceChild.
 func (db *Database) reference(child common.ExtHash, parent common.ExtHash) {
 	// If the node does not exist, it's a node pulled from disk, skip
 	node, ok := db.nodes[child]
@@ -706,8 +625,8 @@ func (db *Database) reference(child common.ExtHash, parent common.ExtHash) {
 	db.nodes[parent].children[child]++
 }
 
-// Dereference removes an existing reference from a state root node.
-func (db *Database) Dereference(root common.Hash) {
+// dereferenceRoot removes an existing reference from a state root node.
+func (db *Database) dereferenceRoot(root common.Hash) {
 	// Sanity check to ensure that the meta-root is not removed
 	if common.EmptyHash(root) {
 		logger.Error("Attempted to dereference the trie cache meta root")
@@ -735,7 +654,7 @@ func (db *Database) Dereference(root common.Hash) {
 		"gcnodes", db.gcnodes, "gcsize", db.gcsize, "gctime", db.gctime, "livenodes", len(db.nodes), "livesize", db.nodesSize)
 }
 
-// dereference is the private locked version of Dereference.
+// dereference is the private locked version of dereferenceRoot.
 func (db *Database) dereference(child common.ExtHash, parent common.ExtHash) {
 	// Dereference the parent-child
 	node := db.nodes[parent]
@@ -771,9 +690,11 @@ func (db *Database) dereference(child common.ExtHash, parent common.ExtHash) {
 	}
 }
 
-// Cap iteratively flushes old but still referenced trie nodes until the total
+// cap iteratively flushes old but still referenced trie nodes until the total
 // memory usage goes below the given threshold.
-func (db *Database) Cap(limit common.StorageSize) error {
+func (db *Database) cap(limit common.StorageSize) error {
+	defer db.holdWrites()()
+
 	// Create a database batch to flush persistent data out. It is important that
 	// outside code doesn't see an inconsistent state (referenced data removed from
 	// memory cache during commit but not yet in persistent database). This is ensured
@@ -793,21 +714,21 @@ func (db *Database) Cap(limit common.StorageSize) error {
 	flushPreimages := db.preimagesSize > 4*1024*1024
 	numPreimages := 0
 	if flushPreimages {
-		db.diskDB.WritePreimages(0, db.preimages)
+		writePreimages(db.table(database.Preimages), 0, db.preimages)
 		numPreimages = len(db.preimages)
 	}
-	db.diskDB.WritePruningMarks(db.pruningMarks)
+	writePruningMarks(db.table(database.PruningMarks), db.pruningMarks)
 	numPruningMarks := len(db.pruningMarks)
 
 	// Keep committing nodes from the flush-list until we're below allowance
 	oldest := db.oldest
-	batch := db.diskDB.NewBatch(database.StateTrieDB)
+	batch := db.table(database.TrieNodes).NewBatch()
 	defer batch.Release()
 	for size > limit && !common.EmptyExtHash(oldest) {
 		// Fetch the oldest referenced node and push into the batch
 		node := db.nodes[oldest]
 		enc := node.rlp()
-		db.diskDB.PutTrieNodeToBatch(batch, oldest, enc)
+		writeTrieNode(batch, oldest, enc)
 		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
 			db.lock.RUnlock()
 			return err
@@ -838,7 +759,7 @@ func (db *Database) Cap(limit common.StorageSize) error {
 		db.preimages = make(map[common.Hash][]byte)
 		db.preimagesSize = 0
 	}
-	db.pruningMarks = []database.PruningMark{}
+	db.pruningMarks = []pruningMark{}
 
 	for db.oldest != oldest {
 		node := db.nodes[db.oldest]
@@ -893,7 +814,7 @@ func (db *Database) writeBatchNodes(node common.ExtHash) error {
 		go db.concurrentCommit(child, resultCh, i)
 	}
 
-	batch := db.diskDB.NewBatch(database.StateTrieDB)
+	batch := db.table(database.TrieNodes).NewBatch()
 	defer batch.Release()
 	for numGoRoutines > 0 {
 		result := <-resultCh
@@ -902,14 +823,14 @@ func (db *Database) writeBatchNodes(node common.ExtHash) error {
 			continue
 		}
 
-		db.diskDB.PutTrieNodeToBatch(batch, result.hash, result.val)
+		writeTrieNode(batch, result.hash, result.val)
 		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
 			return err
 		}
 	}
 
 	enc := rootNode.rlp()
-	db.diskDB.PutTrieNodeToBatch(batch, node, enc)
+	writeTrieNode(batch, node, enc)
 	if err := batch.Write(); err != nil {
 		logger.Error("Failed to write trie to disk", "err", err)
 		return err
@@ -932,6 +853,7 @@ func (db *Database) concurrentCommit(hash common.ExtHash, resultCh chan<- commit
 //
 // As a side effect, all pre-images accumulated up to this point are also written.
 func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error {
+	defer db.holdWrites()()
 	hash := root.ExtendZero()
 	// Create a database batch to flush persistent data out. It is important that
 	// outside code doesn't see an inconsistent state (referenced data removed from
@@ -940,8 +862,8 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 	db.lock.RLock()
 
 	commitStart := time.Now()
-	db.diskDB.WritePreimages(0, db.preimages)
-	db.diskDB.WritePruningMarks(db.pruningMarks)
+	writePreimages(db.table(database.Preimages), 0, db.preimages)
+	writePruningMarks(db.table(database.PruningMarks), db.pruningMarks)
 	numPreimages := len(db.preimages)
 	numPruningMarks := len(db.pruningMarks)
 
@@ -960,7 +882,7 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 
 	db.preimages = make(map[common.Hash][]byte)
 	db.preimagesSize = 0
-	db.pruningMarks = []database.PruningMark{}
+	db.pruningMarks = []pruningMark{}
 
 	uncacheStart := time.Now()
 	db.uncache(hash)
@@ -1034,48 +956,6 @@ func (db *Database) Size() (common.StorageSize, common.StorageSize, common.Stora
 	return db.nodesSize + flushlistSize, db.nodesSize, db.preimagesSize
 }
 
-// verifyIntegrity is a debug method to iterate over the entire trie stored in
-// memory and check whether every node is reachable from the meta root. The goal
-// is to find any errors that might cause memory leaks and or trie nodes to go
-// missing.
-//
-// This method is extremely CPU and memory intensive, only use when must.
-func (db *Database) verifyIntegrity() {
-	// Iterate over all the cached nodes and accumulate them into a set
-	reachable := map[common.ExtHash]struct{}{{}: {}}
-
-	for child := range db.nodes[common.ExtHash{}].children {
-		db.accumulate(child, reachable)
-	}
-	// Find any unreachable but cached nodes
-	unreachable := []string{}
-	for hash, node := range db.nodes {
-		if _, ok := reachable[hash]; !ok {
-			unreachable = append(unreachable, fmt.Sprintf("%x: {Node: %v, Parents: %d, Prev: %x, Next: %x}",
-				hash, node.node, node.parents, node.flushPrev, node.flushNext))
-		}
-	}
-	if len(unreachable) != 0 {
-		panic(fmt.Sprintf("trie cache memory leak: %v", unreachable))
-	}
-}
-
-// accumulate iterates over the trie defined by hash and accumulates all the
-// cached children found in memory.
-func (db *Database) accumulate(hash common.ExtHash, reachable map[common.ExtHash]struct{}) {
-	// Mark the node reachable if present in the memory cache
-	node, ok := db.nodes[hash]
-	if !ok {
-		return
-	}
-	reachable[hash] = struct{}{}
-
-	// Iterate over all the children and accumulate them too
-	for _, child := range node.childs() {
-		db.accumulate(child, reachable)
-	}
-}
-
 func (db *Database) removeNodeInFlushList(hash common.ExtHash) {
 	node, ok := db.nodes[hash]
 	if !ok {
@@ -1118,8 +998,8 @@ func (db *Database) getLastNodeHashInFlushList() common.ExtHash {
 	return lastNodeHash
 }
 
-// UpdateMetricNodes updates the size of Database.nodes
-func (db *Database) UpdateMetricNodes() {
+// updateMetricNodes updates the size of Database.nodes
+func (db *Database) updateMetricNodes() {
 	memcacheNodesGauge.Update(int64(len(db.nodes)))
 	if db.trieNodeCache != nil {
 		db.trieNodeCache.UpdateStats()
@@ -1129,22 +1009,34 @@ func (db *Database) UpdateMetricNodes() {
 var (
 	errDisabledTrieNodeCache         = errors.New("trie node cache is disabled, nothing to save to file")
 	errSavingTrieNodeCacheInProgress = errors.New("saving trie node cache has been triggered already")
-	errNotStarted                    = errors.New("trie database is not started")
 )
 
-func (db *Database) CanSaveTrieNodeCacheToFile() error {
+// beginSavingTrieNodeCache lets the caller save the trie node cache with
+// saveTrieNodeCacheToFile, unless there is none or it is being saved.
+func (db *Database) beginSavingTrieNodeCache() error {
 	if db.trieNodeCache == nil {
 		return errDisabledTrieNodeCache
 	}
-	if db.savingTrieNodeCacheTriggered {
+	if !db.savingTrieNodeCache.CompareAndSwap(false, true) {
 		return errSavingTrieNodeCacheInProgress
 	}
 	return nil
 }
 
-// SaveTrieNodeCacheToFile saves the current cached trie nodes to file to reuse when the node restarts
-func (db *Database) SaveTrieNodeCacheToFile(filePath string, concurrency int) {
-	db.savingTrieNodeCacheTriggered = true
+// SaveTrieNodeCacheToDisk saves the trie node cache to its file in the
+// background.
+func (db *Database) SaveTrieNodeCacheToDisk() error {
+	if err := db.beginSavingTrieNodeCache(); err != nil {
+		return err
+	}
+	go db.saveTrieNodeCacheToFile(db.trieNodeCacheConfig.FastCacheFileDir, runtime.NumCPU()/2)
+	return nil
+}
+
+// saveTrieNodeCacheToFile saves the current cached trie nodes to file to reuse when the node restarts.
+// The caller has begun the saving with beginSavingTrieNodeCache.
+func (db *Database) saveTrieNodeCacheToFile(filePath string, concurrency int) {
+	defer db.savingTrieNodeCache.Store(false)
 	start := time.Now()
 	logger.Info("start saving cache to file",
 		"filePath", filePath, "concurrency", concurrency)
@@ -1155,7 +1047,6 @@ func (db *Database) SaveTrieNodeCacheToFile(filePath string, concurrency int) {
 		logger.Info("successfully saved cache to file",
 			"filePath", filePath, "elapsed", time.Since(start))
 	}
-	db.savingTrieNodeCacheTriggered = false
 }
 
 // saveCachePeriodically atomically saves fast cache data to the given dir with the specified interval.
@@ -1170,11 +1061,11 @@ func (db *Database) saveCachePeriodically(c *TrieNodeCacheConfig, stopCh <-chan 
 	for {
 		select {
 		case <-timer.C:
-			if err := db.CanSaveTrieNodeCacheToFile(); err != nil {
+			if err := db.beginSavingTrieNodeCache(); err != nil {
 				logger.Warn("failed to trigger periodic cache saving", "err", err)
-				continue
+			} else {
+				db.saveTrieNodeCacheToFile(c.FastCacheFileDir, 1)
 			}
-			db.SaveTrieNodeCacheToFile(c.FastCacheFileDir, 1)
 			timer.Reset(c.FastCacheSavePeriod)
 		case <-stopCh:
 			return
@@ -1182,43 +1073,133 @@ func (db *Database) saveCachePeriodically(c *TrieNodeCacheConfig, stopCh <-chan 
 	}
 }
 
-// NodeInfo is a struct used for collecting trie statistics
-type NodeInfo struct {
-	Depth    int  // 0 if not a leaf node
-	Finished bool // true if the uppermost call is finished
+const (
+	// Number of codehash->size associations to keep
+	codeSizeCacheSize = 100000
+
+	// Cache size granted for caching clean code.
+	codeCacheSize = 64 * 1024 * 1024
+
+	// Number of shards in cache
+	shardsCodeSizeCache = 4096
+)
+
+// codeCache caches the contract codes read from disk and their sizes. It is
+// made on first use, so that a Database that reads no code makes none.
+type codeCache struct {
+	once  sync.Once
+	codes *lru.SizeConstrainedCache[common.Hash, []byte]
+	sizes common.Cache
 }
 
-// CollectChildrenStats collects the depth of the trie recursively
-func (db *Database) CollectChildrenStats(node common.ExtHash, depth int, resultCh chan<- NodeInfo) {
-	n, _ := db.node(node)
-	if n == nil {
-		return
-	}
-	// retrieve the children of the given node
-	childrenNodes, err := db.NodeChildren(node)
-	if err != nil {
-		logger.Error("failed to retrieve the children nodes",
-			"node", node.String(), "err", err)
-		return
-	}
-	// write the depth of the node only if the node is a leaf node, otherwise set 0
-	resultDepth := 0
-	if len(childrenNodes) == 0 {
-		resultDepth = depth
-	}
-	// send the result to the channel and iterate its children
-	resultCh <- NodeInfo{Depth: resultDepth}
-	for _, child := range childrenNodes {
-		db.CollectChildrenStats(child, depth+1, resultCh)
-	}
+func (c *codeCache) get() *codeCache {
+	c.once.Do(func() {
+		c.codes = lru.NewSizeConstrainedCache[common.Hash, []byte](codeCacheSize)
+		c.sizes = getCodeSizeCache()
+	})
+	return c
 }
 
-// Start starts keeping the states committed by CommitState as cfg sets:
-// dropping the old ones from memory and deleting the trie nodes they made
-// obsolete. It also starts saving the trie node cache to its file periodically
-// if configured. It must be called once, before CommitState.
-func (db *Database) Start(cfg RetentionConfig) {
-	db.retention = cfg
+func getCodeSizeCache() common.Cache {
+	var cacheConfig common.CacheConfiger
+	switch common.DefaultCacheType {
+	case common.LRUShardCacheType:
+		cacheConfig = common.LRUShardConfig{CacheSize: codeSizeCacheSize, NumShards: shardsCodeSizeCache}
+	case common.LRUCacheType:
+		cacheConfig = common.LRUConfig{CacheSize: codeSizeCacheSize}
+	case common.FIFOCacheType:
+		cacheConfig = common.FIFOCacheConfig{CacheSize: codeSizeCacheSize}
+	default:
+		cacheConfig = common.FIFOCacheConfig{CacheSize: codeSizeCacheSize}
+	}
+
+	return common.NewCache(cacheConfig)
+}
+
+// ContractCode retrieves a particular contract's code.
+func (db *Database) ContractCode(codeHash common.Hash) ([]byte, error) {
+	return db.contractCode(codeHash, db.readCode)
+}
+
+// contractCodeWithPrefix retrieves a particular contract's code. If the
+// code can't be found in the cache, then check the existence with **new**
+// db scheme.
+func (db *Database) contractCodeWithPrefix(codeHash common.Hash) ([]byte, error) {
+	return db.contractCode(codeHash, db.readCodeWithPrefix)
+}
+
+// contractCode retrieves a contract's code from the cache or, failing that,
+// with read.
+func (db *Database) contractCode(codeHash common.Hash, read func(common.Hash) []byte) ([]byte, error) {
+	c := db.code.get()
+	if code, _ := c.codes.Get(codeHash); len(code) > 0 {
+		return code, nil
+	}
+	code := read(codeHash)
+	if len(code) > 0 {
+		c.codes.Add(codeHash, code)
+		c.sizes.Add(codeHash, len(code))
+		return code, nil
+	}
+	return nil, errors.New("not found")
+}
+
+// NodeData returns the trie node or, failing that, the contract code of hash,
+// for serving the node data requests. It cannot retrieve the trie nodes keyed
+// with an ExtHash, nor the contract codes of the legacy scheme from disk.
+func (db *Database) NodeData(hash common.Hash) ([]byte, error) {
+	entry, err := db.nodeBlob(hash.ExtendZero())
+	if len(entry) == 0 || err != nil {
+		// Read the contract code with prefix only to save unnecessary lookups.
+		entry, err = db.contractCodeWithPrefix(hash)
+	}
+	return entry, err
+}
+
+// ContractCodeSize retrieves a particular contracts code's size.
+func (db *Database) ContractCodeSize(codeHash common.Hash) (int, error) {
+	if cached, ok := db.code.get().sizes.Get(codeHash); ok {
+		return cached.(int), nil
+	}
+	code, err := db.ContractCode(codeHash)
+	return len(code), err
+}
+
+var (
+	trieDBNodesSizeBytesGauge = metrics.NewRegisteredGauge("klay/triedb/nodessizebytes", nil)
+	trieDBPreimagesSizeGauge  = metrics.NewRegisteredGauge("klay/triedb/preimagessizebytes", nil)
+)
+
+// RetentionConfig is how the states committed to memory are kept: when they
+// are written to disk, and when the trie nodes they made obsolete are deleted.
+type RetentionConfig struct {
+	ArchiveMode          bool   // every state is written to disk at once and none is kept in memory
+	CacheSize            int    // MiB of trie nodes in memory before the matured ones are written to disk
+	BlockInterval        uint   // the state of every BlockInterval-th block is written to disk
+	TriesInMemory        uint64 // the number of recent states kept in memory
+	LivePruning          bool   // the live pruning is enabled on a new database; once enabled, it stays enabled
+	LivePruningRetention uint64 // blocks before the nodes a state made obsolete are deleted; zero keeps them
+}
+
+// committedState is the state of a block.
+type committedState struct {
+	number uint64
+	root   common.Hash
+}
+
+// Start sets up the live pruning for the chain at block head and starts
+// keeping the states committed by CommitState as Config.Retention sets: dropping
+// the states leaving memory and deleting the trie nodes they made obsolete. It
+// also starts saving the trie node cache to its file periodically if
+// configured. Only the trie database of the chain is started, not the ones
+// Isolated returns. It does nothing if already started.
+func (db *Database) Start(head uint64) error {
+	if db.quit != nil {
+		return nil
+	}
+	if err := db.setUpPruning(head); err != nil {
+		return err
+	}
 	db.inMemory = prque.New()
 	db.chGC = make(chan committedState, 2048) // downloader.maxResultsProcess
 	db.chPrune = make(chan uint64, 2048)      // downloader.maxResultsProcess
@@ -1231,112 +1212,185 @@ func (db *Database) Start(cfg RetentionConfig) {
 			"dir", c.FastCacheFileDir, "period", c.FastCacheSavePeriod)
 		db.wg.Go(func() { db.saveCachePeriodically(c, db.quit) })
 	}
+	return nil
 }
 
-// Stop stops what Start started. Unless in the archive mode, it then writes the
-// states of roots to disk, skipping the zero hash, and drops every state kept
-// in memory. With no roots, it writes and drops nothing. number is the head block.
+// Stop stops the loops Start started. It then writes the states of roots to
+// disk, skipping the zero hash, and drops every state kept in memory; with no
+// roots, or in the archive mode, where every state is on disk already, it
+// writes and drops nothing. number is the head block. It does nothing if not
+// started.
 func (db *Database) Stop(number uint64, roots ...common.Hash) {
-	close(db.quit)
-	db.wg.Wait()
-
-	if db.retention.ArchiveMode || len(roots) == 0 {
+	if db.quit == nil {
 		return
 	}
-	for _, root := range roots {
-		if common.EmptyHash(root) {
-			continue
+	close(db.quit)
+	db.wg.Wait()
+	db.quit = nil
+	if len(roots) > 0 && !db.retention.ArchiveMode {
+		for _, root := range roots {
+			if root == (common.Hash{}) {
+				continue
+			}
+			logger.Info("Writing cached state to disk", "block", number, "root", root)
+			if err := db.Commit(root, true, number); err != nil {
+				logger.Error("Failed to commit recent state trie", "err", err)
+			}
 		}
-		logger.Info("Writing cached state to disk", "block", number, "root", root)
-		if err := db.Commit(root, true, number); err != nil {
-			logger.Error("Failed to commit recent state trie", "err", err)
+		for !db.inMemory.Empty() {
+			db.dereferenceRoot(db.inMemory.PopItem().(common.Hash))
 		}
-	}
-	for !db.inMemory.Empty() {
-		db.Dereference(db.inMemory.PopItem().(common.Hash))
-	}
-	if size, _, _ := db.Size(); size != 0 {
-		logger.Error("Dangling trie nodes after full cleanup")
+		if size, _, _ := db.Size(); size != 0 {
+			logger.Error("Dangling trie nodes after full cleanup")
+		}
 	}
 }
 
-// CommitState keeps the state of root, committed to memory as the state of
-// block number. In the archive mode it writes the state to disk. Otherwise it
-// keeps the state in memory for TriesInMemory blocks, and writes it to disk if
-// must or every BlockInterval blocks. It returns whether the state was written.
-//
-// The caller holds the GC lock since before it committed the state to memory.
-func (db *Database) CommitState(root common.Hash, number uint64, must bool) (written bool, err error) {
-	if db.quit == nil {
-		return false, errNotStarted
+// Close closes the trie node cache.
+func (db *Database) Close() {
+	if db.trieNodeCache != nil {
+		_ = db.trieNodeCache.Close()
 	}
-	db.UpdateMetricNodes()
+}
+
+// CommitTries commits the storage tries and then the account trie of a state
+// to memory, and returns the root of the state.
+func (db *Database) CommitTries(account StateTrie, storages []StateTrie) (common.Hash, error) {
+	db.gcLock.RLock()
+	defer db.gcLock.RUnlock()
+	return db.commitTries(account, storages)
+}
+
+// commitTries commits storages and then account to memory. The caller holds
+// gcLock, so that no trie node they refer to is collected meanwhile.
+func (db *Database) commitTries(account StateTrie, storages []StateTrie) (common.Hash, error) {
+	for _, tr := range storages {
+		if _, err := tr.CommitExt(nil); err != nil {
+			return common.Hash{}, err
+		}
+	}
+	root, err := account.CommitExt(nil)
+	return root.Unextend(), err
+}
+
+// CommitState commits the storage tries and then the account trie of the state
+// of block number to memory, and keeps the state. An archive database writes it
+// to disk; otherwise it is kept in memory and written to disk if must, every
+// BlockInterval blocks, or as memory runs out, and dropped from memory after
+// TriesInMemory blocks. It returns the root of the state and whether the state
+// was written to disk. The database must be started.
+func (db *Database) CommitState(account StateTrie, storages []StateTrie, number uint64, must bool) (common.Hash, bool, error) {
+	if db.quit == nil {
+		return common.Hash{}, false, errors.New("statedb: CommitState before Start")
+	}
+	db.gcLock.RLock()
+	defer db.gcLock.RUnlock()
+
+	root, err := db.commitTries(account, storages)
+	if err != nil {
+		return common.Hash{}, false, err
+	}
+	written, err := db.keepState(root, number, must)
+	return root, written, err
+}
+
+// keepState keeps the state of root, committed to memory as the state of block
+// number, as CommitState does.
+func (db *Database) keepState(root common.Hash, number uint64, must bool) (bool, error) {
+	db.commitMu.Lock()
+	defer db.commitMu.Unlock()
+	db.updateMetricNodes()
 
 	if db.retention.ArchiveMode {
 		if err := db.Commit(root, false, number); err != nil {
 			return false, err
 		}
-		if db.LivePruning() {
-			db.chPrune <- number
+	} else {
+		db.referenceRoot(root) // metadata reference to keep trie alive
+
+		// If we exceeded our memory allowance, flush matured singleton nodes to disk
+		var (
+			nodesSize, _, preimagesSize = db.Size()
+			nodesSizeLimit              = common.StorageSize(db.retention.CacheSize) * 1024 * 1024
+		)
+		trieDBNodesSizeBytesGauge.Update(int64(nodesSize))
+		trieDBPreimagesSizeGauge.Update(int64(preimagesSize))
+
+		if nodesSize > nodesSizeLimit || preimagesSize > 4*1024*1024 {
+			// NOTE-Kaia Not to change the original behavior, error is not returned.
+			// Error should be returned if it is thought to be safe in the future.
+			if err := db.cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
+				logger.Error("Error from trieDB.Cap", "err", err, "limit", nodesSizeLimit-database.IdealBatchSize)
+			}
 		}
-		return true, nil
-	}
 
-	db.ReferenceRoot(root) // metadata reference to keep trie alive
-
-	// If we exceeded our memory allowance, flush matured singleton nodes to disk
-	var (
-		nodesSize, _, preimagesSize = db.Size()
-		nodesSizeLimit              = common.StorageSize(db.retention.CacheSize) * 1024 * 1024
-	)
-	trieDBNodesSizeBytesGauge.Update(int64(nodesSize))
-	trieDBPreimagesSizeGauge.Update(int64(preimagesSize))
-
-	if nodesSize > nodesSizeLimit || preimagesSize > 4*1024*1024 {
-		// NOTE-Kaia Not to change the original behavior, error is not returned.
-		// Error should be returned if it is thought to be safe in the future.
-		if err := db.Cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
-			logger.Error("Error from trieDB.Cap", "err", err, "limit", nodesSizeLimit-database.IdealBatchSize)
-		}
-	}
-
-	if must || number%uint64(db.retention.BlockInterval) == 0 {
-		if err := db.Commit(root, true, number); err != nil {
-			return false, err
-		}
-		logger.Trace("Committed the state trie into the disk", "blocknum", number)
-
-		if db.LivePruning() {
-			db.chPrune <- number
-		}
-		if dm := db.diskDB.GetDomainsManager(); dm != nil {
-			if err := dm.CommitWrites(); err != nil {
+		written := must || number%uint64(db.retention.BlockInterval) == 0
+		if written {
+			if err := db.writeState(root, number); err != nil {
 				return false, err
 			}
-			logger.Info("Committed domains manager changes into the disk", "blocknum", number)
 		}
-		written = true
+
+		db.chGC <- committedState{number, root}
+		if !written {
+			return false, nil
+		}
+	}
+	if db.LivePruning() {
+		db.chPrune <- number
+	}
+	return true, nil
+}
+
+// EnablePruning writes the live pruning flag to the database if the chain at
+// head has not advanced yet. Once written, the flag stays.
+func (db *Database) EnablePruning(head uint64) error {
+	if db.readPruningEnabled() {
+		return nil
+	}
+	if head > 0 {
+		return errors.New("cannot enable live pruning after chain has advanced")
+	}
+	logger.Info("Writing live pruning flag to database")
+	db.writePruningEnabled()
+	return nil
+}
+
+// setUpPruning enables the live pruning if the retention enables it, and logs
+// whether it runs.
+func (db *Database) setUpPruning(head uint64) error {
+	if db.retention.LivePruning {
+		if err := db.EnablePruning(head); err != nil {
+			return err
+		}
 	}
 
-	db.chGC <- committedState{root, number}
-	return written, nil
+	switch {
+	case db.LivePruning():
+		logger.Info("Live pruning is enabled", "retention", db.retention.LivePruningRetention)
+	case !db.readPruningEnabled():
+		logger.Info("Live pruning is disabled because flag not stored in database")
+	default:
+		logger.Info("Live pruning is disabled because retention is set to zero")
+	}
+	return nil
 }
 
-// LivePruning returns whether the trie nodes made obsolete by the states
-// written to disk are deleted.
+// LivePruning reports whether the trie nodes the states written to disk made
+// obsolete are deleted.
 func (db *Database) LivePruning() bool {
-	return db.diskDB.ReadPruningEnabled() && db.retention.LivePruningRetention != 0
+	return db.readPruningEnabled() && db.retention.LivePruningRetention != 0
 }
 
-// gcLoop drops the states older than TriesInMemory blocks from memory.
+// gcLoop drops from memory the states older than TriesInMemory blocks.
 func (db *Database) gcLoop() {
 	for {
 		select {
-		case state := <-db.chGC:
-			db.inMemory.Push(state.root, -int64(state.number))
-			logger.Trace("Push GC block", "blkNum", state.number, "hash", state.root.String())
+		case block := <-db.chGC:
+			db.inMemory.Push(block.root, -int64(block.number))
+			logger.Trace("Push GC block", "blkNum", block.number, "hash", block.root.String())
 
-			blkNum := state.number
+			blkNum := block.number
 			if blkNum <= db.retention.TriesInMemory {
 				continue
 			}
@@ -1350,7 +1404,7 @@ func (db *Database) gcLoop() {
 					db.inMemory.Push(root, number)
 					break
 				}
-				db.Dereference(root.(common.Hash))
+				db.dereferenceRoot(root.(common.Hash))
 				cnt++
 			}
 			logger.Debug("GC cached node", "currentBlk", blkNum, "chosenBlk", chosen, "deferenceCnt", cnt)
@@ -1360,11 +1414,11 @@ func (db *Database) gcLoop() {
 	}
 }
 
-// pruneLoop deletes the trie nodes in the pruning marks older than
+// pruneLoop deletes the nodes in the pruning marks older than
 // LivePruningRetention blocks.
 func (db *Database) pruneLoop() {
-	// ReadPruningMarks(1, limit) is very slow because it iterates over the most of MiscDB.
-	// ReadPruningMarks(start, limit) is much faster because it only iterates a small range.
+	// readPruningMarks(1, limit) is very slow because it iterates over the most of MiscDB.
+	// readPruningMarks(start, limit) is much faster because it only iterates a small range.
 	startNum := uint64(1)
 
 	for {
@@ -1376,10 +1430,10 @@ func (db *Database) pruneLoop() {
 			limit := num - db.retention.LivePruningRetention // Prune [1, latest - retention]
 
 			startTime := time.Now()
-			marks := db.diskDB.ReadPruningMarks(startNum, limit+1)
-			db.diskDB.PruneTrieNodes(marks)
-			db.diskDB.DeletePruningMarks(marks)
-			db.diskDB.WriteLastPrunedBlockNumber(limit)
+			marks := db.readPruningMarks(startNum, limit+1)
+			db.pruneTrieNodes(marks)
+			db.deletePruningMarks(marks)
+			db.WriteLastPrunedBlockNumber(limit)
 
 			logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
 				"count", len(marks), "elapsed", time.Since(startTime))

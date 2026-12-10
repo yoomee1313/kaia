@@ -33,7 +33,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 // Config is a basic type specifying certain configuration flags for running
@@ -115,8 +114,7 @@ func Execute(code, input []byte, cfg *Config) ([]byte, *state.StateDB, error) {
 	setDefaults(cfg)
 
 	if cfg.State == nil {
-		memDBManager := database.NewMemoryDBManager()
-		cfg.State, _ = state.New(common.Hash{}, state.NewDatabase(memDBManager), nil, nil)
+		cfg.State = state.NewMemory()
 	}
 	var (
 		address = common.BytesToAddress([]byte("contract"))
@@ -149,8 +147,7 @@ func Create(input []byte, cfg *Config) ([]byte, common.Address, uint64, error) {
 	setDefaults(cfg)
 
 	if cfg.State == nil {
-		memDBManager := database.NewMemoryDBManager()
-		cfg.State, _ = state.New(common.Hash{}, state.NewDatabase(memDBManager), nil, nil)
+		cfg.State = state.NewMemory()
 	}
 	var (
 		vmenv  = NewEnv(cfg)

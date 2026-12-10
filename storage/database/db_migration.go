@@ -105,7 +105,8 @@ func copyDB(name string, srcDB, dstDB Database, quit chan struct{}) error {
 // StartDBMigration migrates a DB to another DB.
 // (e.g. LevelDB -> LevelDB, LevelDB -> BadgerDB, LevelDB -> DynamoDB)
 // Do not migrate db while a node is executing.
-func (dbm *databaseManager) StartDBMigration(dstdbm DBManager) error {
+func (dbm *databaseManager) StartDBMigration(dstManager DBManager) error {
+	dstdbm := dstManager.(*databaseManager)
 	// settings for quit signal from os
 	quit := make(chan struct{})
 	go func() {

@@ -255,7 +255,7 @@ func TestWorkerPostOwnChainHeadWithFullChannel(t *testing.T) {
 
 			finalizeCh := make(chan *consensus.ExecutionResult)
 			mux := new(event.TypeMux)
-			statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+			statedb := state.NewMemory()
 			header := &types.Header{Number: big.NewInt(1), Time: big.NewInt(1)}
 			w := &worker{
 				config:         params.TestChainConfig,
@@ -357,7 +357,7 @@ func TestMakeCurrentPrunableState(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	parent := types.NewBlockWithHeader(&types.Header{Number: big.NewInt(7), Root: common.HexToHash("0x1")})
 	chain := mocks.NewMockBlockChain(ctrl)
-	chain.EXPECT().PrunableStateAt(parent.Root(), parent.NumberU64()).Return(nil, errors.New("stop"))
+	chain.EXPECT().PrunableStateAt(parent.Header()).Return(nil, errors.New("stop"))
 
 	w := &worker{config: params.TestChainConfig, chain: chain}
 	if err := w.makeCurrent(parent, &types.Header{Number: big.NewInt(8)}); err == nil {

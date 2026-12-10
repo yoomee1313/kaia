@@ -46,6 +46,7 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 // A BlockTest checks handling of entire blocks.
@@ -395,7 +396,7 @@ func (t *BlockTest) Run() error {
 		return err
 	}
 
-	st, err := state.New(gblock.Root(), state.NewDatabase(db), nil, nil)
+	st, err := state.New(gblock.Root(), statedb.NewDatabase(db, nil), nil, nil)
 	if err != nil {
 		return err
 	}

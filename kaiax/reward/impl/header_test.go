@@ -26,7 +26,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/kaiax/reward"
 	"github.com/kaiachain/kaia/kaiax/staking"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -271,8 +270,7 @@ func TestPrepareHeader_Permissionless_Rewardbase(t *testing.T) {
 			assert.NoError(t, r.VerifyHeader(header, nil))
 
 			// FinalizeState leaves the header as is and pays the proposer share to header.Rewardbase.
-			statedb, err := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
-			require.NoError(t, err)
+			statedb := state.NewMemory()
 			require.NoError(t, r.FinalizeState(header, statedb, txs, receipts))
 			assert.Equal(t, tc.expected, header.Rewardbase)
 

@@ -26,16 +26,14 @@ import (
 
 type TrieNodeCacheType string
 
-// TrieNodeCacheConfig contains configuration values of all TrieNodeCache.
+// TrieNodeCacheConfig contains configuration values of all trieNodeCache.
 type TrieNodeCacheConfig struct {
-	CacheType                TrieNodeCacheType
-	NumFetcherPrefetchWorker int           // Number of workers used to prefetch a block when fetcher works
-	UseSnapshotForPrefetch   bool          // Enable snapshot functionality while prefetching
-	LocalCacheSizeMiB        int           // Memory allowance (MiB) to use for caching trie nodes in fast cache
-	FastCacheFileDir         string        // Directory where the persistent fastcache data is stored
-	FastCacheSavePeriod      time.Duration // Period of saving in memory trie cache to file if fastcache is used
-	RedisEndpoints           []string      // Endpoints of redis cache
-	RedisClusterEnable       bool          // Enable cluster-enabled mode of redis cache
+	CacheType           TrieNodeCacheType
+	LocalCacheSizeMiB   int           // Memory allowance (MiB) to use for caching trie nodes in fast cache
+	FastCacheFileDir    string        // Directory where the persistent fastcache data is stored
+	FastCacheSavePeriod time.Duration // Period of saving in memory trie cache to file if fastcache is used
+	RedisEndpoints      []string      // Endpoints of redis cache
+	RedisClusterEnable  bool          // Enable cluster-enabled mode of redis cache
 }
 
 func (c *TrieNodeCacheConfig) DumpPeriodically() bool {
@@ -45,13 +43,10 @@ func (c *TrieNodeCacheConfig) DumpPeriodically() bool {
 	return false
 }
 
-// TrieNodeCache interface the cache of stateDB
-//
-//go:generate mockgen -destination=./mocks/trie_node_cache_mock.go -package=mock_statedb github.com/kaiachain/kaia/storage/statedb TrieNodeCache
-type TrieNodeCache interface {
+// trieNodeCache interface the cache of stateDB
+type trieNodeCache interface {
 	Set(k, v []byte)
 	Get(k []byte) []byte
-	Has(k []byte) ([]byte, bool)
 	UpdateStats() interface{}
 	SaveToFile(filePath string, concurrency int) error
 	Close() error
@@ -80,9 +75,9 @@ func (cacheType TrieNodeCacheType) ToValid() TrieNodeCacheType {
 	return ""
 }
 
-// NewTrieNodeCache creates one type of any supported trie node caches.
+// newTrieNodeCache creates one type of any supported trie node caches.
 // NOTE: It returns (nil, nil) when the cache type is CacheTypeLocal and its size is set to zero.
-func NewTrieNodeCache(config *TrieNodeCacheConfig) (TrieNodeCache, error) {
+func newTrieNodeCache(config *TrieNodeCacheConfig) (trieNodeCache, error) {
 	if config == nil {
 		return nil, errNilTrieNodeCacheConfig
 	}

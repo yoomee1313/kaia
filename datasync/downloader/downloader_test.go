@@ -46,7 +46,6 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
@@ -100,10 +99,12 @@ func rollbackOrigGovernance() {
 type downloadTester struct {
 	downloader *Downloader
 
-	genesis *types.Block        // Genesis blocks used by the tester and peers
-	stateDb database.DBManager  // Database used by the tester for syncing from peers
-	peerDb  database.DBManager  // Database of the peers containing all data
-	config  *params.ChainConfig // Chain configuration used by the tester
+	genesis   *types.Block        // Genesis blocks used by the tester and peers
+	stateDb   database.DBManager  // Database used by the tester for syncing from peers
+	stateTrie *statedb.Database   // State trie of stateDb
+	peerDb    database.DBManager  // Database of the peers containing all data
+	peerTrie  *statedb.Database   // State trie of peerDb
+	config    *params.ChainConfig // Chain configuration used by the tester
 
 	ownHashes      []common.Hash                           // Hash chain belonging to the tester
 	ownHeaders     map[common.Hash]*types.Header           // Headers belonging to the tester
@@ -153,6 +154,7 @@ func newTesterWithConfig(t *testing.T, config *params.ChainConfig) *downloadTest
 	tester := &downloadTester{
 		genesis:           genesisBlock,
 		peerDb:            remotedb,
+		peerTrie:          statedb.NewDatabase(remotedb, nil),
 		config:            config,
 		ownHashes:         []common.Hash{genesisBlock.Hash()},
 		ownHeaders:        map[common.Hash]*types.Header{genesisBlock.Hash(): genesisBlock.Header()},
@@ -169,7 +171,8 @@ func newTesterWithConfig(t *testing.T, config *params.ChainConfig) *downloadTest
 		peerMissingStates: make(map[string]map[common.Hash]bool),
 	}
 	tester.stateDb = localdb
-	if err := copyTrieNode(localdb, remotedb, genesisBlock.Root()); err != nil {
+	tester.stateTrie = statedb.NewDatabase(localdb, nil)
+	if err := copyTrieNode(tester.stateTrie, tester.peerTrie, genesisBlock.Root()); err != nil {
 		panic(fmt.Sprintf("failed to initialize genesis state root: %v", err))
 	}
 
@@ -182,7 +185,7 @@ func newTesterWithConfig(t *testing.T, config *params.ChainConfig) *downloadTest
 		staking_impl.WriteStakingInfo(tester.stateDb, blockNum, stakingInfo)
 	}).AnyTimes()
 
-	tester.downloader = New(FullSync, tester.stateDb, statedb.NewSyncBloom(1, tester.stateDb.GetMemDB()), new(event.TypeMux), tester, nil, mStaking, tester.dropPeer, uint64(istanbul.WeightedRandom))
+	tester.downloader = New(FullSync, tester.stateDb, statedb.NewDatabase(tester.stateDb, nil), nil, statedb.NewSyncBloom(1, tester.stateDb), new(event.TypeMux), tester, nil, mStaking, tester.dropPeer, uint64(istanbul.WeightedRandom))
 
 	return tester
 }
@@ -192,7 +195,7 @@ func newTester(t *testing.T) *downloadTester {
 	return newTesterWithConfig(t, params.TestChainConfig)
 }
 
-func copyTrieNode(dst, src database.DBManager, root common.Hash) error {
+func copyTrieNode(dst, src *statedb.Database, root common.Hash) error {
 	blob, err := src.ReadTrieNode(root.ExtendZero())
 	if err != nil {
 		return err
@@ -410,7 +413,7 @@ func (dl *downloadTester) CurrentBlock() *types.Block {
 
 	for i := len(dl.ownHashes) - 1; i >= 0; i-- {
 		if block := dl.ownBlocks[dl.ownHashes[i]]; block != nil {
-			if has, _ := dl.stateDb.HasTrieNode(block.Root().ExtendZero()); has {
+			if has, _ := dl.stateTrie.HasTrieNode(block.Root().ExtendZero()); has {
 				return block
 			}
 		}
@@ -441,7 +444,7 @@ func (dl *downloadTester) FastSyncCommitHead(hash common.Hash) error {
 	if block := dl.GetBlockByHash(hash); block != nil {
 		// The download tester only models state sync at the root-node level.
 		// Full trie reconstruction is covered by statedb/state package tests.
-		blob, err := dl.stateDb.ReadTrieNode(block.Root().ExtendZero())
+		blob, err := dl.stateTrie.ReadTrieNode(block.Root().ExtendZero())
 		if err != nil {
 			return err
 		}
@@ -509,7 +512,7 @@ func (dl *downloadTester) InsertChain(blocks types.Blocks) (int, error) {
 	for i, block := range blocks {
 		if parent, ok := dl.ownBlocks[block.ParentHash()]; !ok {
 			return i, fmt.Errorf("InsertChain: unknown parent at position %d / %d", i, len(blocks))
-		} else if has, _ := dl.stateDb.HasTrieNode(parent.Root().ExtendZero()); !has {
+		} else if has, _ := dl.stateTrie.HasTrieNode(parent.Root().ExtendZero()); !has {
 			return i, fmt.Errorf("InsertChain: unknown parent state %x", parent.Root())
 		}
 		if _, ok := dl.ownHeaders[block.Hash()]; !ok {
@@ -517,7 +520,7 @@ func (dl *downloadTester) InsertChain(blocks types.Blocks) (int, error) {
 			dl.ownHeaders[block.Hash()] = block.Header()
 		}
 		dl.ownBlocks[block.Hash()] = block
-		if err := copyTrieNode(dl.stateDb, dl.peerDb, block.Root()); err != nil {
+		if err := copyTrieNode(dl.stateTrie, dl.peerTrie, block.Root()); err != nil {
 			return i, fmt.Errorf("InsertChain: missing block state root %x: %w", block.Root(), err)
 		}
 		dl.ownChainTd[block.Hash()] = new(big.Int).Add(dl.ownChainTd[block.ParentHash()], block.BlockScore())
@@ -546,11 +549,6 @@ func (dl *downloadTester) InsertReceiptChain(blocks types.Blocks, receipts []typ
 		}
 	}
 	return len(blocks), nil
-}
-
-// Snapshots returns the blockchain snapshot tree.
-func (dl *downloadTester) Snapshots() *snapshot.Tree {
-	return nil
 }
 
 // Rollback removes some recently added elements from the chain.
@@ -813,7 +811,7 @@ func (dlp *downloadTesterPeer) RequestNodeData(hashes []common.Hash) error {
 
 	results := make([][]byte, 0, len(hashes))
 	for _, hash := range hashes {
-		if data, err := dlp.dl.peerDb.ReadTrieNode(hash.ExtendZero()); err == nil {
+		if data, err := dlp.dl.peerTrie.ReadTrieNode(hash.ExtendZero()); err == nil {
 			if !dlp.dl.peerMissingStates[dlp.id][hash] {
 				results = append(results, data)
 			}
@@ -875,7 +873,7 @@ func assertOwnForkedChain(t *testing.T, tester *downloadTester, common int, leng
 			index = len(tester.ownHashes) - lengths[len(lengths)-1] + int(tester.downloader.queue.fastSyncPivot)
 		}
 		if index > 0 {
-			if statedb, err := state.New(tester.ownHeaders[tester.ownHashes[index]].Root, state.NewDatabase(trie.NewDatabase(tester.stateDb))); statedb == nil || err != nil {
+			if statedb, err := state.New(tester.ownHeaders[tester.ownHashes[index]].Root, statedb.NewDatabase(tester.stateDb, nil), nil, nil); statedb == nil || err != nil {
 				t.Fatalf("state reconstruction failed: %v", err)
 			}
 		}
@@ -2137,6 +2135,7 @@ func testDeliverHeadersHang(t *testing.T, protocol int, mode SyncMode) {
 	for i := range 200 {
 		tester := newTester(t)
 		tester.peerDb = master.peerDb
+		tester.peerTrie = master.peerTrie
 
 		tester.newPeer("peer", protocol, hashes, headers, blocks, receipts, stakingInfos)
 		// Whenever the downloader requests headers, flood it with

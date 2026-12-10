@@ -365,7 +365,7 @@ func buildUnsealedBlockWithTx(t *testing.T, chain *blockchain.BlockChain, txdata
 	if err := chain.PrepareHeader(header); err != nil {
 		t.Fatal(err)
 	}
-	state, err := chain.StateAt(parent.Root())
+	state, err := chain.StateAt(parent.Header())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +677,7 @@ func sealProposalWithForeignAuthor(t *testing.T, chain *blockchain.BlockChain, a
 		header.MixHash[i] = prevMixHash[i] ^ revealHash[i]
 	}
 
-	state, err := chain.StateAt(parent.Root())
+	state, err := chain.StateAt(parent.Header())
 	require.NoError(t, err)
 	block, err := chain.Processor().FinalizeState(header, state, nil, nil)
 	require.NoError(t, err)

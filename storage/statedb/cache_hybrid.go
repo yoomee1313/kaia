@@ -18,36 +18,36 @@
 
 package statedb
 
-func newHybridCache(config *TrieNodeCacheConfig) (TrieNodeCache, error) {
+func newHybridCache(config *TrieNodeCacheConfig) (trieNodeCache, error) {
 	redis, err := newRedisCache(config)
 	if err != nil {
 		return nil, err
 	}
 
-	return &HybridCache{
+	return &hybridCache{
 		local:  newFastCache(config),
 		remote: redis,
 	}, nil
 }
 
-// HybridCache integrates two kinds of caches: local, remote.
+// hybridCache integrates two kinds of caches: local, remote.
 // Local cache uses memory of the local machine and remote cache uses memory of the remote machine.
 // When it sets data to both caches, only remote cache is set asynchronously
-type HybridCache struct {
-	local  TrieNodeCache
-	remote *RedisCache
+type hybridCache struct {
+	local  trieNodeCache
+	remote *redisCache
 }
 
-func (cache *HybridCache) Local() TrieNodeCache {
+func (cache *hybridCache) Local() trieNodeCache {
 	return cache.local
 }
 
-func (cache *HybridCache) Set(k, v []byte) {
+func (cache *hybridCache) Set(k, v []byte) {
 	cache.local.Set(k, v)
 	cache.remote.SetAsync(k, v)
 }
 
-func (cache *HybridCache) Get(k []byte) []byte {
+func (cache *hybridCache) Get(k []byte) []byte {
 	ret := cache.local.Get(k)
 	if ret != nil {
 		return ret
@@ -59,15 +59,7 @@ func (cache *HybridCache) Get(k []byte) []byte {
 	return ret
 }
 
-func (cache *HybridCache) Has(k []byte) ([]byte, bool) {
-	ret, has := cache.local.Has(k)
-	if has {
-		return ret, has
-	}
-	return cache.remote.Has(k)
-}
-
-func (cache *HybridCache) UpdateStats() interface{} {
+func (cache *hybridCache) UpdateStats() interface{} {
 	type stats struct {
 		local  interface{}
 		remote interface{}
@@ -75,7 +67,7 @@ func (cache *HybridCache) UpdateStats() interface{} {
 	return stats{cache.local.UpdateStats(), cache.remote.UpdateStats()}
 }
 
-func (cache *HybridCache) SaveToFile(filePath string, concurrency int) error {
+func (cache *hybridCache) SaveToFile(filePath string, concurrency int) error {
 	if err := cache.local.SaveToFile(filePath, concurrency); err != nil {
 		logger.Error("failed to save local cache to file",
 			"filePath", filePath, "concurrency", concurrency, "err", err)
@@ -84,7 +76,7 @@ func (cache *HybridCache) SaveToFile(filePath string, concurrency int) error {
 	return nil
 }
 
-func (cache *HybridCache) Close() error {
+func (cache *hybridCache) Close() error {
 	err := cache.local.Close()
 	if err != nil {
 		return err

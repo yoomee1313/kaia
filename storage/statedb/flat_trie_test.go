@@ -34,6 +34,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -61,7 +62,7 @@ func Test_FlatTrie_Random(t *testing.T) {
 	// }
 	// fmt.Printf("}\n")
 
-	// Construct the tries in both SecureTrie and FlatTrie
+	// Construct the tries in both secureTrie and FlatTrie
 	secureTrie := newEmptySecureTrie()
 	fnNewSecureTrie := func(common.Address) trieInterface { return newEmptySecureTrie() }
 	accountTrie1, storageTries1 := constructTrie(t, secureTrie, fnNewSecureTrie, accounts, storages)
@@ -70,19 +71,14 @@ func Test_FlatTrie_Random(t *testing.T) {
 	require.NoError(t, err)
 	defer dm.Close()
 
-	flatAccountTrie, err := NewFlatAccountTrie(dm, common.Hash{}, &TrieOpts{
-		BaseBlockNumber: 0,
-		CommitGenesis:   true,
+	flatAccountTrie, err := newFlatAccountTrie(dm, common.Hash{}, &TrieOpts{
+		CommitGenesis: true,
 	})
 	require.NoError(t, err)
 	fnNewFlatStorageTrie := func(addr common.Address) trieInterface {
-		flatStorageTrie, err := NewFlatStorageTrie(dm, addr, common.Hash{}, &TrieOpts{
-			BaseBlockNumber: 0,
-			CommitGenesis:   true,
-			AccountTrie:     flatAccountTrie,
-		})
+		storageTrie, err := flatAccountTrie.OpenStorage(addr, common.ExtHash{})
 		require.NoError(t, err)
-		return flatStorageTrie
+		return storageTrie.(*flatStorageTrie)
 	}
 	accountTrie2, storageTries2 := constructTrie(t, flatAccountTrie, fnNewFlatStorageTrie, accounts, storages)
 
@@ -350,4 +346,25 @@ func randHash(r *rand.Rand) common.Hash {
 	h := make([]byte, 32)
 	r.Read(h)
 	return common.BytesToHash(h)
+}
+
+func TestOpenFlatTrie(t *testing.T) {
+	dbm := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	defer dbm.Close()
+	assert.Nil(t, NewDatabase(dbm, nil).flat, "none before it is opened")
+
+	dbm2 := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	defer dbm2.Close()
+	require.NoError(t, OpenFlatTrie(dbm2))
+	flatDB := NewDatabase(dbm2, nil)
+	assert.NotNil(t, flatDB.flat)
+	tr, err := flatDB.OpenAccountTrie(common.Hash{}, nil)
+	require.NoError(t, err)
+	_, err = tr.Prove(common.Hash{}.Bytes())
+	assert.ErrorIs(t, err, errFlatTrieUnsupported)
+
+	assert.Error(t, OpenFlatTrie(dbm), "the database was used without a flat trie")
+	mem := database.NewMemoryDBManager()
+	require.NoError(t, OpenFlatTrie(mem))
+	assert.Nil(t, NewDatabase(mem, nil).flat, "a memory database has no flat trie")
 }

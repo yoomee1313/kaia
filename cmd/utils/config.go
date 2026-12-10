@@ -739,14 +739,14 @@ func (kCfg *KaiaConfig) SetKaiaConfig(ctx *cli.Context, stack *node.Node) {
 	cfg.TrieNodeCacheConfig = statedb.TrieNodeCacheConfig{
 		CacheType: statedb.TrieNodeCacheType(ctx.String(TrieNodeCacheTypeFlag.
 			Name)).ToValid(),
-		NumFetcherPrefetchWorker: ctx.Int(NumFetcherPrefetchWorkerFlag.Name),
-		UseSnapshotForPrefetch:   ctx.Bool(UseSnapshotForPrefetchFlag.Name),
-		LocalCacheSizeMiB:        ctx.Int(TrieNodeCacheLimitFlag.Name),
-		FastCacheFileDir:         ctx.String(DataDirFlag.Name) + "/fastcache",
-		FastCacheSavePeriod:      ctx.Duration(TrieNodeCacheSavePeriodFlag.Name),
-		RedisEndpoints:           ctx.StringSlice(TrieNodeCacheRedisEndpointsFlag.Name),
-		RedisClusterEnable:       ctx.Bool(TrieNodeCacheRedisClusterFlag.Name),
+		LocalCacheSizeMiB:   ctx.Int(TrieNodeCacheLimitFlag.Name),
+		FastCacheFileDir:    ctx.String(DataDirFlag.Name) + "/fastcache",
+		FastCacheSavePeriod: ctx.Duration(TrieNodeCacheSavePeriodFlag.Name),
+		RedisEndpoints:      ctx.StringSlice(TrieNodeCacheRedisEndpointsFlag.Name),
+		RedisClusterEnable:  ctx.Bool(TrieNodeCacheRedisClusterFlag.Name),
 	}
+	cfg.NumFetcherPrefetchWorker = ctx.Int(NumFetcherPrefetchWorkerFlag.Name)
+	cfg.UseSnapshotForPrefetch = ctx.Bool(UseSnapshotForPrefetchFlag.Name)
 	cfg.KES = blockchain.KESConfig{
 		RedisEndpoints:     ctx.StringSlice(TrieNodeCacheRedisEndpointsFlag.Name),
 		RedisClusterEnable: ctx.Bool(TrieNodeCacheRedisClusterFlag.Name),
