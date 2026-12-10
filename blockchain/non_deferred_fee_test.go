@@ -71,7 +71,7 @@ func TestNonDeferredFeeAcrossPermissionless(t *testing.T) {
 	importGenerated(t, config, gspec, blocks)
 
 	balanceAt := func(block *types.Block) *big.Int {
-		statedb, err := state.New(block.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := state.NewManager(db, state.ManagerConfig{}).StateAt(block.Header())
 		require.NoError(t, err)
 		return statedb.GetBalance(rewardbase)
 	}
@@ -137,7 +137,7 @@ func TestNonDeferredFeeOddRounding(t *testing.T) {
 	importGenerated(t, config, gspec, blocks)
 
 	balanceAt := func(block *types.Block) *big.Int {
-		statedb, err := state.New(block.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := state.NewManager(db, state.ManagerConfig{}).StateAt(block.Header())
 		require.NoError(t, err)
 		return statedb.GetBalance(rewardbase)
 	}
@@ -220,7 +220,7 @@ func TestNonDeferredFeeAcrossPermissionlessFeeDelegated(t *testing.T) {
 	importGenerated(t, config, gspec, blocks)
 
 	stateAt := func(block *types.Block) *state.StateDB {
-		statedb, err := state.New(block.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := state.NewManager(db, state.ManagerConfig{}).StateAt(block.Header())
 		require.NoError(t, err)
 		return statedb
 	}

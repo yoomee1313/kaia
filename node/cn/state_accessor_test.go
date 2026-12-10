@@ -58,11 +58,13 @@ func newStateAccessorTestCN(t *testing.T, key *ecdsa.PrivateKey) (*CN, *blockcha
 		b.AddTx(signTransfer(t, key, uint64(i), signer))
 	})
 	chain, err := blockchain.NewBlockChain(db, &blockchain.CacheConfig{
-		CacheSize:           512,
-		BlockInterval:       blockchain.DefaultBlockInterval,
-		TriesInMemory:       blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
+		ManagerConfig: state.ManagerConfig{
+			CacheSize:           512,
+			BlockInterval:       blockchain.DefaultBlockInterval,
+			TriesInMemory:       blockchain.DefaultTriesInMemory,
+			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+			SnapshotCacheSize:   512,
+		},
 	}, config, faker.NewFaker(), vm.Config{})
 	assert.NoError(t, err)
 	_, err = chain.InsertChain(blocks)
@@ -70,14 +72,19 @@ func newStateAccessorTestCN(t *testing.T, key *ecdsa.PrivateKey) (*CN, *blockcha
 	return &CN{blockchain: chain, chainDB: db, chainConfig: config, config: &Config{}}, chain
 }
 
-// inMemory reports whether the state root is still held by the chain's trie database.
+// inMemory reports whether the state root is still held by the chain's trie
+// database. The test chain writes no state to disk, so a root node found is in
+// memory.
 func inMemory(chain *blockchain.BlockChain, root common.Hash) bool {
-	for _, h := range chain.StateCache().TrieDB().Nodes() {
-		if h == root.ExtendZero() {
-			return true
-		}
-	}
-	return false
+	return chain.States().HasState(root)
+}
+
+// dropChainReference drops the chain's own reference to the state of root, as
+// its garbage collection would.
+func dropChainReference(t *testing.T, chain *blockchain.BlockChain, root common.Hash) {
+	sdb, err := chain.State()
+	assert.NoError(t, err)
+	chain.States().ReleaseState(sdb, root)
 }
 
 // TestStateAtTransactionReleasesOnError checks that stateAtTransaction drops its
@@ -89,8 +96,7 @@ func TestStateAtTransactionReleasesOnError(t *testing.T) {
 	// assertReleased checks that stateAtTransaction dropped exactly its own reference to root.
 	assertReleased := func(t *testing.T, chain *blockchain.BlockChain, root common.Hash) {
 		assert.True(t, inMemory(chain, root), "the chain's own reference was dropped too")
-		// Drop the chain's own reference, as its garbage collection would.
-		chain.StateCache().TrieDB().Dereference(root)
+		dropChainReference(t, chain, root)
 		assert.False(t, inMemory(chain, root), "the state is still referenced")
 	}
 
@@ -128,8 +134,7 @@ func TestStateAtTransactionHandsOverOnSuccess(t *testing.T) {
 	key, _ := crypto.GenerateKey()
 	// assertHandedOver checks that the caller's release drops the only reference left to root.
 	assertHandedOver := func(t *testing.T, chain *blockchain.BlockChain, root common.Hash, release func()) {
-		// Drop the chain's own reference, as its garbage collection would.
-		chain.StateCache().TrieDB().Dereference(root)
+		dropChainReference(t, chain, root)
 		assert.True(t, inMemory(chain, root), "the state was released before the caller was done")
 		release()
 		assert.False(t, inMemory(chain, root), "the caller's release did not drop the reference")
@@ -165,6 +170,21 @@ func (failingInitModule) InitializeState(*types.Header, *state.StateDB) error {
 
 func (failingInitModule) FinalizeState(*types.Header, *state.StateDB, []*types.Transaction, []*types.Receipt) error {
 	return nil
+}
+
+// TestStateAtBlockMissingStateWithoutReexec checks that stateAtBlock returns
+// an error for a state that is neither in the live database nor regenerated.
+func TestStateAtBlockMissingStateWithoutReexec(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	cn, chain := newStateAccessorTestCN(t, key)
+	head := chain.CurrentBlock()
+	dropChainReference(t, chain, head.Root())
+	assert.False(t, inMemory(chain, head.Root()))
+
+	statedb, release, err := cn.stateAtBlock(context.Background(), head, 0, nil, true, false)
+	assert.Error(t, err)
+	assert.Nil(t, statedb)
+	assert.Nil(t, release)
 }
 
 // TestStateAtBlockStopsRegenerationWhenCancelled checks that historical state

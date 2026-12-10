@@ -242,7 +242,6 @@ func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, isTestExecutio
 	if logs := rlpHash(st.Logs()); logs != common.Hash(post.Logs) {
 		return fmt.Errorf("post state logs hash mismatch: got %x, want %x", logs, post.Logs)
 	}
-	st, _ = state.New(root, st.Database(), nil, nil)
 	return nil
 }
 
@@ -356,9 +355,9 @@ func (t *StateTest) gasLimit(subtest StateSubtest) uint64 {
 	return t.json.Tx.GasLimit[t.json.Post[subtest.Fork][subtest.Index].Indexes.Gas]
 }
 
-func MakePreState(db database.DBManager, accounts blockchain.GenesisAlloc, isTestExecutionSpecState bool, rules params.Rules) *state.StateDB {
-	sdb := state.NewDatabase(db)
-	statedb, _ := state.New(common.Hash{}, sdb, nil, nil)
+func MakePreState(db database.Tables, accounts blockchain.GenesisAlloc, isTestExecutionSpecState bool, rules params.Rules) *state.StateDB {
+	states := state.NewManager(db, state.ManagerConfig{})
+	statedb, _ := states.StateAt(&types.Header{Number: common.Big0})
 	for addr, a := range accounts {
 		if isTestExecutionSpecState {
 			if _, ok := types.ParseDelegation(a.Code); ok && rules.IsPrague {
@@ -382,7 +381,7 @@ func MakePreState(db database.DBManager, accounts blockchain.GenesisAlloc, isTes
 	}
 	// Commit and re-open to start with a clean state.
 	root, _ := statedb.Commit(false)
-	statedb, _ = state.New(root, sdb, nil, nil)
+	statedb, _ = states.StateAt(&types.Header{Number: common.Big0, Root: root})
 	return statedb
 }
 
@@ -575,9 +574,7 @@ func useEthState(statedb *state.StateDB) (common.Hash, error) {
 }
 
 func useEthStateRootWithOption(statedb *state.StateDB, deleteEmptyObjects bool) (common.Hash, error) {
-	memDb := database.NewMemoryDBManager()
-	db := state.NewDatabase(memDb)
-	newState, _ := state.New(common.Hash{}, db, nil, nil)
+	newState := state.NewMemory()
 
 	for addr, acc := range statedb.RawDump().Accounts {
 		b, ok := new(big.Int).SetString(acc.Balance, 10)

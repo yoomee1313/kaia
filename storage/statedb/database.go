@@ -87,14 +87,15 @@ type DatabaseReader interface {
 // the disk database. The aim is to accumulate trie writes in-memory and only
 // periodically flush a couple tries to disk, garbage collecting the remainder.
 type Database struct {
-	diskDB database.DBManager // Persistent storage for matured trie nodes
+	diskDB database.Tables // Persistent storage for matured trie nodes
+	tables stateTables     // Tables of diskDB
 
 	nodes  map[common.ExtHash]*cachedNode // Data and references relationships of a trie node
 	oldest common.ExtHash                 // Oldest tracked node, flush-list head
 	newest common.ExtHash                 // Newest tracked node, flush-list tail
 
 	preimages    map[common.Hash][]byte // Preimages of nodes from the secure trie
-	pruningMarks []database.PruningMark // Trie node pruning marks from the pruning trie
+	pruningMarks []PruningMark          // Trie node pruning marks from the pruning trie
 
 	gctime  time.Duration      // Time spent on garbage collection since last commit
 	gcnodes uint64             // Nodes garbage collected since last commit
@@ -297,14 +298,14 @@ func expandNode(hash hashNode, n node) node {
 
 // NewDatabase creates a new trie database to store ephemeral trie content before
 // its written out to disk or garbage collected.
-func NewDatabase(diskDB database.DBManager) *Database {
+func NewDatabase(diskDB database.Tables) *Database {
 	return NewDatabaseWithNewCache(diskDB, GetEmptyTrieNodeCacheConfig())
 }
 
 // NewDatabaseWithNewCache creates a new trie database to store ephemeral trie content
 // before its written out to disk or garbage collected. It also acts as a read cache
 // for nodes loaded from disk.
-func NewDatabaseWithNewCache(diskDB database.DBManager, cacheConfig *TrieNodeCacheConfig) *Database {
+func NewDatabaseWithNewCache(diskDB database.Tables, cacheConfig *TrieNodeCacheConfig) *Database {
 	trieNodeCache, err := NewTrieNodeCache(cacheConfig)
 	if err != nil {
 		logger.Error("Invalid trie node cache config", "err", err, "config", cacheConfig)
@@ -312,6 +313,7 @@ func NewDatabaseWithNewCache(diskDB database.DBManager, cacheConfig *TrieNodeCac
 
 	return &Database{
 		diskDB:              diskDB,
+		tables:              openTables(diskDB),
 		nodes:               map[common.ExtHash]*cachedNode{{}: {}},
 		preimages:           make(map[common.Hash][]byte),
 		trieNodeCache:       trieNodeCache,
@@ -322,9 +324,10 @@ func NewDatabaseWithNewCache(diskDB database.DBManager, cacheConfig *TrieNodeCac
 // NewDatabaseWithExistingCache creates a new trie database to store ephemeral trie content
 // before its written out to disk or garbage collected. It also acts as a read cache
 // for nodes loaded from disk.
-func NewDatabaseWithExistingCache(diskDB database.DBManager, cache TrieNodeCache) *Database {
+func NewDatabaseWithExistingCache(diskDB database.Tables, cache TrieNodeCache) *Database {
 	return &Database{
 		diskDB:        diskDB,
+		tables:        openTables(diskDB),
 		nodes:         map[common.ExtHash]*cachedNode{{}: {}},
 		preimages:     make(map[common.Hash][]byte),
 		trieNodeCache: cache,
@@ -346,18 +349,13 @@ func getTrieNodeCacheSizeMiB() int {
 }
 
 // DiskDB retrieves the persistent database backing the trie database.
-func (db *Database) DiskDB() database.DBManager {
+func (db *Database) DiskDB() database.Tables {
 	return db.diskDB
 }
 
 // TrieNodeCache retrieves the trieNodeCache of the trie database.
 func (db *Database) TrieNodeCache() TrieNodeCache {
 	return db.trieNodeCache
-}
-
-// GetTrieNodeCacheConfig returns the configuration of TrieNodeCache.
-func (db *Database) GetTrieNodeCacheConfig() *TrieNodeCacheConfig {
-	return db.trieNodeCacheConfig
 }
 
 // GetTrieNodeLocalCacheByteLimit returns the byte size of trie node cache.
@@ -464,7 +462,7 @@ func (db *Database) insertPreimage(hash common.Hash, preimage []byte) {
 // insertPruningMark writes a new pruning mark to the memory database.
 // Note, this method assumes that the database's lock is held!
 func (db *Database) insertPruningMark(hash common.ExtHash, blockNum uint64) {
-	db.pruningMarks = append(db.pruningMarks, database.PruningMark{
+	db.pruningMarks = append(db.pruningMarks, PruningMark{
 		Number: blockNum,
 		Hash:   hash,
 	})
@@ -480,6 +478,22 @@ func (db *Database) getCachedNode(hash common.ExtHash) []byte {
 		}
 	}
 	return nil
+}
+
+// DoesExistNodeInPersistent returns if the node exists on the persistent database or its cache.
+func (db *Database) DoesExistNodeInPersistent(hash common.ExtHash) bool {
+	// Retrieve the node from DB cache if available
+	if enc := db.getCachedNode(hash); enc != nil {
+		return true
+	}
+
+	// Content unavailable in DB cache, attempt to retrieve from disk
+	enc, err := readTrieNode(db.tables.nodes, hash)
+	if err == nil && enc != nil {
+		return true
+	}
+
+	return false
 }
 
 // setCachedNode stores an encoded node to the trie node cache if enabled.
@@ -515,7 +529,7 @@ func (db *Database) node(hash common.ExtHash) (n node, fromDB bool) {
 	}
 
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
+	enc, err := readTrieNode(db.tables.nodes, hash)
 	if err != nil || enc == nil {
 		return nil, true
 	}
@@ -544,7 +558,7 @@ func (db *Database) Node(hash common.ExtHash) ([]byte, error) {
 		return node.rlp(), nil
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
+	enc, err := readTrieNode(db.tables.nodes, hash)
 	if err == nil && enc != nil {
 		db.setCachedNode(hash, enc)
 		recordTrieCacheMiss()
@@ -572,37 +586,12 @@ func (db *Database) NodeFromOld(hash common.ExtHash) ([]byte, error) {
 		return node.rlp(), nil
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNodeFromOld(hash)
+	enc, err := readTrieNode(db.diskDB.Table(database.TrieNodes), hash) // the current table has all the nodes
 	if err == nil && enc != nil {
 		db.setCachedNode(hash, enc)
 		recordTrieCacheMiss()
 	}
 	return enc, err
-}
-
-// DoesExistCachedNode returns if the node exists on cached trie node in memory.
-func (db *Database) DoesExistCachedNode(hash common.ExtHash) bool {
-	// Retrieve the node from cache if available
-	db.lock.RLock()
-	_, ok := db.nodes[hash]
-	db.lock.RUnlock()
-	return ok
-}
-
-// DoesExistNodeInPersistent returns if the node exists on the persistent database or its cache.
-func (db *Database) DoesExistNodeInPersistent(hash common.ExtHash) bool {
-	// Retrieve the node from DB cache if available
-	if enc := db.getCachedNode(hash); enc != nil {
-		return true
-	}
-
-	// Content unavailable in DB cache, attempt to retrieve from disk
-	enc, err := db.diskDB.ReadTrieNode(hash)
-	if err == nil && enc != nil {
-		return true
-	}
-
-	return false
 }
 
 // preimage retrieves a cached trie node pre-image from memory. If it cannot be
@@ -617,7 +606,7 @@ func (db *Database) preimage(hash common.Hash) []byte {
 		return preimage
 	}
 	// Content unavailable in memory, attempt to retrieve from disk
-	return db.diskDB.ReadPreimage(hash)
+	return getValue(db.tables.preimages, hash.Bytes())
 }
 
 // Nodes retrieves the hashes of all the nodes cached within the memory database.
@@ -764,21 +753,21 @@ func (db *Database) Cap(limit common.StorageSize) error {
 	flushPreimages := db.preimagesSize > 4*1024*1024
 	numPreimages := 0
 	if flushPreimages {
-		db.diskDB.WritePreimages(0, db.preimages)
+		writePreimages(db.tables.preimages, 0, db.preimages)
 		numPreimages = len(db.preimages)
 	}
-	db.diskDB.WritePruningMarks(db.pruningMarks)
+	writePruningMarks(db.tables.pruningMarks, db.pruningMarks)
 	numPruningMarks := len(db.pruningMarks)
 
 	// Keep committing nodes from the flush-list until we're below allowance
 	oldest := db.oldest
-	batch := db.diskDB.NewBatch(database.StateTrieDB)
+	batch := db.tables.nodes.NewBatch()
 	defer batch.Release()
 	for size > limit && !common.EmptyExtHash(oldest) {
 		// Fetch the oldest referenced node and push into the batch
 		node := db.nodes[oldest]
 		enc := node.rlp()
-		db.diskDB.PutTrieNodeToBatch(batch, oldest, enc)
+		writeTrieNode(batch, oldest, enc)
 		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
 			db.lock.RUnlock()
 			return err
@@ -809,7 +798,7 @@ func (db *Database) Cap(limit common.StorageSize) error {
 		db.preimages = make(map[common.Hash][]byte)
 		db.preimagesSize = 0
 	}
-	db.pruningMarks = []database.PruningMark{}
+	db.pruningMarks = []PruningMark{}
 
 	for db.oldest != oldest {
 		node := db.nodes[db.oldest]
@@ -864,7 +853,7 @@ func (db *Database) writeBatchNodes(node common.ExtHash) error {
 		go db.concurrentCommit(child, resultCh, i)
 	}
 
-	batch := db.diskDB.NewBatch(database.StateTrieDB)
+	batch := db.tables.nodes.NewBatch()
 	defer batch.Release()
 	for numGoRoutines > 0 {
 		result := <-resultCh
@@ -873,14 +862,14 @@ func (db *Database) writeBatchNodes(node common.ExtHash) error {
 			continue
 		}
 
-		db.diskDB.PutTrieNodeToBatch(batch, result.hash, result.val)
+		writeTrieNode(batch, result.hash, result.val)
 		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
 			return err
 		}
 	}
 
 	enc := rootNode.rlp()
-	db.diskDB.PutTrieNodeToBatch(batch, node, enc)
+	writeTrieNode(batch, node, enc)
 	if err := batch.Write(); err != nil {
 		logger.Error("Failed to write trie to disk", "err", err)
 		return err
@@ -911,8 +900,8 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 	db.lock.RLock()
 
 	commitStart := time.Now()
-	db.diskDB.WritePreimages(0, db.preimages)
-	db.diskDB.WritePruningMarks(db.pruningMarks)
+	writePreimages(db.tables.preimages, 0, db.preimages)
+	writePruningMarks(db.tables.pruningMarks, db.pruningMarks)
 	numPreimages := len(db.preimages)
 	numPruningMarks := len(db.pruningMarks)
 
@@ -931,7 +920,7 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 
 	db.preimages = make(map[common.Hash][]byte)
 	db.preimagesSize = 0
-	db.pruningMarks = []database.PruningMark{}
+	db.pruningMarks = []PruningMark{}
 
 	uncacheStart := time.Now()
 	db.uncache(hash)

@@ -34,6 +34,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -350,4 +351,20 @@ func randHash(r *rand.Rand) common.Hash {
 	h := make([]byte, 32)
 	r.Read(h)
 	return common.BytesToHash(h)
+}
+
+func TestOpenFlatTrie(t *testing.T) {
+	dbm := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	defer dbm.Close()
+	assert.Nil(t, NewDatabase(dbm).FlatTrie(), "none before it is opened")
+
+	dbm2 := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	defer dbm2.Close()
+	require.NoError(t, OpenFlatTrie(dbm2))
+	assert.NotNil(t, NewDatabase(dbm2).FlatTrie())
+
+	assert.Error(t, OpenFlatTrie(dbm), "the database was used without a flat trie")
+	mem := database.NewMemoryDBManager()
+	require.NoError(t, OpenFlatTrie(mem))
+	assert.Nil(t, NewDatabase(mem).FlatTrie(), "a memory database has no flat trie")
 }

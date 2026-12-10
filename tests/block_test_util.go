@@ -395,7 +395,7 @@ func (t *BlockTest) Run() error {
 		return err
 	}
 
-	st, err := state.New(gblock.Root(), state.NewDatabase(db), nil, nil)
+	st, err := state.NewManager(db, state.ManagerConfig{}).StateAt(gblock.Header())
 	if err != nil {
 		return err
 	}

@@ -35,15 +35,15 @@ func TestNodeIteratorCoverage(t *testing.T) {
 	db, root, _ := makeTestState(t)
 	db.TrieDB().Commit(root, false, 0)
 
-	state, err := New(root, db, nil, nil)
+	nodeIt, err := newNodeIterator(db, root)
 	if err != nil {
 		t.Fatalf("failed to create state trie at %x: %v", root, err)
 	}
 	// Gather all the node hashes found by the iterator
 	iterated := make(map[common.Hash]struct{})
-	for it := NewNodeIterator(state); it.Next(); {
-		if it.Hash != (common.Hash{}) {
-			iterated[it.Hash] = struct{}{}
+	for nodeIt.Next() {
+		if nodeIt.Hash != (common.Hash{}) {
+			iterated[nodeIt.Hash] = struct{}{}
 		}
 	}
 
@@ -68,13 +68,13 @@ func TestNodeIteratorCoverage(t *testing.T) {
 	}
 	// iterated hashes contains all DiskDB keys
 	// StateTrieDB contains preimages, codes and nodes
-	it := db.TrieDB().DiskDB().GetMemDB().NewIterator(nil, nil)
+	it := db.TrieDB().DiskDB().Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
 	for it.Next() {
 		key := it.Key()
 		if bytes.HasPrefix(key, []byte("secure-key-")) {
 			continue // skip preimages
 		}
-		if isCode, _ := database.IsCodeKey(key); isCode {
+		if bytes.HasPrefix(key, []byte("c")) && len(key) == 1+common.HashLength {
 			continue // skip codes
 		}
 		hash := common.BytesToExtHash(key).Unextend()

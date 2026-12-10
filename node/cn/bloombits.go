@@ -109,7 +109,7 @@ type BloomIndexer struct {
 
 // NewBloomIndexer returns a chain indexer that generates bloom bits data for the
 // canonical chain for fast logs filtering.
-func NewBloomIndexer(db database.DBManager, size uint64) *blockchain.ChainIndexer {
+func NewBloomIndexer(db database.Tables, size uint64) *blockchain.ChainIndexer {
 	backend := &BloomIndexer{
 		db:   db,
 		size: size,

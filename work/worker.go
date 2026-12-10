@@ -232,7 +232,7 @@ func (self *worker) pending() (*types.Block, types.Receipts, *state.StateDB) {
 		return nil, nil, nil
 	}
 	receipts := self.chain.GetReceiptsByBlockHash(block.Hash())
-	state, err := self.chain.StateAt(block.Root())
+	state, err := self.chain.StateAt(block.Header())
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -354,7 +354,7 @@ func (self *worker) update() {
 func (self *worker) makeCurrent(parent *types.Block, header *types.Header) error {
 	// The state is written with the block, so with live pruning it marks the
 	// trie nodes the block makes obsolete, as in inserting a block.
-	stateDB, err := self.chain.PrunableStateAt(parent.Root(), parent.NumberU64())
+	stateDB, err := self.chain.PrunableStateAt(parent.Header())
 	if err != nil {
 		return err
 	}

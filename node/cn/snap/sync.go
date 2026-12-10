@@ -392,7 +392,8 @@ type SyncPeer interface {
 //   - The peer delivers a stale response after a previous timeout
 //   - The peer delivers a refusal to serve the requested state
 type Syncer struct {
-	db database.DBManager // Database to store the trie nodes into (and dedup)
+	db     database.Tables   // Database to store the trie nodes into (and dedup)
+	trieDB *statedb.Database // State trie table of db, to store the trie nodes and codes into
 
 	root    common.Hash    // Current state trie root being synced
 	tasks   []*accountTask // Current account task set being synced
@@ -455,9 +456,10 @@ type Syncer struct {
 
 // NewSyncer creates a new snapshot syncer to download the Ethereum state over the
 // snap protocol.
-func NewSyncer(db database.DBManager) *Syncer {
+func NewSyncer(db database.Tables) *Syncer {
 	return &Syncer{
-		db: db,
+		db:     db,
+		trieDB: statedb.NewDatabase(db),
 
 		peers:    make(map[string]SyncPeer),
 		peerJoin: new(event.Feed),
@@ -550,7 +552,7 @@ func (s *Syncer) Sync(root common.Hash, cancel chan struct{}) error {
 	s.lock.Lock()
 	s.root = root
 	s.healer = &healTask{
-		scheduler: state.NewStateSync(root, s.db, nil, nil, s.onHealState),
+		scheduler: state.NewStateSync(root, s.trieDB, nil, nil, s.onHealState),
 		trieTasks: make(map[common.Hash]statedb.SyncPath),
 		codeTasks: make(map[common.Hash]struct{}),
 	}
@@ -1773,7 +1775,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		pacc := account.GetProgramAccount(acc)
 		// Check if the account is a contract with an unknown code
 		if pacc != nil && !bytes.Equal(pacc.GetCodeHash(), types.EmptyCodeHash.Bytes()) {
-			if !s.db.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
+			if !s.trieDB.HasCodeWithPrefix(common.BytesToHash(pacc.GetCodeHash())) {
 				res.task.codeTasks[common.BytesToHash(pacc.GetCodeHash())] = struct{}{}
 				res.task.needCode[i] = true
 				res.task.pend++
@@ -1781,7 +1783,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 		}
 		// Check if the account is a contract with an unknown storage trie
 		if pacc != nil && pacc.GetStorageRoot().Unextend() != types.EmptyRootHash {
-			if ok, err := s.db.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
+			if ok, err := s.trieDB.HasTrieNode(pacc.GetStorageRoot()); err != nil || !ok {
 				// If there was a previous large state retrieval in progress,
 				// don't restart it from scratch. This happens if a sync cycle
 				// is interrupted and resumed later. However, *do* update the
@@ -1823,7 +1825,7 @@ func (s *Syncer) processAccountResponse(res *accountResponse) {
 // processBytecodeResponse integrates an already validated bytecode response
 // into the account tasks.
 func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 
 	var codes uint64
@@ -1845,7 +1847,7 @@ func (s *Syncer) processBytecodeResponse(res *bytecodeResponse) {
 		}
 		// Push the bytecode into a database batch
 		codes++
-		s.db.PutCodeToBatch(batch, hash, code)
+		s.trieDB.PutCodeToBatch(batch, hash, code)
 	}
 	bytes := common.StorageSize(batch.ValueSize())
 	if err := batch.Write(); err != nil {
@@ -2093,7 +2095,7 @@ func (s *Syncer) processTrienodeHealResponse(res *trienodeHealResponse) {
 			logger.Error("Invalid trienode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)
@@ -2130,7 +2132,7 @@ func (s *Syncer) processBytecodeHealResponse(res *bytecodeHealResponse) {
 			logger.Error("Invalid bytecode processed", "hash", hash, "err", err)
 		}
 	}
-	batch := s.db.NewBatch(database.StateTrieDB)
+	batch := s.trieDB.NewBatch()
 	defer batch.Release()
 	if _, err := s.healer.scheduler.Commit(batch); err != nil {
 		logger.Error("Failed to commit healing data", "err", err)

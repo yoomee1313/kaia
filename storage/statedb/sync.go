@@ -375,11 +375,11 @@ func (s *TrieSync) Process(result SyncResult) error {
 
 // Commit flushes the data stored in the internal membatch out to persistent
 // storage, returning the number of items written and any occurred error.
-func (s *TrieSync) Commit(dbw database.Batch) (int, error) {
+func (s *TrieSync) Commit(dbw database.TablesBatch) (int, error) {
 	written := 0
 	// Dump the membatch into a database dbw
 	for key, value := range s.membatch.nodes {
-		if err := dbw.Put(database.TrieNodeKey(key.ExtendZero()), value); err != nil { // only works with hash32
+		if err := dbw.Table(database.TrieNodes).Put(TrieNodeKey(key.ExtendZero()), value); err != nil { // only works with hash32
 			return written, err
 		}
 		if s.bloom != nil {
@@ -391,7 +391,7 @@ func (s *TrieSync) Commit(dbw database.Batch) (int, error) {
 		written += 1
 	}
 	for key, value := range s.membatch.codes {
-		if err := dbw.Put(database.CodeKey(key), value); err != nil {
+		if err := dbw.Table(database.Codes).Put(key[:], value); err != nil {
 			return written, err
 		}
 		if s.bloom != nil {

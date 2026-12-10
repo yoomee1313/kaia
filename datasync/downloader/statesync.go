@@ -304,7 +304,7 @@ func newStateSync(d *Downloader, root common.Hash) *stateSync {
 	return &stateSync{
 		d:         d,
 		root:      root,
-		sched:     state.NewStateSync(root, d.stateDB, d.stateBloom, nil, nil),
+		sched:     state.NewStateSync(root, d.stateTrieDB, d.stateBloom, nil, nil),
 		keccak:    sha3.NewKeccak256(),
 		trieTasks: make(map[common.Hash]*trieTask),
 		codeTasks: make(map[common.Hash]*codeTask),
@@ -415,7 +415,7 @@ func (s *stateSync) commit(force bool) error {
 		return nil
 	}
 	start := time.Now()
-	stateTrieBatch := s.d.stateDB.NewBatch(database.StateTrieDB)
+	stateTrieBatch := s.d.stateTrieDB.NewBatch()
 	defer stateTrieBatch.Release()
 	if written, err := s.sched.Commit(stateTrieBatch); written == 0 || err != nil {
 		return err

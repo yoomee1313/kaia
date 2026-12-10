@@ -67,7 +67,7 @@ type HeaderChain struct {
 //	getValidator should return the parent's validator
 //	procInterrupt points to the parent's interrupt semaphore
 //	wg points to the parent's shutdown wait group
-func NewHeaderChain(chainDB database.DBManager, config *params.ChainConfig, sealer consensus.Sealer, validator Validator, procInterrupt func() bool) (*HeaderChain, error) {
+func NewHeaderChain(chainDB database.Tables, config *params.ChainConfig, sealer consensus.Sealer, validator Validator, procInterrupt func() bool) (*HeaderChain, error) {
 	// Seed a fast but crypto originating random generator
 	seed, err := crand.Int(crand.Reader, big.NewInt(math.MaxInt64))
 	if err != nil {
@@ -458,6 +458,6 @@ func (hc *HeaderChain) State() (*state.StateDB, error) {
 	return nil, errors.New("HeaderChain does not support State() method")
 }
 
-func (hc *HeaderChain) StateAt(root common.Hash) (*state.StateDB, error) {
+func (hc *HeaderChain) StateAt(header *types.Header) (*state.StateDB, error) {
 	return nil, errors.New("HeaderChain does not support StateAt() method")
 }

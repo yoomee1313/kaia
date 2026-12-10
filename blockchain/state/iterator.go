@@ -22,25 +22,18 @@ package state
 import (
 	"bytes"
 	"fmt"
-	"time"
 
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/statedb"
-	"github.com/pkg/errors"
 )
 
-var (
-	errIterator   = errors.New("iterator error")
-	errStopByQuit = errors.New("stopByQuit")
-)
-
-// NodeIterator is an iterator to traverse the entire state trie post-order,
+// nodeIterator is an iterator to traverse the entire state trie post-order,
 // including all of the contract code and contract state tries.
-type NodeIterator struct {
-	state *StateDB // State being iterated
+type nodeIterator struct {
+	db   stateDatabase     // Database of the tries
+	trie statedb.StateTrie // State trie being iterated, nil once the iteration ends
 
 	stateIt statedb.NodeIterator // Primary iterator for the global state trie
 	dataIt  statedb.NodeIterator // Secondary iterator for the data trie of a contract
@@ -57,17 +50,23 @@ type NodeIterator struct {
 	Error error // Failure set in case of an internal error in the iteratord
 }
 
-// NewNodeIterator creates an post-order state node iterator.
-func NewNodeIterator(state *StateDB) *NodeIterator {
-	return &NodeIterator{
-		state: state,
+// newNodeIterator creates an post-order state node iterator.
+func newNodeIterator(db stateDatabase, root common.Hash) (*nodeIterator, error) {
+	blockNum, err := blockNumberFromRoot(db.TrieDB(), root)
+	if err != nil {
+		return nil, err
 	}
+	tr, err := db.openTrie(root, &statedb.TrieOpts{BaseBlockNumber: blockNum})
+	if err != nil {
+		return nil, err
+	}
+	return &nodeIterator{db: db, trie: tr}, nil
 }
 
 // Next moves the iterator to the next node, returning whether there are any
 // further nodes. In case of an internal error this method returns false and
 // sets the Error field to the encountered failure.
-func (it *NodeIterator) Next() bool {
+func (it *nodeIterator) Next() bool {
 	// If the iterator failed previously, don't do anything
 	if it.Error != nil {
 		return false
@@ -81,14 +80,14 @@ func (it *NodeIterator) Next() bool {
 }
 
 // step moves the iterator to the next entry of the state trie.
-func (it *NodeIterator) step() error {
+func (it *nodeIterator) step() error {
 	// Abort if we reached the end of the iteration
-	if it.state == nil {
+	if it.trie == nil {
 		return nil
 	}
 	// Initialize the iterator if we've just started
 	if it.stateIt == nil {
-		it.stateIt = it.state.trie.NodeIterator(nil)
+		it.stateIt = it.trie.NodeIterator(nil)
 	}
 	// If we had data nodes previously, we surely have at least state nodes
 	if it.dataIt != nil {
@@ -110,7 +109,7 @@ func (it *NodeIterator) step() error {
 		if it.stateIt.Error() != nil {
 			return it.stateIt.Error()
 		}
-		it.state, it.stateIt = nil, nil
+		it.trie, it.stateIt = nil, nil
 		return nil
 	}
 	// If the state trie node is an internal entry, leave as is
@@ -127,7 +126,7 @@ func (it *NodeIterator) step() error {
 
 	if pa := account.GetProgramAccount(obj); pa != nil {
 		// TODO-FlatTrie: Determine the account's address from the LeafKey.
-		dataTrie, err := it.state.db.OpenStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
+		dataTrie, err := it.db.openStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
 		if err != nil {
 			return err
 		}
@@ -139,7 +138,7 @@ func (it *NodeIterator) step() error {
 		if codeHash := pa.GetCodeHash(); !bytes.Equal(codeHash, emptyCodeHash) {
 			it.codeHash = common.BytesToHash(codeHash)
 			// addrHash := common.BytesToHash(it.stateIt.LeafKey())
-			it.Code, err = it.state.db.ContractCode(common.BytesToHash(codeHash))
+			it.Code, err = it.db.ContractCode(common.BytesToHash(codeHash))
 			if err != nil {
 				return fmt.Errorf("code %x: %v", codeHash, err)
 			}
@@ -151,13 +150,13 @@ func (it *NodeIterator) step() error {
 
 // retrieve pulls and caches the current state entry the iterator is traversing.
 // The method returns whether there are any more data left for inspection.
-func (it *NodeIterator) retrieve() bool {
+func (it *nodeIterator) retrieve() bool {
 	// Clear out any previously set values
 	it.Hash = common.Hash{}
 	it.Path = []byte{}
 
 	// If the iteration's done, return no available data
-	if it.state == nil {
+	if it.trie == nil {
 		return false
 	}
 	// Otherwise retrieve the current entry
@@ -185,238 +184,4 @@ func (it *NodeIterator) retrieve() bool {
 		it.Hash, it.Parent, it.Path = it.stateIt.Hash(), it.stateIt.Parent(), it.stateIt.Path()
 	}
 	return true
-}
-
-// CheckStateConsistencyParallel checks the consistency of all state/storage trie of given two state databases in parallel.
-func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.Hash, quitCh chan struct{}) error {
-	// Check if the tries can be called
-	_, err := oldDB.OpenTrie(root, nil)
-	if err != nil {
-		return errors.WithMessage(err, "can not open oldDB trie")
-	}
-	_, err = newDB.OpenTrie(root, nil)
-	if err != nil {
-		return errors.WithMessage(err, "can not open newDB trie")
-	}
-	// get children hash
-	children, err := oldDB.TrieDB().NodeChildren(root.ExtendZero()) // does not work with Live Pruning
-	if err != nil {
-		logger.Error("cannot start CheckStateConsistencyParallel", "err", err)
-		return errors.WithMessage(err, "cannot get children before consistency check")
-	}
-
-	logger.Info("CheckStateConsistencyParallel is started", "root", root.String(), "len(children)", len(children))
-
-	iteratorQuitCh := make(chan struct{})
-	resultHashCh := make(chan struct{}, 10000)
-	resultErrCh := make(chan error)
-
-	// checks the consistency for each child in parallel
-	for _, child := range children {
-		go concurrentIterator(oldDB, newDB, child, iteratorQuitCh, resultHashCh, resultErrCh)
-	}
-
-	var resultErr error
-	cnt := 0
-	logged := time.Now()
-	for finishCnt := 0; finishCnt < len(children); {
-		select {
-		case <-resultHashCh:
-			cnt++
-			if time.Since(logged) > log.StatsReportLimit {
-				logged = time.Now()
-				logger.Info("CheckStateConsistencyParallel progress", "cnt", cnt)
-			}
-		case err := <-resultErrCh:
-			if err != nil {
-				logger.Warn("CheckStateConsistencyParallel got an error", "err", err)
-				close(iteratorQuitCh)
-				return err
-			}
-
-			finishCnt++
-			logger.Debug("CheckStateConsistencyParallel is being finished", "finishCnt", finishCnt, "err", err)
-		case <-quitCh:
-			close(iteratorQuitCh)
-			return nil
-		}
-	}
-	logger.Info("CheckStateConsistencyParallel is done", "cnt", cnt, "err", resultErr)
-
-	return resultErr
-}
-
-// concurrentIterator checks the consistency of all state/storage trie of given two state database
-// and pass the result via the channel. The 'root' here can be a subtrie root.
-// Does not work with Live Pruning.
-func concurrentIterator(oldDB Database, newDB Database, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
-	defer func() {
-		finishCh <- resultErr
-	}()
-
-	// Create and iterate a state trie rooted in a sub-node
-	oldState, err := New(root.Unextend(), oldDB, nil, nil)
-	if err != nil {
-		return errors.WithMessage(err, "can not open oldDB trie")
-	}
-
-	newState, err := New(root.Unextend(), newDB, nil, nil)
-	if err != nil {
-		return errors.WithMessage(err, "can not open newDB trie")
-	}
-
-	oldIt := NewNodeIterator(oldState)
-	newIt := NewNodeIterator(newState)
-
-	for oldIt.Next() {
-		if !newIt.Next() {
-			return fmt.Errorf("newDB iterator finished earlier : oldIt.Hash(%v) oldIt.Parent(%v) newIt.Error(%v)",
-				oldIt.Hash.String(), oldIt.Parent.String(), newIt.Error)
-		}
-
-		if oldIt.Hash != newIt.Hash {
-			return fmt.Errorf("mismatched hash oldIt.Hash : oldIt.Hash(%v) newIt.Hash(%v)", oldIt.Hash.String(), newIt.Hash.String())
-		}
-
-		if oldIt.Parent != newIt.Parent {
-			return fmt.Errorf("mismatched parent hash : oldIt.Parent(%v) newIt.Parent(%v)", oldIt.Parent.String(), newIt.Parent.String())
-		}
-
-		if !bytes.Equal(oldIt.Path, newIt.Path) {
-			return fmt.Errorf("mismatched path : oldIt.path(%v) newIt.path(%v)",
-				statedb.HexPathToString(oldIt.Path), statedb.HexPathToString(newIt.Path))
-		}
-
-		if oldIt.Code != nil {
-			if newIt.Code != nil {
-				if !bytes.Equal(oldIt.Code, newIt.Code) {
-					return fmt.Errorf("mismatched code : oldIt.Code(%v) newIt.Code(%v)", string(oldIt.Code), string(newIt.Code))
-				}
-			} else {
-				return fmt.Errorf("mismatched code : oldIt.Code(%v) newIt.Code(nil)", string(oldIt.Code))
-			}
-		} else {
-			if newIt.Code != nil {
-				return fmt.Errorf("mismatched code : oldIt.Code(nil) newIt.Code(%v)", string(newIt.Code))
-			}
-		}
-
-		resultCh <- struct{}{}
-
-		if quit != nil {
-			select {
-			case <-quit:
-				logger.Warn("CheckStateConsistency is stop")
-				return errStopByQuit
-			default:
-			}
-		}
-	}
-
-	if newIt.Next() {
-		return fmt.Errorf("oldDB iterator finished earlier  : newIt.Hash(%v) newIt.Parent(%v) oldIt.Error(%v)",
-			newIt.Hash, newIt.Parent, oldIt.Error)
-	}
-
-	if oldIt.Error != nil || newIt.Error != nil {
-		return fmt.Errorf("%w : oldIt.Error(%v), newIt.Error(%v)", errIterator, oldIt.Error, newIt.Error)
-	}
-
-	return nil
-}
-
-// CheckStateConsistency checks the consistency of all state/storage trie of given two state database.
-func CheckStateConsistency(oldDB Database, newDB Database, root common.Hash, mapSize int, quit chan struct{}) error {
-	// Create and iterate a state trie rooted in a sub-node
-	oldState, err := New(root, oldDB, nil, nil)
-	if err != nil {
-		return err
-	}
-
-	newState, err := New(root, newDB, nil, nil)
-	if err != nil {
-		return err
-	}
-
-	oldIt := NewNodeIterator(oldState)
-	newIt := NewNodeIterator(newState)
-
-	cnt := 0
-	nodes := make(map[common.Hash]struct{}, mapSize)
-
-	lastTime := time.Now()
-	report := func() {
-		elapsed := time.Since(lastTime)
-		if elapsed > log.StatsReportLimit {
-			logger.Info("CheckStateConsistency next",
-				"idx", cnt,
-				"type", oldIt.Type,
-				"hash", oldIt.Hash.String(),
-				"parent", oldIt.Parent.String(),
-				"path", statedb.HexPathToString(oldIt.Path))
-			lastTime = time.Now()
-		}
-	}
-
-	for oldIt.Next() {
-		cnt++
-		report()
-
-		if !newIt.Next() {
-			return fmt.Errorf("newDB iterator finished earlier : oldIt.Hash(%v) oldIt.Parent(%v) newIt.Error(%v)",
-				oldIt.Hash.String(), oldIt.Parent.String(), newIt.Error)
-		}
-
-		if oldIt.Hash != newIt.Hash {
-			return fmt.Errorf("mismatched hash oldIt.Hash : oldIt.Hash(%v) newIt.Hash(%v)", oldIt.Hash.String(), newIt.Hash.String())
-		}
-
-		if oldIt.Parent != newIt.Parent {
-			return fmt.Errorf("mismatched parent hash : oldIt.Parent(%v) newIt.Parent(%v)", oldIt.Parent.String(), newIt.Parent.String())
-		}
-
-		if !bytes.Equal(oldIt.Path, newIt.Path) {
-			return fmt.Errorf("mismatched path : oldIt.path(%v) newIt.path(%v)",
-				statedb.HexPathToString(oldIt.Path), statedb.HexPathToString(newIt.Path))
-		}
-
-		if oldIt.Code != nil {
-			if newIt.Code != nil {
-				if !bytes.Equal(oldIt.Code, newIt.Code) {
-					return fmt.Errorf("mismatched code : oldIt.Code(%v) newIt.Code(%v)", string(oldIt.Code), string(newIt.Code))
-				}
-			} else {
-				return fmt.Errorf("mismatched code : oldIt.Code(%v) newIt.Code(nil)", string(oldIt.Code))
-			}
-		} else {
-			if newIt.Code != nil {
-				return fmt.Errorf("mismatched code : oldIt.Code(nil) newIt.Code(%v)", string(newIt.Code))
-			}
-		}
-
-		if !common.EmptyHash(oldIt.Hash) {
-			nodes[oldIt.Hash] = struct{}{}
-		}
-
-		if quit != nil {
-			select {
-			case <-quit:
-				logger.Warn("CheckStateConsistency is stop", "cnt", cnt, "cnt without duplication", len(nodes))
-				return errStopByQuit
-			default:
-			}
-		}
-	}
-
-	if newIt.Next() {
-		return fmt.Errorf("oldDB iterator finished earlier  : newIt.Hash(%v) newIt.Parent(%v) oldIt.Error(%v)",
-			newIt.Hash, newIt.Parent, oldIt.Error)
-	}
-
-	if oldIt.Error != nil || newIt.Error != nil {
-		return fmt.Errorf("%w : oldIt.Error(%v), newIt.Error(%v)", errIterator, oldIt.Error, newIt.Error)
-	}
-
-	logger.Info("CheckStateConsistency is completed", "cnt", cnt, "cnt without duplication", len(nodes))
-	return nil
 }

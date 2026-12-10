@@ -225,17 +225,20 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, sealer conse
 		config = params.TestChainConfig
 	}
 	blocks, receipts := make(types.Blocks, n), make([]types.Receipts, n)
+	states := state.NewManager(db, state.ManagerConfig{})
 	genblock := func(i int, parent *types.Block, stateDB *state.StateDB) (*types.Block, types.Receipts) {
 		// TODO(karalabe): This is needed for consensus engines, which depends on multiple blocks.
 		// It's nonetheless ugly to spin up a blockchain here. Get rid of this somehow.
 		cacheConfig := &CacheConfig{
-			ArchiveMode:         false,
-			CacheSize:           512,
-			BlockInterval:       DefaultBlockInterval,
-			TriesInMemory:       DefaultTriesInMemory,
-			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-			SnapshotCacheSize:   512,
-			SnapshotAsyncGen:    true,
+			ManagerConfig: state.ManagerConfig{
+				ArchiveMode:         false,
+				CacheSize:           512,
+				BlockInterval:       DefaultBlockInterval,
+				TriesInMemory:       DefaultTriesInMemory,
+				TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+				SnapshotCacheSize:   512,
+				SnapshotAsyncGen:    true,
+			},
 		}
 		blockchain, _ := NewBlockChain(db, cacheConfig, config, sealer, vm.Config{})
 		defer blockchain.Stop()
@@ -271,13 +274,13 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, sealer conse
 		if err != nil {
 			panic(fmt.Sprintf("state write error: %v", err))
 		}
-		if err := stateDB.Database().TrieDB().Commit(root, false, block.NumberU64()); err != nil {
+		if err := states.FlushState(root, block.NumberU64()); err != nil {
 			panic(fmt.Sprintf("trie write error: %v", err))
 		}
 		return block, b.receipts
 	}
 	for i := range n {
-		statedb, err := state.New(parent.Root(), state.NewDatabase(db), nil, nil)
+		statedb, err := states.StateAt(parent.Header())
 		if err != nil {
 			panic(err)
 		}

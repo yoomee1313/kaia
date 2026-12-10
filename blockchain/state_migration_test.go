@@ -30,6 +30,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 func createLocalTestDB(t *testing.T) (string, database.DBManager) {
@@ -59,34 +60,61 @@ func TestBlockChain_migrateState(t *testing.T) {
 	}
 	defer chain.Stop()
 
-	chain.testMigrationHook = func() {
-		// sleep 2 seconds to write byte codes while migrating statedb
-		t.Log("taking 2 seconds for testing purpose...")
-		time.Sleep(2 * time.Second)
-	}
-
-	if err := chain.PrepareStateMigration(); err != nil {
-		t.Fatalf("failed to prepare state migration: %v", err)
-	}
-
-	b := chain.CurrentBlock()
-	if err := chain.StartStateMigration(b.NumberU64(), b.Root()); err != nil {
+	// Mark the database in migration at the genesis block, as if the node had
+	// stopped in a migration, and write code before the migration copies the
+	// state.
+	trieDB := statedb.NewDatabase(testdb)
+	if err := trieDB.StartMigration(0); err != nil {
 		t.Fatalf("failed to start state migration: %v", err)
 	}
-
-	// write code while statedb migration
 	expectedCode := []byte{0x60, 0x80, 0x60, 0x40}
 	codeHash := common.BytesToHash(expectedCode)
-	chain.stateCache.TrieDB().DiskDB().WriteCode(codeHash, expectedCode)
+	trieDB.WriteCode(codeHash, expectedCode)
 
-	for chain.db.InMigration() {
+	chain.States().ResumeMigration(chain.GetHeaderByNumber)
+
+	for trieDB.InMigration() {
 		t.Log("It is in migration, sleeping 1 second")
 		time.Sleep(1 * time.Second)
 	}
 
 	// read code after deleting the original db
-	actualCode := chain.db.ReadCode(codeHash)
+	actualCode := trieDB.ReadCode(codeHash)
 	if actualCode == nil || bytes.Compare(expectedCode, actualCode) != 0 {
 		t.Fatalf("mismatch bytecodes: (expected: %v, actual: %v)", common.Bytes2Hex(expectedCode), common.Bytes2Hex(actualCode))
+	}
+}
+
+// TestBlockChain_StopStateMigrationNotRunning tests that stopping a migration
+// returns an error, instead of blocking, when the database is in migration but
+// no migration runs, as after a restart that could not find the migration block.
+func TestBlockChain_StopStateMigrationNotRunning(t *testing.T) {
+	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
+
+	dir, testdb := createLocalTestDB(t)
+	defer os.RemoveAll(dir)
+
+	gspec := &Genesis{Config: params.TestChainConfig}
+	gspec.MustCommit(testdb)
+
+	chain, err := NewBlockChain(testdb, nil, gspec.Config, faker.NewFaker(), vm.Config{})
+	if err != nil {
+		t.Fatalf("Failed to create local chain, %v", err)
+	}
+	defer chain.Stop()
+
+	if err := statedb.NewDatabase(testdb).StartMigration(100); err != nil {
+		t.Fatalf("failed to set the migration status: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- chain.States().StopMigration() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error as no migration runs")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StopStateMigration blocked")
 	}
 }

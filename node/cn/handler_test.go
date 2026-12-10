@@ -33,6 +33,7 @@ import (
 
 	"github.com/golang/mock/gomock"
 	"github.com/kaiachain/kaia/blockchain"
+	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
@@ -1340,21 +1341,20 @@ func newTestBackendWithGenerator(blocks int, generator func(int, *blockchain.Blo
 	}
 	genesis := gspec.MustCommit(db)
 	cacheConfig := &blockchain.CacheConfig{
-		CacheSize:           512,
-		BlockInterval:       blockchain.DefaultBlockInterval,
-		TriesInMemory:       blockchain.DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
-		ArchiveMode:         true, // Archive mode
+		ManagerConfig: state.ManagerConfig{
+			CacheSize:           512,
+			BlockInterval:       blockchain.DefaultBlockInterval,
+			TriesInMemory:       blockchain.DefaultTriesInMemory,
+			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+			SnapshotCacheSize:   512,
+			ArchiveMode:         true, // Archive mode
+		},
 	}
 	chain, _ := blockchain.NewBlockChain(db, cacheConfig, config, sealer, vm.Config{})
 
 	bs, _ := blockchain.GenerateChain(config, genesis, sealer, db, blocks, generator)
 	if _, err := chain.InsertChain(bs); err != nil {
 		panic(err)
-	}
-	for i, block := range bs {
-		chain.StateCache().TrieDB().Commit(block.Root(), false, uint64(i))
 	}
 
 	return db, chain

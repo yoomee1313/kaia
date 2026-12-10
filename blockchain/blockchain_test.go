@@ -198,7 +198,7 @@ func TestValidateProposalExecutionReadFaultNotRecorded(t *testing.T) {
 	// The code is removed before the chain reads it, so the call executes
 	// against missing code and the resulting state no longer matches. That
 	// mismatch is a local read fault, not a fault of the block.
-	db.DeleteCode(crypto.Keccak256Hash(code))
+	statedb.NewDatabase(db).DeleteCode(crypto.Keccak256Hash(code))
 	header := blocks[0].Header()
 	header.Root = common.HexToHash("0xbad")
 	faulty := types.NewBlockWithHeader(header).WithBody(blocks[0].Transactions())
@@ -317,7 +317,7 @@ func testBlockChainImport(chain types.Blocks, blockchain *BlockChain) error {
 			}
 			return err
 		}
-		statedb, err := state.New(blockchain.GetBlockByHash(block.ParentHash()).Root(), blockchain.stateCache, nil, nil)
+		statedb, err := blockchain.StateAt(blockchain.GetBlockByHash(block.ParentHash()).Header())
 		if err != nil {
 			return err
 		}
@@ -1499,11 +1499,15 @@ func TestTrieForkGC(t *testing.T) {
 		}
 	}
 	// Dereference all the recent tries and ensure no past trie is left in
-	for i := range DefaultTriesInMemory {
-		chain.stateCache.TrieDB().Dereference(blocks[len(blocks)-1-i].Root())
-		chain.stateCache.TrieDB().Dereference(forks[len(blocks)-1-i].Root())
+	sdb, err := chain.State()
+	if err != nil {
+		t.Fatalf("failed to open the head state: %v", err)
 	}
-	if len(chain.stateCache.TrieDB().Nodes()) > 0 {
+	for i := range DefaultTriesInMemory {
+		chain.states.ReleaseState(sdb, blocks[len(blocks)-1-i].Root())
+		chain.states.ReleaseState(sdb, forks[len(blocks)-1-i].Root())
+	}
+	if chain.states.MemoryNodesSize() > 0 {
 		t.Fatalf("stale tries still alive after garbase collection")
 	}
 }
@@ -1532,14 +1536,16 @@ func TestStatePruning(t *testing.T) {
 		pruneNum  = uint64(numBlocks) - retention
 	)
 
-	db.WritePruningEnabled()
+	statedb.NewDatabase(db).WritePruningEnabled()
 	cacheConfig := &CacheConfig{
-		ArchiveMode:          false,
-		CacheSize:            512,
-		BlockInterval:        2, // Write frequently to test pruning
-		TriesInMemory:        DefaultTriesInMemory,
-		LivePruningRetention: retention,
-		TrieNodeCacheConfig:  statedb.GetEmptyTrieNodeCacheConfig(),
+		ManagerConfig: state.ManagerConfig{
+			ArchiveMode:          false,
+			CacheSize:            512,
+			BlockInterval:        2, // Write frequently to test pruning
+			TriesInMemory:        DefaultTriesInMemory,
+			LivePruningRetention: retention,
+			TrieNodeCacheConfig:  statedb.GetEmptyTrieNodeCacheConfig(),
+		},
 	}
 	blockchain, _ := NewBlockChain(db, cacheConfig, gspec.Config, sealer, vm.Config{})
 
@@ -1565,19 +1571,19 @@ func TestStatePruning(t *testing.T) {
 	blockchain, _ = NewBlockChain(db, cacheConfig, gspec.Config, sealer, vm.Config{})
 
 	// Genesis block always survives
-	state, err := blockchain.StateAt(genesis.Root())
+	genesisState, err := blockchain.StateAt(genesis.Header())
 	assert.Nil(t, err)
-	assert.NotZero(t, state.GetBalance(addr1).Uint64())
+	assert.NotZero(t, genesisState.GetBalance(addr1).Uint64())
 
 	// Pruned blocks should be inaccessible.
 	for num := uint64(1); num <= pruneNum; num++ {
-		_, err := blockchain.StateAt(blockchain.GetBlockByNumber(num).Root())
+		_, err := blockchain.StateAt(blockchain.GetBlockByNumber(num).Header())
 		assert.IsType(t, &statedb.MissingNodeError{}, err, num)
 	}
 
 	// Recent unpruned blocks should be accessible.
 	for num := pruneNum + 1; num < uint64(numBlocks); num++ {
-		state, err := blockchain.StateAt(blockchain.GetBlockByNumber(num).Root())
+		state, err := blockchain.StateAt(blockchain.GetBlockByNumber(num).Header())
 		require.Nil(t, err, num)
 		assert.NotZero(t, state.GetBalance(addr1).Uint64())
 		assert.NotZero(t, state.GetBalance(addr2).Uint64())
@@ -1615,7 +1621,7 @@ func TestLargeReorgTrieGC(t *testing.T) {
 		t.Fatalf("failed to insert shared chain: %v", err)
 	}
 	// Ensure that the state associated with the forking point is pruned away
-	if node, _ := chain.stateCache.TrieDB().Node(shared[len(shared)-1].Root()); node != nil {
+	if chain.states.HasState(shared[len(shared)-1].Root()) {
 		t.Fatalf("common-but-old ancestor still cache")
 	}
 	// Import the competitor chain without exceeding the canonical's TD and ensure
@@ -1624,7 +1630,7 @@ func TestLargeReorgTrieGC(t *testing.T) {
 		t.Fatalf("failed to insert competitor chain: %v", err)
 	}
 	for i, block := range competitor[:len(competitor)-2] {
-		if node, _ := chain.stateCache.TrieDB().Node(block.Root()); node != nil {
+		if chain.states.HasState(block.Root()) {
 			t.Fatalf("competitor %d: low TD chain became processed", i)
 		}
 	}
@@ -1634,7 +1640,7 @@ func TestLargeReorgTrieGC(t *testing.T) {
 		t.Fatalf("failed to finalize competitor chain: %v", err)
 	}
 	for i, block := range competitor[:len(competitor)-DefaultTriesInMemory] {
-		if node, _ := chain.stateCache.TrieDB().Node(block.Root()); node != nil {
+		if chain.states.HasState(block.Root()) {
 			t.Fatalf("competitor %d: competing chain state missing", i)
 		}
 	}
@@ -2146,12 +2152,14 @@ func TestBlockChain_SetCanonicalBlock(t *testing.T) {
 	// Archive mode is given to avoid mismatching between the given starting block number and
 	// the actual block number where the blockchain has been rolled back to due to 128 blocks interval commit.
 	cacheConfig := &CacheConfig{
-		ArchiveMode:         true,
-		CacheSize:           512,
-		BlockInterval:       DefaultBlockInterval,
-		TriesInMemory:       DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
+		ManagerConfig: state.ManagerConfig{
+			ArchiveMode:         true,
+			CacheSize:           512,
+			BlockInterval:       DefaultBlockInterval,
+			TriesInMemory:       DefaultTriesInMemory,
+			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+			SnapshotCacheSize:   512,
+		},
 	}
 	// create new blockchain with enabled internal tx tracing option
 	blockchain, _ := NewBlockChain(db, cacheConfig, testGenesis.Config, faker.NewFaker(), vm.Config{Debug: true, EnableInternalTxTracing: true})
@@ -2194,17 +2202,17 @@ func TestBlockChain_writeBlockLogsToRemoteCache_WithMiniRedis(t *testing.T) {
 	key := []byte{1, 2, 3, 4}
 
 	blockchain := &BlockChain{
-		stateCache: state.NewDatabaseWithNewCache(database.NewMemoryDBManager(), &statedb.TrieNodeCacheConfig{
+		states: state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{TrieNodeCacheConfig: &statedb.TrieNodeCacheConfig{
 			CacheType:          statedb.CacheTypeHybrid,
 			LocalCacheSizeMiB:  100,
 			RedisEndpoints:     []string{mr.Addr()},
 			RedisClusterEnable: false,
-		}),
+		}}),
 	}
 
 	blockchain.writeBlockLogsToRemoteCache(key, receipts)
 
-	ret := blockchain.stateCache.TrieDB().TrieNodeCache().Get(key)
+	ret := blockchain.states.TrieNodeCache().Get(key)
 	if ret == nil {
 		t.Fatal("no cache")
 	}
@@ -2303,12 +2311,14 @@ func TestBlockChain_InsertChain_InsertFutureBlocks(t *testing.T) {
 	// Archive mode is given to avoid mismatching between the given starting block number and
 	// the actual block number where the blockchain has been rolled back to due to 128 blocks interval commit.
 	cacheConfig := &CacheConfig{
-		ArchiveMode:         true,
-		CacheSize:           512,
-		BlockInterval:       DefaultBlockInterval,
-		TriesInMemory:       DefaultTriesInMemory,
-		TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:   512,
+		ManagerConfig: state.ManagerConfig{
+			ArchiveMode:         true,
+			CacheSize:           512,
+			BlockInterval:       DefaultBlockInterval,
+			TriesInMemory:       DefaultTriesInMemory,
+			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+			SnapshotCacheSize:   512,
+		},
 	}
 	cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker = 3
 
@@ -2418,7 +2428,7 @@ func TestTransientStorageReset(t *testing.T) {
 		t.Fatalf("failed to insert into chain: %v", err)
 	}
 	// Check the storage
-	state, err := chain.StateAt(chain.CurrentHeader().Root)
+	state, err := chain.StateAt(chain.CurrentHeader())
 	if err != nil {
 		t.Fatalf("Failed to load state %v", err)
 	}
@@ -2440,7 +2450,6 @@ func TestProcessParentBlockHash(t *testing.T) {
 		parent   = &types.Header{ParentHash: hashB, Number: big.NewInt(1), Time: common.Big0, BlockScore: common.Big0}
 		coinbase = common.Address{}
 		rules    = params.Rules{}
-		db       = state.NewDatabase(database.NewMemoryDBManager())
 	)
 	test := func(statedb *state.StateDB) {
 		if err := statedb.SetCode(params.HistoryStorageAddress, params.HistoryStorageCode); err != nil {
@@ -2470,8 +2479,7 @@ func TestProcessParentBlockHash(t *testing.T) {
 		}
 	}
 	t.Run("MPT", func(t *testing.T) {
-		statedb, _ := state.New(types.EmptyRootHash, db, nil, nil)
-		test(statedb)
+		test(state.NewMemory())
 	})
 }
 

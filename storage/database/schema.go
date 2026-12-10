@@ -24,13 +24,8 @@ package database
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"strings"
-
-	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/common/hexutil"
-	"github.com/rcrowley/go-metrics"
 )
 
 // A TableID names one table: one type of stored data. Callers read and write a
@@ -80,6 +75,20 @@ const (
 	SnapshotDisabled
 	SnapshotRecovery
 	SnapshotSyncStatus
+
+	TrieNodes
+	Codes
+	LegacyCodes
+	Preimages
+	PruningEnabled
+	PruningMarks
+	LastPrunedBlock
+	MerkleProofNodes
+	StateTrieMigration
+	MigratingTrieNodes
+	MigratingCodes
+	MigratingLegacyCodes
+	MigratingPreimages
 
 	Headers
 	CanonicalHashes
@@ -157,6 +166,20 @@ var tables = [tableIDSize]table{
 	SnapshotRecovery:   {"snapshot recovery", "snapshot", SnapshotDB, "SnapshotRecovery", ""},
 	SnapshotSyncStatus: {"snapshot sync status", "node/cn/snap", SnapshotDB, "SnapshotSyncStatus", ""},
 
+	TrieNodes:            {"trie node", "storage/statedb", StateTrieDB, "", ""},
+	Codes:                {"contract code", "storage/statedb", StateTrieDB, "c", ""},
+	LegacyCodes:          {"contract code (legacy key)", "storage/statedb", StateTrieDB, "", ""},
+	Preimages:            {"preimage", "storage/statedb", StateTrieDB, "secure-key-", ""},
+	PruningEnabled:       {"live pruning", "storage/statedb", MiscDB, "PruningEnabled", ""},
+	PruningMarks:         {"pruning mark", "storage/statedb", MiscDB, "Pruning-", ""},
+	LastPrunedBlock:      {"last pruned block", "storage/statedb", MiscDB, "lastPrunedBlockNumber", ""},
+	MerkleProofNodes:     {"merkle proof node", "storage/statedb", MiscDB, "", ""},
+	StateTrieMigration:   {"state trie migration", "storage/statedb", MiscDB, "migrationStatus", ""},
+	MigratingTrieNodes:   {"trie node (migrating)", "storage/statedb", StateTrieMigrationDB, "", ""},
+	MigratingCodes:       {"contract code (migrating)", "storage/statedb", StateTrieMigrationDB, "c", ""},
+	MigratingLegacyCodes: {"contract code, legacy key (migrating)", "storage/statedb", StateTrieMigrationDB, "", ""},
+	MigratingPreimages:   {"preimage (migrating)", "storage/statedb", StateTrieMigrationDB, "secure-key-", ""},
+
 	Headers:                 {"header", "blockchain", headerDB, "h", ""},
 	CanonicalHashes:         {"canonical hash", "blockchain", headerDB, "h", "n"},
 	TotalBlockScores:        {"total blockscore", "blockchain", MiscDB, "h", "t"},
@@ -187,6 +210,12 @@ var knownOverlaps = [][2]TableID{
 	{HeadBlockHash, HeadBlockBackupHash},
 	{HeadFastBlockHash, HeadFastBlockBackupHash},
 	{Receipts, ReceiptsFromParentChain},
+	{Codes, ValidSections},
+	{Codes, ChildChainTxHashes},
+	{Codes, ChildOperatorFeePayer},
+	{Codes, ChaindatafetcherCheckpoint},
+	{Codes, Councils},
+	{TxLookups, LastPrunedBlock},
 	{TxLookups, LastSupplyCheckpointNumber},
 	{TxLookups, LowestScannedValidatorVoteNum},
 	{Governances, GovernanceIdxHistory},
@@ -203,9 +232,10 @@ func init() {
 }
 
 // checkTables returns an error if a row is not filled or two prefixes are equal
-// or one starts with the other, except for the given pairs. Prefixes of
-// different directories are compared too, since the directories share one key
-// space in a single DB.
+// or one starts with the other, except for the given pairs. The tables without
+// a prefix, from before prefixes were used, are left out. Prefixes of different
+// directories are compared too, since the directories share one key space in a
+// single DB.
 func checkTables(rows []table, overlaps [][2]TableID) error {
 	allowed := make(map[[2]TableID]bool)
 	for _, p := range overlaps {
@@ -220,7 +250,12 @@ func checkTables(rows []table, overlaps [][2]TableID) error {
 	for i, a := range rows {
 		for j := i + 1; j < len(rows); j++ {
 			b := rows[j]
-			if allowed[[2]TableID{TableID(i), TableID(j)}] {
+			if a.prefix == "" || b.prefix == "" || allowed[[2]TableID{TableID(i), TableID(j)}] {
+				continue
+			}
+			// The tables of the state trie migration directory mirror those of
+			// the state trie directory, which a single DB does not migrate.
+			if a.dir == StateTrieMigrationDB || b.dir == StateTrieMigrationDB {
 				continue
 			}
 			if strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix) {
@@ -251,79 +286,4 @@ func (id TableID) strip(key []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return key[len(t.prefix) : len(key)-len(t.suffix)], true
-}
-
-// The fields below define the low level database schema prefixing.
-var (
-	codePrefix = []byte("c") // codePrefix + code hash -> contract code
-
-	preimagePrefix = []byte("secure-key-") // preimagePrefix + hash -> preimage
-
-	pruningEnabledKey        = []byte("PruningEnabled")
-	pruningMarkPrefix        = []byte("Pruning-")                                // KIP-111 pruning markings
-	pruningMarkValue         = []byte{0x01}                                      // A nonempty value to store a pruning mark
-	pruningMarkKeyLen        = len(pruningMarkPrefix) + 8 + common.ExtHashLength // prefix + num (uint64) + node hash
-	lastPrunedBlockNumberKey = []byte("lastPrunedBlockNumber")
-
-	preimageCounter    = metrics.NewRegisteredCounter("db/preimage/total", nil)
-	preimageHitCounter = metrics.NewRegisteredCounter("db/preimage/hits", nil)
-
-	databaseDirPrefix  = []byte("databaseDirectory")
-	migrationStatusKey = []byte("migrationStatus")
-)
-
-// preimageKey = preimagePrefix + hash
-func preimageKey(hash common.Hash) []byte {
-	return append(preimagePrefix, hash.Bytes()...)
-}
-
-// CodeKey = codePrefix + hash
-func CodeKey(hash common.Hash) []byte {
-	return append(codePrefix, hash.Bytes()...)
-}
-
-// IsCodeKey reports whether the given byte slice is the key of contract code,
-// if so return the raw code hash as well.
-func IsCodeKey(key []byte) (bool, []byte) {
-	if bytes.HasPrefix(key, codePrefix) && len(key) == common.HashLength+len(codePrefix) {
-		return true, key[len(codePrefix):]
-	}
-	return false, nil
-}
-
-// TrieNodeKey = if Legacy, hash32. Otherwise, exthash
-func TrieNodeKey(hash common.ExtHash) []byte {
-	if hash.IsZeroExtended() {
-		return hash.Unextend().Bytes()
-	} else {
-		return hash.Bytes()
-	}
-}
-
-type PruningMark struct {
-	Number uint64
-	Hash   common.ExtHash
-}
-
-// TriePruningMarkKey = prefix + number + hash
-// Block number comes first to sort the entries by block numbers.
-// Later we can iterate through the marks and extract any given block number range.
-func pruningMarkKey(mark PruningMark) []byte {
-	bNumber := make([]byte, 8)
-	binary.BigEndian.PutUint64(bNumber, mark.Number)
-	bHash := mark.Hash.Bytes()
-	return append(append(pruningMarkPrefix, bNumber...), bHash...)
-}
-
-func parsePruningMarkKey(key []byte) PruningMark {
-	if len(key) != pruningMarkKeyLen {
-		logger.Crit("Invalid pruningMarkKey", "key", hexutil.Encode(key))
-	}
-	prefixLen := len(pruningMarkPrefix)
-	bNumber := key[prefixLen : prefixLen+8]
-	bHash := key[prefixLen+8:]
-	return PruningMark{
-		Number: binary.BigEndian.Uint64(bNumber),
-		Hash:   common.BytesToExtHash(bHash),
-	}
 }

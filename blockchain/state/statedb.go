@@ -66,11 +66,10 @@ var (
 // StateDBs within the Kaia protocol are used to cache stateObjects from Merkle Patricia Trie
 // and mediate the operations to them.
 type StateDB struct {
-	db       Database
-	trie     Trie
+	db       stateDatabase
+	trie     statedb.StateTrie
 	trieOpts *statedb.TrieOpts
 
-	snaps         *snapshot.Tree
 	snap          snapshot.Snapshot
 	snapDestructs map[common.Hash]struct{}
 	snapAccounts  map[common.Hash][]byte
@@ -124,20 +123,20 @@ type StateDB struct {
 	SnapshotCommits      time.Duration
 }
 
-// Create a new state from a given trie.
-func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
+// openState opens the state of root on db.
+func openState(root common.Hash, db stateDatabase, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
 	// For FlatTrie, find the canonical block number from the state root. FlatTrie database is addressed by the block numbers, not state roots.
 	if opts == nil {
 		opts = &statedb.TrieOpts{}
 	}
-	if blockNum, err := blockNumberFromRoot(db.TrieDB().DiskDB(), root); err != nil {
+	if blockNum, err := blockNumberFromRoot(db.TrieDB(), root); err != nil {
 		return nil, err
 	} else {
 		opts.BaseBlockNumber = blockNum
 	}
 
 	// Open the account trie.
-	tr, err := db.OpenTrie(root, opts)
+	tr, err := db.openTrie(root, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +150,6 @@ func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.Trie
 		db:                       db,
 		trie:                     tr,
 		trieOpts:                 opts,
-		snaps:                    snaps,
 		stateObjects:             make(map[common.Address]*stateObject),
 		stateObjectsDirtyStorage: make(map[common.Address]struct{}),
 		stateObjectsDirty:        make(map[common.Address]struct{}),
@@ -161,8 +159,8 @@ func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.Trie
 		transientStorage:         newTransientStorage(),
 		journal:                  newJournal(),
 	}
-	if sdb.snaps != nil {
-		if sdb.snap = sdb.snaps.Snapshot(root); sdb.snap != nil {
+	if snaps != nil {
+		if sdb.snap = snaps.Snapshot(root); sdb.snap != nil {
 			sdb.snapDestructs = make(map[common.Hash]struct{})
 			sdb.snapAccounts = make(map[common.Hash][]byte)
 			sdb.snapStorage = make(map[common.Hash]map[common.Hash][]byte)
@@ -171,9 +169,9 @@ func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.Trie
 	return sdb, nil
 }
 
-func blockNumberFromRoot(dbm database.DBManager, root common.Hash) (uint64, error) {
+func blockNumberFromRoot(db *statedb.Database, root common.Hash) (uint64, error) {
 	// Skip if not FlatTrie.
-	dm := dbm.GetDomainsManager()
+	dm := db.FlatTrie()
 	if dm == nil {
 		return 0, nil
 	}
@@ -195,16 +193,6 @@ func blockNumberFromRoot(dbm database.DBManager, root common.Hash) (uint64, erro
 	}
 }
 
-// RLockGCCachedNode locks the GC lock of CachedNode.
-func (s *StateDB) LockGCCachedNode() {
-	s.db.RLockGCCachedNode()
-}
-
-// RUnlockGCCachedNode unlocks the GC lock of CachedNode.
-func (s *StateDB) UnlockGCCachedNode() {
-	s.db.RUnlockGCCachedNode()
-}
-
 // setError remembers the first non-nil error it is called with.
 func (s *StateDB) setError(err error) {
 	if s.dbErr == nil {
@@ -219,13 +207,13 @@ func (s *StateDB) Error() error {
 // Reset clears out all ephemeral state objects from the state db, but keeps
 // the underlying state trie to avoid reloading data for the next operations.
 func (s *StateDB) Reset(root common.Hash) error {
-	blockNum, err := blockNumberFromRoot(s.db.TrieDB().DiskDB(), root)
+	blockNum, err := blockNumberFromRoot(s.db.TrieDB(), root)
 	if err != nil {
 		return err
 	}
 	s.trieOpts.BaseBlockNumber = blockNum
 
-	tr, err := s.db.OpenTrie(root, s.trieOpts)
+	tr, err := s.db.openTrie(root, s.trieOpts)
 	if err != nil {
 		return err
 	}
@@ -277,11 +265,6 @@ func (s *StateDB) AddPreimage(hash common.Hash, preimage []byte) {
 		copy(pi, preimage)
 		s.preimages[hash] = pi
 	}
-}
-
-// Preimages returns a list of SHA3 preimages that have been submitted.
-func (s *StateDB) Preimages() map[common.Hash][]byte {
-	return s.preimages
 }
 
 // AddRefund adds gas to the refund counter
@@ -455,20 +438,69 @@ func (s *StateDB) GetKey(addr common.Address) accountkey.AccountKey {
 	return accountkey.NewAccountKeyLegacy()
 }
 
-// Database retrieves the low level database supporting the lower level trie ops.
-func (s *StateDB) Database() Database {
-	return s.db
+// NewMemory returns an empty state on a database in memory, for computing a
+// state apart from any chain.
+func NewMemory() *StateDB {
+	sdb, err := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
+	if err != nil {
+		panic(err) // an empty state opens without reading
+	}
+	return sdb
 }
 
-// StorageTrie returns the storage trie of an account.
+// MemorySize returns the sizes of the trie nodes in the memory of the state
+// database of s, with and without their flush list, and of its preimages.
+func (s *StateDB) MemorySize() (common.StorageSize, common.StorageSize, common.StorageSize) {
+	return s.db.Size()
+}
+
+// storageTrie returns a copy of the storage trie of an account.
 // The return value is a copy and is nil for non-existent accounts.
-func (s *StateDB) StorageTrie(addr common.Address) Trie {
+func (s *StateDB) storageTrie(addr common.Address) statedb.StateTrie {
 	stateObject := s.getStateObject(addr)
 	if stateObject == nil {
 		return nil
 	}
 	cpy := stateObject.deepCopy(s)
 	return cpy.updateStorageTrie(s.db)
+}
+
+// StorageEntry is a slot in a range of a storage: the hash of its key, the key
+// if its preimage is known, and the value.
+type StorageEntry struct {
+	Hash  common.Hash
+	Key   *common.Hash
+	Value common.Hash
+}
+
+// StorageRange returns up to max slots of the storage of addr from start, in
+// the order of the hashes of their keys, and the hash of the key of the next
+// slot if there is one.
+func (s *StateDB) StorageRange(addr common.Address, start []byte, max int) ([]StorageEntry, *common.Hash, error) {
+	st := s.storageTrie(addr)
+	if st == nil {
+		return nil, nil, fmt.Errorf("account %x doesn't exist", addr)
+	}
+	it := statedb.NewIterator(st.NodeIterator(start))
+	var entries []StorageEntry
+	for i := 0; i < max && it.Next(); i++ {
+		_, content, _, err := rlp.Split(it.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		e := StorageEntry{Hash: common.BytesToHash(it.Key), Value: common.BytesToHash(content)}
+		if preimage := st.GetKey(it.Key); preimage != nil {
+			preimage := common.BytesToHash(preimage)
+			e.Key = &preimage
+		}
+		entries = append(entries, e)
+	}
+	// Add the 'next key' so clients can continue downloading.
+	if it.Next() {
+		next := common.BytesToHash(it.Key)
+		return entries, &next, nil
+	}
+	return entries, nil, nil
 }
 
 func (s *StateDB) HasSelfDestructed(addr common.Address) bool {
@@ -943,7 +975,7 @@ func (s *StateDB) Set(src *StateDB) {
 func copyStateDB(dst, src *StateDB) {
 	// Copy all the basic fields, initialize the memory ones
 	dst.db = src.db
-	dst.trie = src.db.CopyTrie(src.trie)
+	dst.trie = src.db.copyTrie(src.trie)
 	dst.trieOpts = src.trieOpts
 
 	dst.stateObjects = make(map[common.Address]*stateObject, len(src.stateObjects))
@@ -1000,12 +1032,7 @@ func copyStateDB(dst, src *StateDB) {
 	// Copy preimages
 	maps.Copy(dst.preimages, src.preimages)
 
-	if src.snaps != nil {
-		// In order for the miner to be able to use and make additions
-		// to the snapshot tree, we need to copy that aswell.
-		// Otherwise, any block mined by ourselves will cause gaps in the tree,
-		// and force the miner to operate trie-backed only
-		dst.snaps = src.snaps
+	if src.snap != nil {
 		dst.snap = src.snap
 		// deep copy needed
 		dst.snapDestructs = make(map[common.Hash]struct{})
@@ -1120,7 +1147,7 @@ func (s *StateDB) IntermediateRoot(deleteEmptyObjects bool) common.Hash {
 	if EnabledExpensive {
 		defer func(start time.Time) { s.AccountHashes += time.Since(start) }(time.Now())
 	}
-	return s.trie.Hash()
+	return s.trie.HashExt().Unextend()
 }
 
 // SetTxContext sets the current transaction hash and index and block hash which is
@@ -1162,7 +1189,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 		case isDirty:
 			// Write any contract code associated with the state object.
 			if stateObject.code != nil && stateObject.dirtyCode {
-				s.db.TrieDB().DiskDB().WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
+				s.db.TrieDB().WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
 				stateObject.dirtyCode = false
 			}
 			// Write any storage changes in the state object to its storage trie.
@@ -1184,7 +1211,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 	if EnabledExpensive {
 		defer func(start time.Time) { s.AccountCommits += time.Since(start) }(time.Now())
 	}
-	root, err = s.trie.Commit(func(_ [][]byte, _ []byte, leaf []byte, parent common.ExtHash, parentDepth int) error {
+	extRoot, err := s.trie.CommitExt(func(_ [][]byte, _ []byte, leaf []byte, parent common.ExtHash, parentDepth int) error {
 		serializer := account.NewAccountSerializer()
 		if err := rlp.DecodeBytes(leaf, serializer); err != nil {
 			logger.Warn("RLP decode failed", "err", err, "leaf", string(leaf))
@@ -1199,28 +1226,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 		return nil
 	})
 
-	// If snapshotting is enabled, update the snapshot tree with this new version
-	if s.snap != nil {
-		if EnabledExpensive {
-			defer func(start time.Time) { s.SnapshotCommits += time.Since(start) }(time.Now())
-		}
-		// Only update if there's a state transition
-		if parent := s.snap.Root(); parent != root {
-			if err := s.snaps.Update(root, parent, s.snapDestructs, s.snapAccounts, s.snapStorage); err != nil {
-				logger.Warn("Failed to update snapshot tree", "from", parent, "to", root, "err", err)
-			}
-
-			// Keep 128 diff layers in the memory, persistent layer is 129th.
-			// - head layer is paired with HEAD state
-			// - head-1 layer is paired with HEAD-1 state
-			// - head-127 layer(bottom-most diff layer) is paired with HEAD-127 state
-			if err := s.snaps.Cap(root, 128); err != nil {
-				logger.Warn("Failed to cap snapshot tree", "root", root, "layers", 128, "err", err)
-			}
-		}
-		s.snap, s.snapDestructs, s.snapAccounts, s.snapStorage = nil, nil, nil, nil
-	}
-	return root, err
+	return extRoot.Unextend(), err
 }
 
 // GetTxHash returns the hash of current running transaction.
@@ -1243,6 +1249,48 @@ func (s *StateDB) GetContractStorageRoot(contractAddr common.Address) (common.Ex
 		return common.ExtHash{}, errNotProgramAccount
 	}
 	return pa.GetStorageRoot(), nil
+}
+
+// proofList collects the nodes of a Merkle proof.
+type proofList [][]byte
+
+func (n *proofList) WriteMerkleProof(key, value []byte) {
+	*n = append(*n, common.CopyBytes(value))
+}
+
+// GetProof returns the Merkle proof of the account of addr in the state of
+// root, and the Merkle proofs of the storage slots of keys of the contract at
+// addr. It opens each trie once, from the trie nodes on disk or in memory.
+func (s *StateDB) GetProof(root common.Hash, addr common.Address, keys []common.Hash) ([][]byte, [][][]byte, error) {
+	var storageProofs [][][]byte
+	if len(keys) > 0 {
+		storageRoot, err := s.GetContractStorageRoot(addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		storageTrie, err := s.db.openStorageTrie(addr, storageRoot, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		storageProofs = make([][][]byte, len(keys))
+		for i, key := range keys {
+			var proof proofList
+			if err := storageTrie.Prove(crypto.Keccak256(key.Bytes()), 0, &proof); err != nil {
+				return nil, nil, err
+			}
+			storageProofs[i] = proof
+		}
+	}
+
+	trie, err := s.db.openTrie(root, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var accountProof proofList
+	if err := trie.Prove(crypto.Keccak256(addr.Bytes()), 0, &accountProof); err != nil {
+		return nil, nil, err
+	}
+	return accountProof, storageProofs, nil
 }
 
 // Prepare handles the preparatory steps for executing a state transition with.

@@ -251,7 +251,7 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, table d
 	var (
 		keys     [][]byte
 		vals     [][]byte
-		proof    = database.NewMemoryDBManager()
+		proof    = statedb.NewProofDB(database.NewMemoryDBManager())
 		diskMore = false
 	)
 
@@ -433,7 +433,7 @@ func (dl *diskLayer) generateRange(root common.Hash, table database.Database, pr
 
 	// We use the snap data to build up a cache which can be used by the
 	// main account trie as a primary lookup when resolving hashes
-	var snapNodeCache database.DBManager
+	var snapNodeCache database.Tables
 	if len(result.keys) > 0 {
 		snapNodeCache = database.NewMemoryDBManager()
 		snapTrieDb := statedb.NewDatabase(snapNodeCache)

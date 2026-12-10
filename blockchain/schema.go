@@ -34,15 +34,13 @@ import (
 
 // ChainDB is the chain data in a database.
 type ChainDB struct {
-	database.DBManager // the data that storage still keeps
-
 	db    database.Tables
 	cache *cacheManager
 }
 
 // NewChainDB returns the chain data in db.
-func NewChainDB(db database.DBManager) *ChainDB {
-	return &ChainDB{DBManager: db, db: db, cache: cacheOf(db)}
+func NewChainDB(db database.Tables) *ChainDB {
+	return &ChainDB{db: db, cache: cacheOf(db)}
 }
 
 // tryCatchUpWithPrimary makes the secondary database catch up with the primary.

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/erigontech/erigon-lib/kaiatrie"
 	"github.com/kaiachain/kaia/common"
@@ -27,6 +28,49 @@ import (
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
 )
+
+// flatTrieKey is the key of the flat trie attached to a database.
+type flatTrieKey struct{}
+
+// noFlatTrie is attached to a database used without a flat trie.
+type noFlatTrie struct{}
+
+// OpenFlatTrie opens the flat trie in the directory "flattrie" of the database
+// and attaches it to dbm, which closes it. A single DB or a memory database
+// without a directory has no flat trie.
+func OpenFlatTrie(dbm database.DBManager) error {
+	cfg := dbm.GetDBConfig()
+	if cfg.SingleDB || cfg.Dir == "" {
+		return nil
+	}
+	dir := filepath.Join(cfg.Dir, "flattrie")
+	logger.Info("Opening DomainsManager", "dir", dir)
+	dm, err := kaiatrie.NewDomainsManager(dir, logger, nil)
+	if err != nil {
+		return err
+	}
+	if dbm.Attach(flatTrieKey{}, func() any { return dm }) != dm {
+		dm.Close()
+		return errors.New("statedb: flat trie opened after the database was used without it")
+	}
+	return nil
+}
+
+// FlatTrie returns the flat trie attached to the disk database, or nil if there
+// is none.
+func (db *Database) FlatTrie() *kaiatrie.DomainsManager {
+	return flatTrie(db.diskDB)
+}
+
+// flatTrie returns the flat trie attached to db, or nil if there is none.
+func flatTrie(db database.Tables) *kaiatrie.DomainsManager {
+	dm, _ := db.Attach(flatTrieKey{}, func() any { return noFlatTrie{} }).(*kaiatrie.DomainsManager)
+	return dm
+}
+
+// errFlatTrieUnsupported is returned for the Merkle nodes, proofs and diffs, as
+// the flat trie keeps no Merkle nodes.
+var errFlatTrieUnsupported = errors.New("not supported by the flat trie")
 
 type FlatAccountTrie struct {
 	dm *kaiatrie.DomainsManager
@@ -104,6 +148,22 @@ func (t *FlatAccountTrie) NodeIterator(start []byte) NodeIterator {
 		return &EmptyNodeIterator{}
 	}
 	return &FlatNodeIterator{dit: dit}
+}
+
+func (t *FlatAccountTrie) TryGetNode(path []byte) ([]byte, int, error) {
+	return nil, 0, errFlatTrieUnsupported
+}
+
+func (t *FlatAccountTrie) Prove(key []byte, fromLevel uint, proofDb ProofDBWriter) error {
+	return errFlatTrieUnsupported
+}
+
+func (t *FlatAccountTrie) ProveRange(origin, last common.Hash) ([][]byte, error) {
+	return nil, errFlatTrieUnsupported
+}
+
+func (t *FlatAccountTrie) DiffIterator(base StateTrie) (*Iterator, error) {
+	return nil, errFlatTrieUnsupported
 }
 
 type FlatStorageTrie struct {
@@ -186,6 +246,22 @@ func (t *FlatStorageTrie) NodeIterator(start []byte) NodeIterator {
 	return &FlatNodeIterator{dit: dit, isStorage: true}
 }
 
+func (t *FlatStorageTrie) TryGetNode(path []byte) ([]byte, int, error) {
+	return nil, 0, errFlatTrieUnsupported
+}
+
+func (t *FlatStorageTrie) Prove(key []byte, fromLevel uint, proofDb ProofDBWriter) error {
+	return errFlatTrieUnsupported
+}
+
+func (t *FlatStorageTrie) ProveRange(origin, last common.Hash) ([][]byte, error) {
+	return nil, errFlatTrieUnsupported
+}
+
+func (t *FlatStorageTrie) DiffIterator(base StateTrie) (*Iterator, error) {
+	return nil, errFlatTrieUnsupported
+}
+
 type EmptyNodeIterator struct{}
 
 func (nit *EmptyNodeIterator) Next(bool) bool {
@@ -224,7 +300,7 @@ func (nit *EmptyNodeIterator) LeafProof() [][]byte {
 	return nil
 }
 
-func (nit *EmptyNodeIterator) AddResolver(database.DBManager) {
+func (nit *EmptyNodeIterator) AddResolver(database.Tables) {
 	// do nothing
 }
 
@@ -292,6 +368,6 @@ func (nit *FlatNodeIterator) LeafProof() [][]byte {
 	return nil // not supported
 }
 
-func (nit *FlatNodeIterator) AddResolver(database.DBManager) {
+func (nit *FlatNodeIterator) AddResolver(database.Tables) {
 	// do nothing
 }

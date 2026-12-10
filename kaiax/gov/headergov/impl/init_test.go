@@ -64,8 +64,7 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 		chain.EXPECT().GetHeaderByNumber(i).Return(&types.Header{Number: big.NewInt(int64(i))})
 	}
 
-	cachingDb := state.NewDatabase(dbm)
-	statedb, _ := state.New(common.Hash{}, cachingDb, nil, nil)
+	statedb, _ := state.NewManager(dbm, state.ManagerConfig{}).StateAt(&types.Header{Number: common.Big0})
 	chain.EXPECT().State().Return(statedb, nil).AnyTimes()
 	chain.EXPECT().CurrentBlock().Return(types.NewBlockWithHeader(genesisHeader)).AnyTimes()
 	chain.EXPECT().Sealer().Return(faker.NewFaker()).AnyTimes()

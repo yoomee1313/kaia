@@ -225,7 +225,7 @@ func (context *chainContext) State() (*state.StateDB, error) {
 	return nil, errors.New("not implemented")
 }
 
-func (context *chainContext) StateAt(root common.Hash) (*state.StateDB, error) {
+func (context *chainContext) StateAt(header *types.Header) (*state.StateDB, error) {
 	return nil, errors.New("not implemented")
 }
 
@@ -541,7 +541,7 @@ func (api *CommonAPI) traceChain(ctx context.Context, start, end *types.Block, c
 			// if the relevant state is available in disk.
 			var preferDisk bool
 			if statedb != nil {
-				s1, s2, s3 := statedb.Database().TrieDB().Size()
+				s1, s2, s3 := statedb.MemorySize()
 				preferDisk = s1+s2+s3 > defaultTracechainMemLimit
 			}
 			_, _, _, statedb, release, err = api.backend.StateAtTransaction(ctx, next, 0, reexec, statedb, false, preferDisk)

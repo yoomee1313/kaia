@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia/blockchain"
+	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/system"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/vm"
@@ -190,11 +191,13 @@ func newTestContext(numNodes int, config *params.ChainConfig, overrides *testOve
 
 	// Create blockchain
 	cacheConfig := &blockchain.CacheConfig{
-		ArchiveMode:       false,
-		CacheSize:         512,
-		BlockInterval:     blockchain.DefaultBlockInterval,
-		TriesInMemory:     blockchain.DefaultTriesInMemory,
-		SnapshotCacheSize: 0, // Disable state snapshot
+		ManagerConfig: state.ManagerConfig{
+			ArchiveMode:       false,
+			CacheSize:         512,
+			BlockInterval:     blockchain.DefaultBlockInterval,
+			TriesInMemory:     blockchain.DefaultTriesInMemory,
+			SnapshotCacheSize: 0, // Disable state snapshot
+		},
 	}
 	chainSealer := istanbul.NewSealerImpl(nodeKeys[0])
 	types.SetHeaderHashFn(chainSealer.HeaderHash)
@@ -287,7 +290,7 @@ func (ctx *testContext) MakeBlock(parent *types.Block) *types.Block {
 	if err := chain.PrepareHeader(header); err != nil {
 		panic(err)
 	}
-	state, _ := chain.StateAt(parent.Root())
+	state, _ := chain.StateAt(parent.Header())
 	block, _ := chain.Processor().FinalizeState(header, state, nil, nil)
 	return block
 }

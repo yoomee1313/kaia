@@ -133,10 +133,9 @@ func (b *SimulatedBackend) Rollback() {
 
 func (b *SimulatedBackend) rollback() {
 	blocks, receipts := blockchain.GenerateChain(b.config, b.blockchain.CurrentBlock(), faker.NewFaker(), b.database, 1, func(int, *blockchain.BlockGen) {})
-	stateDB, _ := b.blockchain.State()
 
 	b.pendingBlock = blocks[0]
-	b.pendingState, _ = state.New(b.pendingBlock.Root(), stateDB.Database(), nil, nil)
+	b.pendingState, _ = b.blockchain.StateAt(b.pendingBlock.Header())
 	b.pendingReceipts = receipts[0]
 }
 
@@ -149,7 +148,7 @@ func (b *SimulatedBackend) stateByBlockNumber(ctx context.Context, blockNumber *
 	if err != nil {
 		return nil, err
 	}
-	return b.blockchain.StateAt(block.Root())
+	return b.blockchain.StateAt(block.Header())
 }
 
 // CodeAt returns the code associated with a certain account in the blockchain.
@@ -537,10 +536,9 @@ func (b *SimulatedBackend) SendTransaction(_ context.Context, tx *types.Transact
 		}
 		block.AddTxWithChain(b.blockchain, tx)
 	})
-	stateDB, _ := b.blockchain.State()
 
 	b.pendingBlock = blocks[0]
-	b.pendingState, _ = state.New(b.pendingBlock.Root(), stateDB.Database(), nil, nil)
+	b.pendingState, _ = b.blockchain.StateAt(b.pendingBlock.Header())
 	b.pendingReceipts = receipts[0]
 	return nil
 }
@@ -658,10 +656,9 @@ func (b *SimulatedBackend) AdjustTime(adjustment time.Duration) error {
 	blocks, receipts := blockchain.GenerateChain(b.config, b.blockchain.CurrentBlock(), faker.NewFaker(), b.database, 1, func(number int, block *blockchain.BlockGen) {
 		block.OffsetTime(int64(adjustment.Seconds()))
 	})
-	stateDB, _ := b.blockchain.State()
 
 	b.pendingBlock = blocks[0]
-	b.pendingState, _ = state.New(b.pendingBlock.Root(), stateDB.Database(), nil, nil)
+	b.pendingState, _ = b.blockchain.StateAt(b.pendingBlock.Header())
 	b.pendingReceipts = receipts[0]
 
 	return nil

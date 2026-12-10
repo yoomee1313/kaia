@@ -40,6 +40,20 @@ type ProofDBReader interface {
 	ReadTrieNode(hash common.ExtHash) ([]byte, error)
 }
 
+// proofSet collects the nodes of Merkle proofs, each once, in order.
+type proofSet struct {
+	seen  map[string]bool
+	nodes [][]byte
+}
+
+func (p *proofSet) WriteMerkleProof(key, value []byte) {
+	if p.seen[string(key)] {
+		return
+	}
+	p.seen[string(key)] = true
+	p.nodes = append(p.nodes, common.CopyBytes(value))
+}
+
 // Prove constructs a merkle proof for key. The result contains all encoded nodes
 // on the path to the value at key. The value itself is also included in the last
 // node and can be retrieved by verifying the proof.
@@ -97,7 +111,7 @@ func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
 				if !ok {
 					hash = hasher.hashData(enc, false)
 				}
-				dbKey := database.TrieNodeKey(common.BytesToExtHash(hash))
+				dbKey := TrieNodeKey(common.BytesToExtHash(hash))
 				proofDB.WriteMerkleProof(dbKey, enc)
 			}
 		}
@@ -105,10 +119,42 @@ func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
 	return nil
 }
 
+// ProveRange returns the Merkle proofs of origin and, unless it is zero, last,
+// with each node once.
+func (t *Trie) ProveRange(origin, last common.Hash) ([][]byte, error) {
+	kind := "account"
+	if t.storage {
+		kind = "storage"
+	}
+	proof := &proofSet{seen: make(map[string]bool)}
+	if err := t.Prove(origin[:], 0, proof); err != nil {
+		logger.Warn("Failed to prove "+kind+" range", "origin", origin, "err", err)
+		return nil, err
+	}
+	if last != (common.Hash{}) {
+		if err := t.Prove(last[:], 0, proof); err != nil {
+			logger.Warn("Failed to prove "+kind+" range", "last", last, "err", err)
+			return nil, err
+		}
+	}
+	return proof.nodes, nil
+}
+
+// Prove constructs a merkle proof for the hashed key, as Trie.Prove does.
+func (t *SecureTrie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
+	return t.trie.Prove(key, fromLevel, proofDB)
+}
+
+// ProveRange returns the Merkle proof of the hashed keys origin and, unless it
+// is zero, last.
+func (t *SecureTrie) ProveRange(origin, last common.Hash) ([][]byte, error) {
+	return t.trie.ProveRange(origin, last)
+}
+
 // VerifyProof checks merkle proofs. The given proof must contain the value for
 // key in a trie with the given root hash. VerifyProof returns an error if the
 // proof contains invalid trie nodes or the wrong value.
-func VerifyProof(rootHash common.Hash, key []byte, proofDB database.DBManager) (value []byte, err error, nodes int) {
+func VerifyProof(rootHash common.Hash, key []byte, proofDB ProofDBReader) (value []byte, err error, nodes int) {
 	key = keybytesToHex(key)
 	wantHash := rootHash
 	for i := 0; ; i++ {

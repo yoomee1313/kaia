@@ -39,6 +39,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -779,6 +780,7 @@ func TestSetupGenesisRejectsShortVRankEpoch(t *testing.T) {
 // Test that SetupGenesisBlock writes the genesis state trie if not present.
 func TestGenesisRestoreState(t *testing.T) {
 	db := database.NewMemoryDBManager()
+	trieDB := statedb.NewDatabase(db)
 	genesis := DefaultGenesisBlock()
 
 	// Setup first to Commit the Genesis block
@@ -789,13 +791,13 @@ func TestGenesisRestoreState(t *testing.T) {
 	// Simulate state migration by deleting the state trie root node
 	header := NewChainDB(db).readHeader(hash, 0)
 	root := header.Root.ExtendZero()
-	db.DeleteTrieNode(root)
+	trieDB.DeleteTrieNode(root)
 
 	// Setup again to restore the state trie
 	_, hash, err = SetupGenesisBlock(db, genesis)
 	assert.Nil(t, err)
 	assert.Equal(t, params.MainnetGenesisHash, hash)
-	ok, _ := db.HasTrieNode(root)
+	ok, _ := trieDB.HasTrieNode(root)
 	assert.True(t, ok)
 }
 
@@ -918,7 +920,7 @@ func TestGenesisAccount(t *testing.T) {
 
 				db := database.NewMemoryDBManager()
 				gblock := genesis.ToBlock(common.Hash{}, db)
-				stateDB, _ := state.New(gblock.Root(), state.NewDatabase(db), nil, nil)
+				stateDB, _ := state.NewManager(db, state.ManagerConfig{}).StateAt(gblock.Header())
 
 				rules := genesis.Config.Rules(new(big.Int).SetUint64(genesis.Number))
 				vmVersion, ok := stateDB.GetVmVersion(addr)

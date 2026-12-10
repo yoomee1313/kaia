@@ -155,7 +155,7 @@ func TestSecureTrieConcurrency(t *testing.T) {
 // the nodes the original still uses.
 func TestSecureTrieCopyPruningMarks(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	dbm.WritePruningEnabled()
+	NewDatabase(dbm).WritePruningEnabled()
 	db := NewDatabase(dbm)
 
 	trie, _ := NewSecureTrie(common.Hash{}, db, nil)

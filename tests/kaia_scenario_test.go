@@ -46,7 +46,6 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/kaiachain/kaia/work/builder"
 	"github.com/stretchr/testify/assert"
@@ -1692,7 +1691,7 @@ func TestValidateSender(t *testing.T) {
 
 	initialBalance := big.NewInt(1000000)
 
-	statedb, _ := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	statedb := state.NewMemory()
 	statedb.CreateEOA(anon.Addr, false, anon.AccKey)
 	statedb.SetNonce(anon.Addr, nonce)
 	statedb.SetBalance(anon.Addr, initialBalance)
@@ -2257,7 +2256,7 @@ func testTxBundleTimeOutScenario(t *testing.T, bcdata *BCData, rewardBase, valid
 func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.T, *BCData, *TestAccountType, *TestAccountType, *TestAccountType, *AccountMap, *profile.Profiler, []kaiax.TxBundlingModule) {
 	return func(t *testing.T, bcdata *BCData, rewardBase, validator, anon *TestAccountType, accountMap *AccountMap, prof *profile.Profiler, txBundlingModules []kaiax.TxBundlingModule) {
 		if livePruningEnabled {
-			bcdata.db.WritePruningEnabled()
+			statedb.NewDatabase(bcdata.db).WritePruningEnabled()
 		}
 
 		bcdata.EnableMiner()
@@ -2306,14 +2305,16 @@ func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.
 
 func cacheConfigForLivePruning() *blockchain.CacheConfig {
 	return &blockchain.CacheConfig{
-		ArchiveMode:          false,
-		CacheSize:            0,
-		BlockInterval:        1,
-		TriesInMemory:        blockchain.DefaultTriesInMemory,
-		LivePruningRetention: 1,
-		TrieNodeCacheConfig:  statedb.GetEmptyTrieNodeCacheConfig(),
-		SnapshotCacheSize:    512,
-		SnapshotAsyncGen:     true,
+		ManagerConfig: state.ManagerConfig{
+			ArchiveMode:          false,
+			CacheSize:            0,
+			BlockInterval:        1,
+			TriesInMemory:        blockchain.DefaultTriesInMemory,
+			LivePruningRetention: 1,
+			TrieNodeCacheConfig:  statedb.GetEmptyTrieNodeCacheConfig(),
+			SnapshotCacheSize:    512,
+			SnapshotAsyncGen:     true,
+		},
 	}
 }
 

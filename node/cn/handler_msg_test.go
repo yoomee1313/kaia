@@ -296,8 +296,8 @@ func TestNodeDataRequestMsg(t *testing.T) {
 		mockCtrl, mockBlockChain, mockPeer, pm := prepareBlockChain(t)
 		msg := generateMsg(t, NodeDataRequestMsg, requestedHashes)
 
-		mockBlockChain.EXPECT().TrieNode(gomock.Eq(hashes[0])).Return(returnedData[0], nil).Times(1)
-		mockBlockChain.EXPECT().TrieNode(gomock.Eq(hashes[1])).Return(returnedData[1], nil).Times(1)
+		mockBlockChain.EXPECT().NodeData(gomock.Eq(hashes[0])).Return(returnedData[0], nil).Times(1)
+		mockBlockChain.EXPECT().NodeData(gomock.Eq(hashes[1])).Return(returnedData[1], nil).Times(1)
 
 		mockPeer.EXPECT().SendNodeData(returnedData).Return(nil).Times(1)
 
@@ -1550,10 +1550,9 @@ func TestHandleNodeDataRequestMsg_PhantomFlood(t *testing.T) {
 
 	msg := generateMsg(t, NodeDataRequestMsg, hashes)
 
-	// lookups increments once per iteration, capped at 2*cap. Every miss falls
-	// through TrieNode to ContractCodeWithPrefix, so both fire 2*cap times.
-	mockBlockChain.EXPECT().TrieNode(gomock.Any()).Return(nil, nil).Times(2 * cap)
-	mockBlockChain.EXPECT().ContractCodeWithPrefix(gomock.Any()).Return(nil, nil).Times(2 * cap)
+	// lookups increments once per iteration, capped at 2*cap, so NodeData
+	// fires 2*cap times.
+	mockBlockChain.EXPECT().NodeData(gomock.Any()).Return(nil, nil).Times(2 * cap)
 	mockPeer.EXPECT().SendNodeData([][]byte(nil)).Return(nil).Times(1)
 
 	assert.NoError(t, handleNodeDataRequestMsg(pm, mockPeer, msg))

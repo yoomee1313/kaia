@@ -23,6 +23,8 @@
 package statedb
 
 import (
+	"fmt"
+
 	"github.com/kaiachain/kaia/common"
 )
 
@@ -217,6 +219,17 @@ func (t *SecureTrie) Copy() *SecureTrie {
 // starts at the key after the given start key.
 func (t *SecureTrie) NodeIterator(start []byte) NodeIterator {
 	return t.trie.NodeIterator(start)
+}
+
+// DiffIterator returns an iterator over the leaves of t that are not in base,
+// in the order of their hashed keys.
+func (t *SecureTrie) DiffIterator(base StateTrie) (*Iterator, error) {
+	b, ok := base.(*SecureTrie)
+	if !ok {
+		return nil, fmt.Errorf("cannot diff against %T", base)
+	}
+	diff, _ := NewDifferenceIterator(b.NodeIterator([]byte{}), t.NodeIterator([]byte{}))
+	return NewIterator(diff), nil
 }
 
 // hashKey returns the hash of key as an ephemeral buffer.
