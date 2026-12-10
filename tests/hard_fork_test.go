@@ -118,7 +118,7 @@ func TestHardForkBlock(t *testing.T) {
 	err = errors.Join(
 		govModule.Init(&gov_impl.InitOpts{
 			ChainConfig: chainConfig,
-			ChainKv:     chainDb.Table(database.MiscDB),
+			ChainKv:     chainDb,
 			Chain:       chain,
 			Valset:      mValset,
 		}),
@@ -129,7 +129,7 @@ func TestHardForkBlock(t *testing.T) {
 			StakingModule: mStaking, // Not used in "Simple" istanbul policy
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       chainDb.Table(database.MiscDB),
+			ChainKv:       chainDb,
 			Chain:         chain,
 			GovModule:     govModule,
 			StakingModule: mStaking,

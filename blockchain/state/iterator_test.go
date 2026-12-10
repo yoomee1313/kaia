@@ -25,6 +25,7 @@ import (
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
+	"github.com/kaiachain/kaia/storage/database"
 )
 
 // Tests that the node iterator indeed walks over the entire database contents.
@@ -67,7 +68,7 @@ func TestNodeIteratorCoverage(t *testing.T) {
 	}
 	// iterated hashes contains all DiskDB keys
 	// StateTrieDB contains preimages, codes and nodes
-	it := db.TrieDB().DiskDB().GetMemDB().NewIterator(nil, nil)
+	it := db.TrieDB().DiskDB().Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
 	for it.Next() {
 		key := it.Key()
 		if bytes.HasPrefix(key, []byte("secure-key-")) {

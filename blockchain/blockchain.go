@@ -493,8 +493,6 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 	// Track the block number of the requested root hash
 	var rootNumber uint64 // (no root == always 0)
 
-	originLatestBlkNum := bc.CurrentBlock().Number().Uint64()
-
 	updateFn := func(header *types.Header) (uint64, error) {
 		// Rewind the block chain, ensuring we don't end up with a stateless head block
 		if currentBlock := bc.CurrentBlock(); currentBlock != nil && header.Number.Uint64() <= currentBlock.NumberU64() {
@@ -550,16 +548,12 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 
 	// Rewind the header chain, deleting all block bodies until then
 	delFn := func(hash common.Hash, num uint64) {
-		// Remove relative body, receipts, header-governance database,
-		// istanbul snapshot database, and staking info database from the active store.
-		// The header, total difficulty and canonical hash will be
-		// removed in the hc.SetHead function.
+		// Remove relative body and receipts from the active store. The
+		// rewindable modules remove their own data. The header, total
+		// difficulty and canonical hash will be removed in the hc.SetHead
+		// function.
 		bc.cdb.deleteBody(hash, num)
 		bc.cdb.deleteReceipts(hash, num)
-		bc.db.DeleteGovernance(num)
-		if params.IsCheckpointInterval(num) {
-			bc.db.DeleteIstanbulSnapshot(hash)
-		}
 
 		for _, module := range bc.rewindableModules {
 			module.RewindDelete(hash, num)
@@ -588,27 +582,6 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 		if err := bc.hc.SetHead(head, updateFn, delFn); err != nil {
 			return 0, err
 		}
-
-		// Delete istanbul snapshot database further two epochs
-		// Invoked only if the sethead was originated from explicit API call
-		var (
-			curBlkNum   = bc.CurrentBlock().Number().Uint64()
-			epoch       = bc.Config().Istanbul.Epoch
-			votingEpoch = curBlkNum - (curBlkNum % epoch)
-		)
-		if votingEpoch == 0 {
-			votingEpoch = 1
-		}
-		// Delete the snapshot state beyond the block number of the previous epoch on the right
-		for i := curBlkNum; i >= votingEpoch; i-- {
-			if params.IsCheckpointInterval(i) {
-				// delete from sethead number to previous two epoch block nums
-				// to handle a block that contains non-empty vote data to make sure
-				// the `HandleGovernanceVote()` cannot be skipped
-				bc.db.DeleteIstanbulSnapshot(bc.GetBlockByNumber(i).Hash())
-			}
-		}
-		logger.Trace("[SetHead] Snapshot database deleted", "from", originLatestBlkNum, "to", votingEpoch)
 	}
 
 	// Clear out any stale content from the caches
@@ -1145,10 +1118,14 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 		bytes = 0
 
 		// TODO-Kaia Needs to roll back if any one of batches fails
-		batch = bc.cdb.newBatch()
+		bodyBatch            = bc.cdb.newBodiesBatch()
+		receiptsBatch        = bc.cdb.newReceiptsBatch()
+		txLookupEntriesBatch = bc.cdb.newTxLookupsBatch()
 	)
 
-	defer batch.release()
+	defer bodyBatch.Release()
+	defer receiptsBatch.Release()
+	defer txLookupEntriesBatch.Release()
 
 	for i, block := range blockChain {
 		receipts := receiptChain[i]
@@ -1170,13 +1147,13 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 			return i, fmt.Errorf("failed to set receipts data: %v", err)
 		}
 		// Write all the data out into the database
-		batch.putBody(block.Hash(), block.NumberU64(), block.Body())
-		batch.putReceipts(block.Hash(), block.NumberU64(), receipts)
-		batch.putTxLookupEntries(block)
+		bc.cdb.putBodyToBatch(bodyBatch, block.Hash(), block.NumberU64(), block.Body())
+		bc.cdb.putReceiptsToBatch(receiptsBatch, block.Hash(), block.NumberU64(), receipts)
+		bc.cdb.putTxLookupEntriesToBatch(txLookupEntriesBatch, block)
 
 		stats.processed++
 
-		totalBytes, err := batch.writeOverThreshold()
+		totalBytes, err := database.WriteBatchesOverThreshold(bodyBatch, receiptsBatch, txLookupEntriesBatch)
 		if err != nil {
 			return 0, err
 		} else {
@@ -1184,7 +1161,7 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 		}
 	}
 
-	totalBytes, err := batch.write()
+	totalBytes, err := database.WriteBatches(bodyBatch, receiptsBatch, txLookupEntriesBatch)
 	if err != nil {
 		return 0, err
 	} else {
@@ -2605,16 +2582,16 @@ func GetInternalTxTrace(tracer vm.Tracer) (*vm.InternalTxTrace, error) {
 // CheckBlockChainVersion checks the version of the current database and upgrade if possible.
 func CheckBlockChainVersion(chainDB database.DBManager) error {
 	cdb := NewChainDB(chainDB)
-	bcVersion := cdb.readDatabaseVersion()
-	if bcVersion != nil && *bcVersion > BlockChainVersion {
-		return fmt.Errorf("database version is v%d, Kaia %s only supports v%d", *bcVersion, params.Version, BlockChainVersion)
-	} else if bcVersion == nil || *bcVersion < BlockChainVersion {
+	bcVersion, ok := cdb.readDatabaseVersion()
+	if ok && bcVersion > BlockChainVersion {
+		return fmt.Errorf("database version is v%d, Kaia %s only supports v%d", bcVersion, params.Version, BlockChainVersion)
+	} else if !ok || bcVersion < BlockChainVersion {
 		bcVersionStr := "N/A"
-		if bcVersion != nil {
-			bcVersionStr = strconv.Itoa(int(*bcVersion))
+		if ok {
+			bcVersionStr = strconv.Itoa(int(bcVersion))
 		}
 		logger.Warn("Upgrade database version", "from", bcVersionStr, "to", BlockChainVersion)
-		cdb.writeDatabaseVersion(BlockChainVersion)
+		cdb.writeDatabaseVersion(uint64(BlockChainVersion))
 	}
 	return nil
 }

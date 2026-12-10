@@ -111,7 +111,7 @@ func TestBlockChain_StopStateMigrationNotRunning(t *testing.T) {
 	}
 	defer chain.Stop()
 
-	if err := statedb.NewDatabase(chain.db).CreateMigrationDBAndSetStatus(100); err != nil {
+	if err := statedb.NewDatabase(chain.db).StartMigration(100); err != nil {
 		t.Fatalf("failed to set the migration status: %v", err)
 	}
 

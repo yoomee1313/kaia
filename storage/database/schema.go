@@ -23,32 +23,28 @@
 package database
 
 import (
+	"encoding/binary"
+	"errors"
+
 	"github.com/kaiachain/kaia/common"
 )
 
-// The fields below define the low level database schema prefixing.
-var (
+// The functions below make the variable part of the keys of the tables of
+// storage (table.go), and decode their values.
 
-	// snapshotKeyPrefix is a governance snapshot prefix
-	snapshotKeyPrefix = []byte("snapshot")
-
-	governancePrefix     = []byte("governance")
-	governanceHistoryKey = []byte("governanceIdxHistory")
-
-	databaseDirPrefix = []byte("databaseDirectory")
-
-	migrationOldDBPathKey = []byte("migrationOldDBPath")
-)
-
-func snapshotKey(hash common.Hash) []byte {
-	return append(snapshotKeyPrefix, hash[:]...)
+// numberKey is the key of a number: uint64 big endian.
+func numberKey(number uint64) []byte {
+	return common.Int64ToByteBigEndian(number)
 }
 
-func makeKey(prefix []byte, num uint64) []byte {
-	byteKey := common.Int64ToByteLittleEndian(num)
-	return append(prefix, byteKey...)
-}
+var errValueLength = errors.New("unexpected value length")
 
-func databaseDirKey(dbEntryType uint64) []byte {
-	return append(databaseDirPrefix, common.Int64ToByteBigEndian(dbEntryType)...)
+func decodeString(b []byte) (string, error) { return string(b), nil }
+
+// decodeUint64BE reads a uint64 stored as 8 bytes, big endian.
+func decodeUint64BE(b []byte) (uint64, error) {
+	if len(b) != 8 {
+		return 0, errValueLength
+	}
+	return binary.BigEndian.Uint64(b), nil
 }

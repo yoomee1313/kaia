@@ -353,16 +353,18 @@ func randHash(r *rand.Rand) common.Hash {
 	return common.BytesToHash(h)
 }
 
-// TestOpenFlatTrie tests that the flat trie is attached to a database whose
-// config uses it, and is closed with the database.
 func TestOpenFlatTrie(t *testing.T) {
-	db := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB, UseFlatTrie: true})
-	OpenFlatTrie(db)
-	assert.NotNil(t, FlatTrie(db))
-	db.Close()
+	dbm := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	defer dbm.Close()
+	assert.Nil(t, NewDatabase(dbm).FlatTrie(), "none before it is opened")
 
-	db = database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
-	OpenFlatTrie(db)
-	assert.Nil(t, FlatTrie(db))
-	db.Close()
+	dbm2 := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB})
+	defer dbm2.Close()
+	require.NoError(t, OpenFlatTrie(dbm2))
+	assert.NotNil(t, NewDatabase(dbm2).FlatTrie())
+
+	assert.Error(t, OpenFlatTrie(dbm), "the database was used without a flat trie")
+	mem := database.NewMemoryDBManager()
+	require.NoError(t, OpenFlatTrie(mem))
+	assert.Nil(t, NewDatabase(mem).FlatTrie(), "a memory database has no flat trie")
 }

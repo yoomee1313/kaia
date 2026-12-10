@@ -19,25 +19,22 @@ package snap
 import "github.com/kaiachain/kaia/storage/database"
 
 // readSnapshotSyncStatus retrieves the serialized sync status saved at shutdown.
-func readSnapshotSyncStatus(db database.DBManager) []byte {
-	data, _ := db.Table(database.SnapshotDB).Get(snapshotSyncStatusKey)
+func readSnapshotSyncStatus(db database.Tables) []byte {
+	data, _ := db.Table(database.SnapshotSyncStatus).Get(nil)
 	return data
 }
 
 // writeSnapshotSyncStatus stores the serialized sync status to save at shutdown.
-func writeSnapshotSyncStatus(db database.DBManager, status []byte) {
-	if err := db.Table(database.SnapshotDB).Put(snapshotSyncStatusKey, status); err != nil {
+func writeSnapshotSyncStatus(db database.Tables, status []byte) {
+	if err := db.Table(database.SnapshotSyncStatus).Put(nil, status); err != nil {
 		logger.Crit("Failed to store snapshot sync status", "err", err)
 	}
 }
 
 // deleteSnapshotSyncStatus deletes the serialized sync status saved at the last
 // shutdown
-func deleteSnapshotSyncStatus(db database.DBManager) {
-	if err := db.Table(database.SnapshotDB).Delete(snapshotSyncStatusKey); err != nil {
+func deleteSnapshotSyncStatus(db database.Tables) {
+	if err := db.Table(database.SnapshotSyncStatus).Delete(nil); err != nil {
 		logger.Crit("Failed to remove snapshot sync status", "err", err)
 	}
 }
-
-// snapshotSyncStatusKey tracks the snapshot sync status across restarts.
-var snapshotSyncStatusKey = []byte("SnapshotSyncStatus")

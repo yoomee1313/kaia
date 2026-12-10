@@ -147,12 +147,11 @@ func checkStateAccounts(t *testing.T, newDB database.DBManager, root common.Hash
 }
 
 // checkTrieConsistency checks that all nodes in a (sub-)trie are indeed present.
-func checkTrieConsistency(db database.DBManager, root common.Hash) error {
-	trieDB := statedb.NewDatabase(db)
-	if v, _ := trieDB.ReadTrieNode(root.ExtendZero()); v == nil { // only works with hash32
+func checkTrieConsistency(db database.Tables, root common.Hash) error {
+	if v, _ := statedb.NewDatabase(db).ReadTrieNode(root.ExtendZero()); v == nil { // only works with hash32
 		return nil // Consider a non existent state consistent.
 	}
-	trie, err := statedb.NewTrie(root, trieDB, nil)
+	trie, err := statedb.NewTrie(root, statedb.NewDatabase(db), nil)
 	if err != nil {
 		return err
 	}
@@ -163,7 +162,7 @@ func checkTrieConsistency(db database.DBManager, root common.Hash) error {
 }
 
 // checkStateConsistency checks that all data of a state root is present.
-func checkStateConsistency(db database.DBManager, root common.Hash) error {
+func checkStateConsistency(db database.Tables, root common.Hash) error {
 	// Create and iterate a state trie rooted in a sub-node
 	if _, err := statedb.NewDatabase(db).ReadTrieNode(root.ExtendZero()); err != nil { // only works with hash32
 		return nil // Consider a non existent state consistent.
@@ -315,7 +314,7 @@ func testIterativeStateSync(t *testing.T, count int, commit bool, bypath bool) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := statedb.NewBatch(dstDiskDb)
+		batch := statedb.NewDatabase(dstDiskDb).NewBatch()
 		if _, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data: %v", err)
 		}
@@ -380,15 +379,17 @@ func TestCheckStateConsistencyMissNode(t *testing.T) {
 				code     = isCode(it.Hash)
 				err      error
 			)
+			srcDiskDB := srcState.TrieDB().DiskDB()
+			newDiskDB := newState.TrieDB().DiskDB()
 			// Delete trie nodes or codes
 			if code {
-				data, _ = srcState.ContractCode(codehash)
+				data = statedb.NewDatabase(srcDiskDB).ReadCode(codehash)
 				srcState.deleteCode(codehash)
 				newState.deleteCode(codehash)
 			} else {
-				data, _ = srcState.TrieDB().ReadTrieNode(nodehash)
-				srcState.TrieDB().DeleteTrieNode(nodehash)
-				newState.TrieDB().DeleteTrieNode(nodehash)
+				data, _ = statedb.NewDatabase(srcDiskDB).ReadTrieNode(nodehash)
+				statedb.NewDatabase(srcDiskDB).DeleteTrieNode(nodehash)
+				statedb.NewDatabase(newDiskDB).DeleteTrieNode(nodehash)
 			}
 			// Check consistency : errIterator
 			err = CheckStateConsistency(srcState, newState, srcRoot, 100, nil)
@@ -399,11 +400,11 @@ func TestCheckStateConsistencyMissNode(t *testing.T) {
 
 			// Recover nodes
 			if code {
-				srcState.TrieDB().WriteCode(codehash, data)
-				newState.TrieDB().WriteCode(codehash, data)
+				statedb.NewDatabase(srcDiskDB).WriteCode(codehash, data)
+				statedb.NewDatabase(newDiskDB).WriteCode(codehash, data)
 			} else {
-				srcState.TrieDB().WriteTrieNode(nodehash, data)
-				newState.TrieDB().WriteTrieNode(nodehash, data)
+				statedb.NewDatabase(srcDiskDB).WriteTrieNode(nodehash, data)
+				statedb.NewDatabase(newDiskDB).WriteTrieNode(nodehash, data)
 			}
 		}
 	}
@@ -449,7 +450,7 @@ func TestIterativeDelayedStateSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := statedb.NewBatch(dstDiskDB)
+		batch := statedb.NewDatabase(dstDiskDB).NewBatch()
 		if _, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data: %v", err)
 		}
@@ -507,7 +508,7 @@ func testIterativeRandomStateSync(t *testing.T, count int) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := statedb.NewBatch(dstDb)
+		batch := statedb.NewDatabase(dstDb).NewBatch()
 		if _, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data: %v", err)
 		}
@@ -570,7 +571,7 @@ func TestIterativeRandomDelayedStateSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := statedb.NewBatch(dstDb)
+		batch := statedb.NewDatabase(dstDb).NewBatch()
 		if _, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data: %v", err)
 		}
@@ -640,7 +641,7 @@ func TestIncompleteStateSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := statedb.NewBatch(dstDb)
+		batch := statedb.NewDatabase(dstDb).NewBatch()
 		if _, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data: %v", err)
 		}
@@ -673,11 +674,11 @@ func TestIncompleteStateSync(t *testing.T) {
 			nodehash = hash.ExtendZero()
 		)
 		if code {
-			val, _ = dstState.ContractCode(codehash)
+			val = statedb.NewDatabase(dstDb).ReadCode(codehash)
 			dstState.deleteCode(codehash)
 		} else {
-			val, _ = dstState.TrieDB().ReadTrieNode(nodehash)
-			dstState.TrieDB().DeleteTrieNode(nodehash)
+			val, _ = statedb.NewDatabase(dstDb).ReadTrieNode(nodehash)
+			statedb.NewDatabase(dstDb).DeleteTrieNode(nodehash)
 		}
 
 		if err := checkStateConsistency(dstDb, added[0]); err == nil {
@@ -691,9 +692,9 @@ func TestIncompleteStateSync(t *testing.T) {
 		assert.Error(t, err)
 
 		if code {
-			dstState.TrieDB().WriteCode(codehash, val)
+			statedb.NewDatabase(dstDb).WriteCode(codehash, val)
 		} else {
-			dstState.TrieDB().WriteTrieNode(nodehash, val)
+			statedb.NewDatabase(dstDb).WriteTrieNode(nodehash, val)
 		}
 	}
 

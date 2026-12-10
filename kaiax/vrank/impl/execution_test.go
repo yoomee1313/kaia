@@ -55,8 +55,8 @@ func TestPostInsertBlock(t *testing.T) {
 		assert.False(t, ok, "failed PFS warming should not populate the cache")
 		_, ok = cn.VRankModule.cpMatrixCache.Get(forkBlock)
 		assert.False(t, ok, "CP matrix warming should be skipped after PFS failure")
-		assert.Nil(t, ReadCheckpointPFS(cn.DB, forkBlock), "partial checkpoint should not be written")
-		_, hasCP := ReadLastCheckpoint(cn.DB)
+		assert.Nil(t, ReadCheckpointPFS(openTables(cn.DB).checkpoints, forkBlock), "partial checkpoint should not be written")
+		_, hasCP := ReadLastCheckpoint(openTables(cn.DB).lastCheckpoint)
 		assert.False(t, hasCP, "lastCheckpoint should not advance after a warming failure")
 	})
 
@@ -74,8 +74,8 @@ func TestPostInsertBlock(t *testing.T) {
 
 		_, ok := cn.VRankModule.cpMatrixCache.Get(cp)
 		assert.False(t, ok, "failed CP matrix warming should not populate the cache")
-		assert.Nil(t, ReadCheckpointPFS(cn.DB, cp), "partial checkpoint should not be written")
-		_, hasCP := ReadLastCheckpoint(cn.DB)
+		assert.Nil(t, ReadCheckpointPFS(openTables(cn.DB).checkpoints, cp), "partial checkpoint should not be written")
+		_, hasCP := ReadLastCheckpoint(openTables(cn.DB).lastCheckpoint)
 		assert.False(t, hasCP, "lastCheckpoint should not advance after a warming failure")
 	})
 
@@ -98,7 +98,7 @@ func TestPostInsertBlock(t *testing.T) {
 		cn.Valset.EXPECT().GetCandTesting(checkpoint).Return(nil, assert.AnError)
 		block := types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(checkpoint)})
 		require.NoError(t, cn.VRankModule.PostInsertBlock(block))
-		assert.Nil(t, ReadCheckpointPFS(cn.DB, checkpoint))
+		assert.Nil(t, ReadCheckpointPFS(openTables(cn.DB).checkpoints, checkpoint))
 
 		// Once the missing inputs become available, the next checkpoint succeeds
 		// and advances lastCheckpoint across the gap.
@@ -109,9 +109,9 @@ func TestPostInsertBlock(t *testing.T) {
 		block = types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(nextCheckpoint)})
 		require.NoError(t, cn.VRankModule.PostInsertBlock(block))
 
-		assert.NotNil(t, ReadCheckpointPFS(cn.DB, nextCheckpoint))
-		assert.NotNil(t, ReadCheckpointCPMatrix(cn.DB, nextCheckpoint))
-		lastCP, hasCP := ReadLastCheckpoint(cn.DB)
+		assert.NotNil(t, ReadCheckpointPFS(openTables(cn.DB).checkpoints, nextCheckpoint))
+		assert.NotNil(t, ReadCheckpointCPMatrix(openTables(cn.DB).checkpoints, nextCheckpoint))
+		lastCP, hasCP := ReadLastCheckpoint(openTables(cn.DB).lastCheckpoint)
 		assert.True(t, hasCP)
 		assert.Equal(t, nextCheckpoint, lastCP)
 	})
@@ -139,9 +139,9 @@ func TestPostInsertBlock(t *testing.T) {
 		_, ok = cn.VRankModule.cpMatrixCache.Get(cp)
 		assert.True(t, ok, "cpMatrixCache should be populated at checkpoint")
 
-		assert.NotNil(t, ReadCheckpointPFS(cn.DB, cp), "checkpoint should be written at checkpoint block")
-		assert.NotNil(t, ReadCheckpointCPMatrix(cn.DB, cp), "checkpoint should be written at checkpoint block")
-		lastCP, hasCP := ReadLastCheckpoint(cn.DB)
+		assert.NotNil(t, ReadCheckpointPFS(openTables(cn.DB).checkpoints, cp), "checkpoint should be written at checkpoint block")
+		assert.NotNil(t, ReadCheckpointCPMatrix(openTables(cn.DB).checkpoints, cp), "checkpoint should be written at checkpoint block")
+		lastCP, hasCP := ReadLastCheckpoint(openTables(cn.DB).lastCheckpoint)
 		assert.True(t, hasCP, "lastCheckpoint should be set")
 		assert.Equal(t, cp, lastCP, "lastCheckpoint should point to the checkpoint block")
 	})
@@ -156,18 +156,18 @@ func TestPostInsertBlock(t *testing.T) {
 		// Pre-seed the cache and DB to simulate PostInsertBlock(cp) having already run.
 		cn.VRankModule.pfsCache.Add(cp, map[common.Address]uint64{P1: 1})
 		cn.VRankModule.cpMatrixCache.Add(cp, vrank.CPMatrix{C1: {P1: 1}})
-		WriteCheckpoint(cn.DB, cp,
+		WriteCheckpoint(openTables(cn.DB).checkpoints, cp,
 			map[common.Address]uint64{P1: 1},
 			vrank.CPMatrix{C1: {P1: 1}},
 		)
-		WriteLastCheckpoint(cn.DB, cp)
+		WriteLastCheckpoint(openTables(cn.DB).lastCheckpoint, cp)
 
 		// Block cp+1 has no VRank → empty cfReport.
 		block := types.NewBlockWithHeader(&types.Header{Number: big.NewInt(int64(cp + 1))})
 		require.NoError(t, cn.VRankModule.PostInsertBlock(block))
 
-		assert.Nil(t, ReadCheckpointPFS(cn.DB, cp+1), "checkpoint should NOT be written for a non-interval block")
-		lastCP, hasCP := ReadLastCheckpoint(cn.DB)
+		assert.Nil(t, ReadCheckpointPFS(openTables(cn.DB).checkpoints, cp+1), "checkpoint should NOT be written for a non-interval block")
+		lastCP, hasCP := ReadLastCheckpoint(openTables(cn.DB).lastCheckpoint)
 		assert.True(t, hasCP, "lastCheckpoint pointer should still exist")
 		assert.Equal(t, cp, lastCP, "lastCheckpoint should remain at cp, not advance to cp+1")
 	})

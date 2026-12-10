@@ -20,18 +20,13 @@ package kafka
 
 import (
 	"encoding/binary"
-	"strings"
 
-	"github.com/dgraph-io/badger"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/storage/database"
-	"github.com/syndtr/goleveldb/leveldb"
 )
 
-var chaindatafetcherCheckpointKey = []byte("chaindatafetcherCheckpoint")
-
 type CheckpointDB struct {
-	manager database.DBManager
+	db database.Database // the table database.ChaindatafetcherCheckpoint
 }
 
 func NewCheckpointDB() *CheckpointDB {
@@ -39,13 +34,10 @@ func NewCheckpointDB() *CheckpointDB {
 }
 
 func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
-	data, err := db.manager.Table(database.MiscDB).Get(chaindatafetcherCheckpointKey)
-	if err != nil {
-		// if the key is not in the database, 0 is returned as the checkpoint
-		if err == leveldb.ErrNotFound || err == badger.ErrKeyNotFound ||
-			strings.Contains(err.Error(), "not found") { // memoryDB
-			return 0, nil
-		}
+	data, err := db.db.Get(nil)
+	if database.IsNotFound(err) {
+		return 0, nil
+	} else if err != nil {
 		return 0, err
 	}
 	// in case that error is nil, but the data does not exist
@@ -57,7 +49,7 @@ func (db *CheckpointDB) ReadCheckpoint() (int64, error) {
 }
 
 func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
-	if err := db.manager.Table(database.MiscDB).Put(chaindatafetcherCheckpointKey, common.Int64ToByteBigEndian(uint64(checkpoint))); err != nil {
+	if err := db.db.Put(nil, common.Int64ToByteBigEndian(uint64(checkpoint))); err != nil {
 		logger.Crit("Failed to wrtie chaindata fetcher checkpoint", "err", err)
 	}
 	return nil
@@ -66,6 +58,6 @@ func (db *CheckpointDB) WriteCheckpoint(checkpoint int64) error {
 func (db *CheckpointDB) SetComponent(component interface{}) {
 	switch c := component.(type) {
 	case database.DBManager:
-		db.manager = c
+		db.db = c.Table(database.ChaindatafetcherCheckpoint)
 	}
 }

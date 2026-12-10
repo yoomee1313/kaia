@@ -89,20 +89,27 @@ type Compacter interface {
 	Compact(start []byte, limit []byte) error
 }
 
-// Database wraps all database operations. All methods are safe for concurrent use.
+// Database reads and writes key-value data. A database engine and a table
+// handle given by DBManager.Table are both a Database. All methods are safe for
+// concurrent use.
 type Database interface {
 	KeyValueWriter
-	KeyValueStater
-	Compacter
 
 	Get(key []byte) ([]byte, error)
 	Has(key []byte) (bool, error)
-	Close()
 	NewBatch() Batch
+	Iteratee
+}
+
+// kvStore is a database engine, opened and managed by DBManager.
+type kvStore interface {
+	Database
+	KeyValueStater
+	Compacter
+
+	Close()
 	Type() DBType
 	Meter(prefix string)
-	Iteratee
-
 	TryCatchUpWithPrimary() error
 }
 
@@ -120,7 +127,7 @@ func WriteBatches(batches ...Batch) (int, error) {
 	return bytes, nil
 }
 
-func WriteBatchesParallel(batches ...Batch) (int, error) {
+func WriteBatchesParallel(batches ...flushable) (int, error) {
 	type result struct {
 		bytes int
 		err   error
@@ -128,7 +135,7 @@ func WriteBatchesParallel(batches ...Batch) (int, error) {
 
 	resultCh := make(chan result, len(batches))
 	for _, batch := range batches {
-		go func(batch Batch) {
+		go func(batch flushable) {
 			bytes := batch.ValueSize()
 			err := batch.Write()
 			if err != nil {
@@ -150,7 +157,14 @@ func WriteBatchesParallel(batches ...Batch) (int, error) {
 	return bytes, nil
 }
 
-func WriteBatchesOverThreshold(batches ...Batch) (int, error) {
+// flushable is a Batch or a TablesBatch.
+type flushable interface {
+	ValueSize() int
+	Write() error
+	Reset()
+}
+
+func WriteBatchesOverThreshold(batches ...flushable) (int, error) {
 	bytes := 0
 	for _, batch := range batches {
 		if batch.ValueSize() >= IdealBatchSize {

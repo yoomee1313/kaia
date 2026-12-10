@@ -13,48 +13,34 @@
 //
 // You should have received a copy of the GNU Lesser General Public License
 // along with the Kaia library. If not, see <http://www.gnu.org/licenses/>.
-
-package database
+package impl
 
 import (
 	"flag"
-	"sync"
+	"fmt"
 	"testing"
 
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.txt")
 
-const diskFormatFile = "testdata/disk-format.txt"
-
-var (
-	formatNumber = uint64(20190815)
-	formatHash1  = common.HexToHash("0x1341655")
-)
-
-// TestDiskFormat writes one value through each writing accessor and compares
-// every stored pair, in every database, with testdata/disk-format.txt. The
-// file is the disk format: a change to it is a change of the format.
+// TestDiskFormat writes one value to each legacy table of this package, which
+// it only reads, and compares every stored pair with testdata/disk-format.txt.
+// The file is the disk format: a change to it is a change of the format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
-	writeFormatFixture(t, NewDBManager(&DBConfig{Dir: dir, DBType: LevelDB}))
+	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
+	n := uint64(20190815)
+	require.NoError(t, db.Table(database.Governances).Put(common.Int64ToByteLittleEndian(n), []byte(`{"governance.unitprice":25}`)))
+	require.NoError(t, db.Table(database.GovernanceIdxHistory).Put(nil, []byte(fmt.Sprintf("[%d]", n))))
+	require.NoError(t, db.Table(database.GovernanceState).Put(nil, []byte("state")))
+	db.Close()
 
-	got, want, err := CheckDiskFormatForTest(dir, diskFormatFile, *updateDiskFormat)
+	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)
 	require.NoError(t, err)
 	assert.Equal(t, want, got, "the disk format changed; if on purpose, run with -update")
-}
-
-func writeFormatFixture(t *testing.T, dbm DBManager) {
-	var (
-		n  = formatNumber
-		h1 = formatHash1
-	)
-	// State
-	dbm.WriteMerkleProof(h1.Bytes(), []byte{0xc0})
-	// Metadata
-	require.NoError(t, dbm.CreateMigrationDBAndSetStatus(n, &sync.Mutex{}, func() {}))
-	dbm.Close()
 }

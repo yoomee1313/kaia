@@ -19,50 +19,67 @@
 package database
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
-	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
 	"github.com/pkg/errors"
 )
 
-var (
-	logger = log.NewModuleLogger(log.StorageDatabase)
-)
+var logger = log.NewModuleLogger(log.StorageDatabase)
+
+// Tables opens the tables by TableID. Owners outside storage take Tables and
+// open their own tables.
+type Tables interface {
+	// Table returns the database of table id. Its keys are the variable part
+	// of the stored keys; it adds and strips the prefix and suffix of the
+	// table.
+	Table(id TableID) Database
+
+	// NewTablesBatch returns a batch that writes the given tables at once. The
+	// tables must be in one directory.
+	NewTablesBatch(ids ...TableID) TablesBatch
+
+	// Attach returns the value of key attached to the database, made by init
+	// on the first call. Owners keep state shared by the users of one
+	// database, such as caches, in it. A value with a Close method is closed
+	// before the database.
+	Attach(key any, init func() any) any
+
+	// Replace makes each table of olds hold the data of the matching table of
+	// news at once, and drops the old data; news become empty. olds must be
+	// the tables of one directory and news those of another with the same
+	// keys: only the state trie migration directory replaces the state trie
+	// directory. The channel closes when the old data is removed.
+	Replace(olds, news []TableID) (chan struct{}, error)
+
+	// Truncate drops the data of the tables, which must be those of one
+	// directory: only the state trie migration directory is truncated. The
+	// channel closes when the data is removed.
+	Truncate(ids ...TableID) (chan struct{}, error)
+}
+
+// TablesBatch writes several tables of one directory at once.
+type TablesBatch interface {
+	// Table returns the writer of table id in the batch. It panics if the
+	// table is in another directory.
+	Table(id TableID) KeyValueWriter
+
+	ValueSize() int
+	Write() error
+	Reset()
+	Release()
+}
 
 type DBManager interface {
 	Close()
-	NewBatch(dbType DBEntryType) Batch
-	getDBDir(dbEntry DBEntryType) string
-	setDBDir(dbEntry DBEntryType, newDBDir string)
+
+	Tables
 	GetMemDB() *MemDB
 	GetDBConfig() *DBConfig
-	getDatabase(DBEntryType) Database
-	Table(DBEntryType) Database
-	Attach(key any, init func() any) any
-	CreateMigrationDBAndSetStatus(blockNum uint64, lock sync.Locker, setStatus func()) error
-	FinishStateMigration(succeed bool, lock sync.Locker, setStatus func()) chan struct{}
-
-	DeleteIstanbulSnapshot(hash common.Hash)
-
-	WriteMerkleProof(key, value []byte)
-
-	// State Trie Database related operations
-
-	// Read StateTrie from new DB
-
-	// Read StateTrie from old DB
-
-	// Write StateTrie
-
-	// Governance related functions
-	DeleteGovernance(num uint64)
-	// TODO-Kaia implement governance DB deletion methods.
+	GetMiscDB() Database
 
 	// DB migration related function
 	StartDBMigration(DBManager) error
@@ -71,19 +88,20 @@ type DBManager interface {
 
 	Stat(string) (string, error)
 	Compact([]byte, []byte) error
+	CompactDir(dir string, start, limit []byte) error
 }
 
 type DBEntryType uint8
 
 const (
 	MiscDB DBEntryType = iota // Do not move MiscDB which has the path of others DB.
-	HeaderDB
+	headerDB
 	BodyDB
 	ReceiptsDB
 	StateTrieDB
 	StateTrieMigrationDB
 	TxLookUpEntryDB
-	BridgeServiceDB
+	bridgeServiceDB
 	SnapshotDB
 	// databaseEntryTypeSize should be the last item in this list!!
 	databaseEntryTypeSize
@@ -109,13 +127,13 @@ var dbBaseDirs = [databaseEntryTypeSize]string{
 // Otherwise, logger.Crit will be called at checkDBEntryConfigRatio.
 var dbConfigRatio = [databaseEntryTypeSize]int{
 	2,  // MiscDB
-	5,  // HeaderDB
+	5,  // headerDB
 	5,  // BodyDB
 	5,  // ReceiptsDB
 	40, // StateTrieDB
 	37, // StateTrieMigrationDB
 	2,  // TXLookUpEntryDB
-	1,  // BridgeServiceDB
+	1,  // bridgeServiceDB
 	3,  // SnapshotDB
 }
 
@@ -163,11 +181,14 @@ func getDBEntryConfig(originalDBC *DBConfig, i DBEntryType, dbDir string) *DBCon
 
 type databaseManager struct {
 	config *DBConfig
-	dbs    []Database
+	dbs    []kvStore
+	attach sync.Map // key -> value of Attach
 
-	attached sync.Map // the values of Attach, by key
+	// lockDirs guards the engines of the state trie directories, which
+	// Replace and Truncate change.
+	lockDirs sync.RWMutex
 
-	// lockClose guards closed against the background removeOldDBAndPath writing to a closed MiscDB.
+	// lockClose guards closed against the background removeOldDB writing to a closed MiscDB.
 	lockClose sync.RWMutex
 	closed    bool
 }
@@ -177,7 +198,7 @@ func NewMemoryDBManager() DBManager {
 
 	dbm := databaseManager{
 		config: dbc,
-		dbs:    make([]Database, 1, 1),
+		dbs:    make([]kvStore, 1, 1),
 	}
 	dbm.dbs[0] = NewMemDB()
 
@@ -189,7 +210,7 @@ type DBConfig struct {
 	// General configurations for all types of DB.
 	Dir                 string
 	DBType              DBType
-	SingleDB            bool // whether dbs (such as MiscDB, HeaderDB and etc) share one physical DB
+	SingleDB            bool // whether dbs (such as MiscDB, headerDB and etc) share one physical DB
 	NumStateTrieShards  uint // the number of shards of state trie db
 	ParallelDBWrite     bool
 	OpenFilesLimit      int
@@ -208,9 +229,6 @@ type DBConfig struct {
 
 	// DynamoDB related configurations
 	DynamoDBConfig *DynamoDBConfig
-
-	// FlatTrie related configurations
-	UseFlatTrie bool
 }
 
 const dbMetricPrefix = "klay/db/chaindata/"
@@ -232,7 +250,7 @@ func singleDatabaseDBManager(dbc *DBConfig) (DBManager, error) {
 }
 
 // newMiscDB returns misc DBManager. If not exist, the function create DB before returning.
-func newMiscDB(dbc *DBConfig) Database {
+func newMiscDB(dbc *DBConfig) kvStore {
 	newDBC := getDBEntryConfig(dbc, MiscDB, dbBaseDirs[MiscDB])
 	db, err := newDatabase(newDBC, MiscDB)
 	if err != nil {
@@ -247,7 +265,7 @@ func newMiscDB(dbc *DBConfig) Database {
 // Each Database will have its own separated Database.
 func databaseDBManager(dbc *DBConfig) (*databaseManager, error) {
 	dbm := newDatabaseManager(dbc)
-	var db Database
+	var db kvStore
 	var err error
 
 	// Create Misc DB first to get the DB directory of stateTrieDB.
@@ -290,7 +308,7 @@ func databaseDBManager(dbc *DBConfig) (*databaseManager, error) {
 }
 
 // newDatabase returns Database interface with given DBConfig.
-func newDatabase(dbc *DBConfig, entryType DBEntryType) (Database, error) {
+func newDatabase(dbc *DBConfig, entryType DBEntryType) (kvStore, error) {
 	switch dbc.DBType {
 	case LevelDB:
 		return NewLevelDB(dbc, entryType)
@@ -314,7 +332,7 @@ func newDatabase(dbc *DBConfig, entryType DBEntryType) (Database, error) {
 func newDatabaseManager(dbc *DBConfig) *databaseManager {
 	return &databaseManager{
 		config: dbc,
-		dbs:    make([]Database, databaseEntryTypeSize),
+		dbs:    make([]kvStore, databaseEntryTypeSize),
 	}
 }
 
@@ -336,10 +354,9 @@ func NewDBManager(dbc *DBConfig) DBManager {
 		if err != nil {
 			logger.Crit("Failed to create databases", "DBType", dbc.DBType, "err", err)
 		}
+		// Remove the data left by an earlier Replace or Truncate.
 		if path := dbm.getMigrationOldDBPath(); path != "" {
-			// Remove the old database a finished state trie migration left if
-			// the node stopped while removing it.
-			go dbm.removeOldDBAndPath(path, nil)
+			go dbm.removeOldDB(path, nil)
 		}
 		return dbm
 	}
@@ -347,25 +364,22 @@ func NewDBManager(dbc *DBConfig) DBManager {
 	return nil
 }
 
-func (dbm *databaseManager) NewBatch(dbEntryType DBEntryType) Batch {
-	return dbm.getDatabase(dbEntryType).NewBatch()
-}
-
 func (dbm *databaseManager) getDBDir(dbEntry DBEntryType) string {
-	miscDB := dbm.getDatabase(MiscDB)
-
-	enc, _ := miscDB.Get(databaseDirKey(uint64(dbEntry)))
-	if len(enc) == 0 {
+	dir, ok, _ := read(dbm, databaseDirs, numberKey(uint64(dbEntry)), decodeString)
+	if !ok {
 		return dbBaseDirs[dbEntry]
 	}
-	return string(enc)
+	return dir
 }
 
 func (dbm *databaseManager) setDBDir(dbEntry DBEntryType, newDBDir string) {
-	miscDB := dbm.getDatabase(MiscDB)
-	if err := miscDB.Put(databaseDirKey(uint64(dbEntry)), []byte(newDBDir)); err != nil {
+	if err := dbm.put(databaseDirs, numberKey(uint64(dbEntry)), []byte(newDBDir)); err != nil {
 		logger.Crit("Failed to put DB dir", "err", err)
 	}
+}
+
+func (dbm *databaseManager) GetMiscDB() Database {
+	return dbm.dbs[MiscDB]
 }
 
 func (dbm *databaseManager) TryCatchUpWithPrimary() error {
@@ -417,6 +431,22 @@ func (dbm *databaseManager) Compact(start []byte, limit []byte) error {
 	}
 }
 
+// CompactDir compacts the given key range of one directory, named as in
+// dbBaseDirs (e.g. "misc", "header").
+func (dbm *databaseManager) CompactDir(dir string, start, limit []byte) error {
+	for et, name := range dbBaseDirs {
+		if name != dir {
+			continue
+		}
+		db := dbm.getDatabase(DBEntryType(et))
+		if db == nil {
+			return fmt.Errorf("cannot get database: %s", dir)
+		}
+		return db.Compact(start, limit)
+	}
+	return fmt.Errorf("unknown database name: %s", dir)
+}
+
 func (dbm *databaseManager) GetMemDB() *MemDB {
 	if dbm.config.DBType == MemoryDB {
 		if memDB, ok := dbm.dbs[0].(*MemDB); ok {
@@ -435,7 +465,7 @@ func (dbm *databaseManager) GetDBConfig() *DBConfig {
 	return dbm.config
 }
 
-func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) Database {
+func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) kvStore {
 	if dbm.config.DBType == MemoryDB {
 		return dbm.dbs[0]
 	} else {
@@ -443,30 +473,83 @@ func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) Database {
 	}
 }
 
-// Attach returns the value attached to the database manager under key,
-// attaching init() first if there is none. The packages that own data keep
-// their state per database this way, without the database knowing it.
+// dirDB returns the database of the directory of table id.
+func (dbm *databaseManager) dirDB(id TableID) kvStore {
+	return dbm.getDatabase(tables[id].db)
+}
+
+// tableIO returns the database to read and write table id in, and the function
+// to call when done with it. The engines of the state trie directories do not
+// change until done is called; the state trie migration directory is opened on
+// its first use.
+func (dbm *databaseManager) tableIO(id TableID) (Database, func()) {
+	dir := tables[id].db
+	if dir != StateTrieDB && dir != StateTrieMigrationDB {
+		return dbm.dirDB(id), func() {}
+	}
+	dbm.lockDirs.RLock()
+	if dbm.getDatabase(dir) == nil {
+		dbm.lockDirs.RUnlock()
+		dbm.openMigrationDB()
+		dbm.lockDirs.RLock()
+	}
+	return dbm.dirDB(id), dbm.lockDirs.RUnlock
+}
+
+func (dbm *databaseManager) Table(id TableID) Database {
+	return &tableDB{dbm: dbm, id: id}
+}
+
 func (dbm *databaseManager) Attach(key any, init func() any) any {
-	if v, ok := dbm.attached.Load(key); ok {
+	if v, ok := dbm.attach.Load(key); ok {
 		return v
 	}
-	v, _ := dbm.attached.LoadOrStore(key, init())
+	v, _ := dbm.attach.LoadOrStore(key, init())
 	return v
 }
 
-// closeAttached closes the attached values that have a Close method.
-func (dbm *databaseManager) closeAttached() {
-	dbm.attached.Range(func(_, v any) bool {
-		if c, ok := v.(interface{ Close() }); ok {
-			c.Close()
+func (dbm *databaseManager) NewTablesBatch(ids ...TableID) TablesBatch {
+	if len(ids) == 0 {
+		panic("storage: tables batch of no table")
+	}
+	dir := tables[ids[0]].db
+	for _, id := range ids[1:] {
+		if tables[id].db != dir {
+			panic(fmt.Sprintf("storage: tables batch of %s and %s in different directories", tables[ids[0]].name, tables[id].name))
 		}
-		return true
-	})
+	}
+	db, done := dbm.tableIO(ids[0])
+	defer done()
+	return &tablesBatch{Batch: db.NewBatch(), dir: dir}
 }
 
-// Table returns the database of dbEntryType.
-func (dbm *databaseManager) Table(dbEntryType DBEntryType) Database {
-	return dbm.getDatabase(dbEntryType)
+// get and put read and write table id like its Table, with ok false for a
+// missing value, or an empty one as getIn counts it.
+
+func (dbm *databaseManager) get(id TableID, key []byte) ([]byte, bool, error) {
+	db, done := dbm.tableIO(id)
+	defer done()
+	return getIn(db, id, key)
+}
+
+func (dbm *databaseManager) put(id TableID, key, value []byte) error {
+	db, done := dbm.tableIO(id)
+	defer done()
+	return putIn(db, id, key, value)
+}
+
+// read gets the value under key in table id and decodes it. ok is false if
+// there is none. Stored bytes that do not decode give an error for which
+// isDecodeError is true.
+func read[V any](dbm *databaseManager, id TableID, key []byte, decode func([]byte) (V, error)) (v V, ok bool, err error) {
+	raw, ok, err := dbm.get(id, key)
+	if !ok || err != nil {
+		return v, false, err
+	}
+	if v, err = decode(raw); err != nil {
+		return v, false, fmt.Errorf("%s: %w: %w", tables[id].name, errDecode, err)
+	}
+	return v, true, nil
 }
 
 func (dbm *databaseManager) Close() {
@@ -474,10 +557,16 @@ func (dbm *databaseManager) Close() {
 	defer dbm.lockClose.Unlock()
 	dbm.closed = true
 
+	dbm.attach.Range(func(_, v any) bool {
+		if c, ok := v.(interface{ Close() }); ok {
+			c.Close()
+		}
+		return true
+	})
+
 	// If single DB, only close the first database.
 	if dbm.config.SingleDB {
 		dbm.dbs[0].Close()
-		dbm.closeAttached()
 		return
 	}
 
@@ -486,79 +575,5 @@ func (dbm *databaseManager) Close() {
 		if db != nil {
 			db.Close()
 		}
-	}
-
-	dbm.closeAttached()
-}
-
-func (dbm *databaseManager) DeleteIstanbulSnapshot(hash common.Hash) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Delete(snapshotKey(hash)); err != nil {
-		logger.Crit("Failed to delete snpahost", "err", err)
-	}
-}
-
-// Merkle Proof operation.
-func (dbm *databaseManager) WriteMerkleProof(key, value []byte) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(key, value); err != nil {
-		logger.Crit("Failed to write merkle proof", "err", err)
-	}
-}
-
-func (dbm *databaseManager) DeleteGovernance(num uint64) {
-	db := dbm.getDatabase(MiscDB)
-	if err := dbm.deleteLastGovernance(num); err != nil {
-		logger.Crit("Failed to delete Governance index", "err", err)
-	}
-	if err := db.Delete(makeKey(governancePrefix, num)); err != nil {
-		logger.Crit("Failed to delete Governance", "err", err)
-	}
-}
-
-// deleteLastGovernance deletes the last governanceIdx only if it is equal to `num`
-func (dbm *databaseManager) deleteLastGovernance(num uint64) error {
-	db := dbm.getDatabase(MiscDB)
-	idxHistory, err := dbm.readRecentGovernanceIdx(0)
-	if err != nil {
-		return nil // Do nothing and return nil if no recent index found
-	}
-	end := len(idxHistory)
-	if idxHistory[end-1] != num {
-		return nil // Do nothing and return nil if the target number does not match the tip number
-	}
-	data, err := json.Marshal(idxHistory[0 : end-1])
-	if err != nil {
-		return err
-	}
-	return db.Put(governanceHistoryKey, data)
-}
-
-// readRecentGovernanceIdx returns latest `count` number of indices. If `count` is 0, it returns all indices.
-func (dbm *databaseManager) readRecentGovernanceIdx(count int) ([]uint64, error) {
-	db := dbm.getDatabase(MiscDB)
-
-	if history, err := db.Get(governanceHistoryKey); err != nil {
-		return nil, err
-	} else {
-		idxHistory := make([]uint64, 0)
-		if e := json.Unmarshal(history, &idxHistory); e != nil {
-			return nil, e
-		}
-
-		// Make sure idxHistory should be in ascending order
-		slices.Sort(idxHistory)
-
-		max := 0
-		leng := len(idxHistory)
-		if leng < count || count == 0 {
-			max = leng
-		} else {
-			max = count
-		}
-		if count > 0 {
-			return idxHistory[leng-max:], nil
-		}
-		return idxHistory, nil
 	}
 }

@@ -120,7 +120,7 @@ func newTrie(root common.ExtHash, db *Database, opts *TrieOpts, storage bool) (*
 		TrieOpts:          *opts,
 		db:                db,
 		originalRoot:      root,
-		pruning:           readPruningEnabled(db.diskDB),
+		pruning:           readPruningEnabled(db.tables.pruningEnabled),
 		storage:           storage,
 		pruningMarksCache: make(map[common.ExtHash]uint64),
 	}

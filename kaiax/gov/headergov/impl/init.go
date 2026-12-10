@@ -39,7 +39,7 @@ type ValsetModule interface {
 }
 
 type InitOpts struct {
-	ChainKv     database.Database
+	ChainKv     database.Tables
 	ChainConfig *params.ChainConfig
 	Chain       chain
 	ValSet      ValsetModule
@@ -47,7 +47,7 @@ type InitOpts struct {
 }
 
 type headerGovModule struct {
-	ChainKv     database.Database
+	tables
 	ChainConfig *params.ChainConfig
 	Chain       chain
 	ValSet      ValsetModule
@@ -81,7 +81,7 @@ func (h *headerGovModule) Init(opts *InitOpts) error {
 		return err
 	}
 
-	h.ChainKv = opts.ChainKv
+	h.tables = openTables(opts.ChainKv)
 	h.ChainConfig = opts.ChainConfig
 	h.Chain = opts.Chain
 	h.ValSet = opts.ValSet
@@ -101,12 +101,12 @@ func (h *headerGovModule) Init(opts *InitOpts) error {
 
 	h.initSchema()
 
-	govs := readGovDataFromDB(h.Chain, h.ChainKv)
+	govs := readGovDataFromDB(h.Chain, h.govNums)
 	for blockNum, gov := range govs {
 		h.AddGov(blockNum, gov)
 	}
 
-	votes := readVoteDataFromDB(h.Chain, h.ChainKv)
+	votes := readVoteDataFromDB(h.Chain, h.voteNums)
 	for blockNum, vote := range votes {
 		h.AddVote(blockNum, vote)
 	}
@@ -116,16 +116,16 @@ func (h *headerGovModule) Init(opts *InitOpts) error {
 
 func (h *headerGovModule) initSchema() {
 	// 1. Init gov from legacy governance DB, if empty.
-	if ReadGovDataBlockNums(h.ChainKv) == nil {
-		legacyGovBlockNums := ReadLegacyIdxHistory(h.ChainKv)
+	if ReadGovDataBlockNums(h.govNums) == nil {
+		legacyGovBlockNums := ReadLegacyIdxHistory(h.legacyIdxHistory)
 		if legacyGovBlockNums == nil {
 			legacyGovBlockNums = StoredUint64Array{0}
 		}
-		WriteGovDataBlockNums(h.ChainKv, legacyGovBlockNums)
+		WriteGovDataBlockNums(h.govNums, legacyGovBlockNums)
 	}
 
 	// 2. Init vote and lowest vote scanned epoch index, if empty.
-	if ReadLowestVoteScannedEpochIdx(h.ChainKv) == nil {
+	if ReadLowestVoteScannedEpochIdx(h.lowestScanned) == nil {
 		latestEpochIdx := calcEpochIdx(h.Chain.CurrentBlock().NumberU64(), h.epoch)
 		h.accumulateVotesInEpoch(latestEpochIdx)
 	}
@@ -152,7 +152,7 @@ func (h *headerGovModule) migrate() {
 	defer h.wg.Done()
 
 	// Scan all epochs in the background including 0th epoch
-	pBorder := ReadLowestVoteScannedEpochIdx(h.ChainKv)
+	pBorder := ReadLowestVoteScannedEpochIdx(h.lowestScanned)
 	if pBorder == nil {
 		logger.Crit("Unexpected nil: lowest vote scanned epoch index")
 		return
@@ -261,7 +261,7 @@ func (h *headerGovModule) scanAllVotesInEpoch(epochIdx uint64) map[uint64]header
 // accumulateVotesInEpoch scans and saves votes to cache and DB.
 // Because this function updates lowestVoteScannedEpochIdx, it verifies epochIdx.
 func (h *headerGovModule) accumulateVotesInEpoch(epochIdx uint64) {
-	pBorder := ReadLowestVoteScannedEpochIdx(h.ChainKv)
+	pBorder := ReadLowestVoteScannedEpochIdx(h.lowestScanned)
 	if pBorder != nil && *pBorder != epochIdx+1 {
 		logger.Error("Invalid epochIdx", "epochIdx", epochIdx, "lowestScanned", *pBorder)
 		return
@@ -270,10 +270,10 @@ func (h *headerGovModule) accumulateVotesInEpoch(epochIdx uint64) {
 	votes := h.scanAllVotesInEpoch(epochIdx)
 	for blockNum, vote := range votes {
 		h.AddVote(blockNum, vote)
-		InsertVoteDataBlockNum(h.ChainKv, blockNum)
+		InsertVoteDataBlockNum(h.voteNums, blockNum)
 	}
 
-	WriteLowestVoteScannedEpochIdx(h.ChainKv, epochIdx)
+	WriteLowestVoteScannedEpochIdx(h.lowestScanned, epochIdx)
 	logger.Info("Accumulated votes", "epochIdx", epochIdx)
 }
 

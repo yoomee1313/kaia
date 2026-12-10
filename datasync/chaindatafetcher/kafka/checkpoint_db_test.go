@@ -54,3 +54,21 @@ func TestCheckpointDB_ReadCheckpoint(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, expected2, actual2)
 }
+
+// TestCheckpointDB_DiskFormat pins the stored form of the checkpoint.
+func TestCheckpointDB_DiskFormat(t *testing.T) {
+	testDB := database.NewMemoryDBManager()
+	db := NewCheckpointDB()
+	db.SetComponent(testDB)
+
+	assert.NoError(t, db.WriteCheckpoint(0x0102030405060708))
+	raw, err := testDB.GetMiscDB().Get([]byte("chaindatafetcherCheckpoint"))
+	assert.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3, 4, 5, 6, 7, 8}, raw)
+
+	// a value of another length reads as no checkpoint
+	assert.NoError(t, testDB.GetMiscDB().Put([]byte("chaindatafetcherCheckpoint"), []byte{1}))
+	checkpoint, err := db.ReadCheckpoint()
+	assert.NoError(t, err)
+	assert.Equal(t, int64(0), checkpoint)
+}

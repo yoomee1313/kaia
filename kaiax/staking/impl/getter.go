@@ -119,7 +119,7 @@ func (s *StakingModule) getStakingInfoEntry(num uint64) (*stakingInfoEntry, erro
 
 	// Only before Kaia, try the database
 	if !isKaia {
-		if si := ReadStakingInfo(s.ChainKv, sourceNum); si != nil {
+		if si := ReadStakingInfo(s.stakingInfos, sourceNum); si != nil {
 			entry := s.newStakingInfoEntry(si)
 			s.stakingInfoCache.Add(sourceNum, entry)
 			return entry, nil
@@ -134,7 +134,7 @@ func (s *StakingModule) getStakingInfoEntry(num uint64) (*stakingInfoEntry, erro
 
 	// Only before Kaia, write to database
 	if !isKaia {
-		WriteStakingInfo(s.ChainKv, sourceNum, si)
+		WriteStakingInfo(s.stakingInfos, sourceNum, si)
 	}
 
 	// Cache it

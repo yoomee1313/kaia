@@ -48,7 +48,7 @@ func checkHasherHash(t *testing.T, name string, tc testNodeEncodingTC, opts *has
 	assert.Equal(t, tc.inserted, inserted.node, name)
 
 	db.Cap(0)
-	encoded, _ := readTrieNode(memDB, hash)
+	encoded, _ := NewDatabase(memDB).ReadTrieNode(hash)
 	assert.Equal(t, tc.encoded, encoded, name)
 }
 

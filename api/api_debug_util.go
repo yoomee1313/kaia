@@ -162,37 +162,11 @@ func (r *CompactionRange) compactSegment(ctx context.Context, chainDB database.D
 	}
 
 	for _, db := range r.DB {
-		if db, err := getDatabase(chainDB, db); err != nil {
+		if err := chainDB.CompactDir(db, segStart, segEnd); err != nil {
 			return err
-		} else if compactErr := db.Compact(segStart, segEnd); compactErr != nil {
-			return compactErr
 		}
 	}
 	return nil
-}
-
-func getDatabase(dbm database.DBManager, dbName string) (database.Database, error) {
-	var db database.Database
-	switch dbName {
-	case "misc":
-		db = dbm.Table(database.MiscDB)
-	case "header":
-		db = dbm.Table(database.HeaderDB)
-	case "body":
-		db = dbm.Table(database.BodyDB)
-	case "receipts":
-		db = dbm.Table(database.ReceiptsDB)
-	case "txlookup":
-		db = dbm.Table(database.TxLookUpEntryDB)
-	case "statetrie":
-		db = dbm.Table(database.StateTrieDB)
-	default:
-		return nil, fmt.Errorf("unknown database name: %s", dbName)
-	}
-	if db == nil {
-		return nil, fmt.Errorf("cannot get database: %s", dbName)
-	}
-	return db, nil
 }
 
 func padBytes(b []byte, padLen int) []byte {

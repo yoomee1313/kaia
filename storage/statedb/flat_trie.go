@@ -32,51 +32,40 @@ import (
 // flatTrieKey is the key of the flat trie attached to a database.
 type flatTrieKey struct{}
 
-// flatTrie is the flat trie of a database, closed with the database.
-type flatTrie struct {
-	dm *kaiatrie.DomainsManager
-}
+// noFlatTrie is attached to a database used without a flat trie.
+type noFlatTrie struct{}
 
-func (f *flatTrie) Close() {
-	if f == nil {
-		return
+// OpenFlatTrie opens the flat trie in the directory "flattrie" of the database
+// and attaches it to dbm, which closes it. A single DB or a memory database
+// without a directory has no flat trie.
+func OpenFlatTrie(dbm database.DBManager) error {
+	cfg := dbm.GetDBConfig()
+	if cfg.SingleDB || cfg.Dir == "" {
+		return nil
 	}
-	logger.Info("Closing MDBX domains manager")
-	f.dm.Close()
-}
-
-// OpenFlatTrie opens the flat trie in the directory "flattrie" of db if the
-// config of db uses it, and attaches it to db, which closes it. A single
-// database has no flat trie.
-func OpenFlatTrie(db database.DBManager) {
-	dbc := db.GetDBConfig()
-	if !dbc.UseFlatTrie || dbc.SingleDB {
-		return
-	}
-	dmDir := filepath.Join(dbc.Dir, "flattrie")
-	logger.Info("Opening DomainsManager", "dir", dmDir)
-	dm, err := kaiatrie.NewDomainsManager(dmDir, logger, nil)
+	dir := filepath.Join(cfg.Dir, "flattrie")
+	logger.Info("Opening DomainsManager", "dir", dir)
+	dm, err := kaiatrie.NewDomainsManager(dir, logger, nil)
 	if err != nil {
-		logger.Crit("Failed to create domains manager", "err", err)
+		return err
 	}
-	f := &flatTrie{dm: dm}
-	if db.Attach(flatTrieKey{}, func() any { return f }) != f {
+	if dbm.Attach(flatTrieKey{}, func() any { return dm }) != dm {
 		dm.Close()
-		logger.Crit("The flat trie is opened after the database was used without it")
-	}
-}
-
-// FlatTrie returns the flat trie of the disk database, or nil if it has none.
-func (db *Database) FlatTrie() *kaiatrie.DomainsManager {
-	return FlatTrie(db.diskDB)
-}
-
-// FlatTrie returns the flat trie of db, or nil if it has none.
-func FlatTrie(db database.DBManager) *kaiatrie.DomainsManager {
-	if f, ok := db.Attach(flatTrieKey{}, func() any { return (*flatTrie)(nil) }).(*flatTrie); ok && f != nil {
-		return f.dm
+		return errors.New("statedb: flat trie opened after the database was used without it")
 	}
 	return nil
+}
+
+// FlatTrie returns the flat trie attached to the disk database, or nil if there
+// is none.
+func (db *Database) FlatTrie() *kaiatrie.DomainsManager {
+	return flatTrie(db.diskDB)
+}
+
+// flatTrie returns the flat trie attached to db, or nil if there is none.
+func flatTrie(db database.Tables) *kaiatrie.DomainsManager {
+	dm, _ := db.Attach(flatTrieKey{}, func() any { return noFlatTrie{} }).(*kaiatrie.DomainsManager)
+	return dm
 }
 
 type FlatAccountTrie struct {
@@ -157,7 +146,7 @@ func (t *FlatAccountTrie) NodeIterator(start []byte) NodeIterator {
 	return &FlatNodeIterator{dit: dit}
 }
 
-func (t *FlatAccountTrie) Prove(key []byte, fromLevel uint, proofDb database.DBManager) error {
+func (t *FlatAccountTrie) Prove(key []byte, fromLevel uint, proofDb database.Tables) error {
 	logger.Error("FlatAccountTrie.Prove is not implemented")
 	return errors.New("not implemented")
 }
@@ -242,7 +231,7 @@ func (t *FlatStorageTrie) NodeIterator(start []byte) NodeIterator {
 	return &FlatNodeIterator{dit: dit, isStorage: true}
 }
 
-func (t *FlatStorageTrie) Prove(key []byte, fromLevel uint, proofDb database.DBManager) error {
+func (t *FlatStorageTrie) Prove(key []byte, fromLevel uint, proofDb database.Tables) error {
 	logger.Error("FlatStorageTrie.Prove is not implemented")
 	return errors.New("not implemented")
 }
@@ -285,7 +274,7 @@ func (nit *EmptyNodeIterator) LeafProof() [][]byte {
 	return nil
 }
 
-func (nit *EmptyNodeIterator) AddResolver(database.DBManager) {
+func (nit *EmptyNodeIterator) AddResolver(database.Tables) {
 	// do nothing
 }
 
@@ -353,6 +342,6 @@ func (nit *FlatNodeIterator) LeafProof() [][]byte {
 	return nil // not supported
 }
 
-func (nit *FlatNodeIterator) AddResolver(database.DBManager) {
+func (nit *FlatNodeIterator) AddResolver(database.Tables) {
 	// do nothing
 }

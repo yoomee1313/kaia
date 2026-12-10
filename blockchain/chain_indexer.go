@@ -72,7 +72,7 @@ type ChainIndexerChain interface {
 // affect already finished sections.
 type ChainIndexer struct {
 	chainDB  *ChainDB            // Chain database to index the data from
-	indexDB  database.DBManager  // Prefixed table-view of the db to write index metadata into
+	indexDB  database.Tables     // Prefixed table-view of the db to write index metadata into
 	backend  ChainIndexerBackend // Background processor generating the index data content
 	children []*ChainIndexer     // Child indexers to cascade chain updates to
 
@@ -96,7 +96,7 @@ type ChainIndexer struct {
 // NewChainIndexer creates a new chain indexer to do background processing on
 // chain segments of a given size after certain number of confirmations passed.
 // The throttling parameter might be used to prevent database thrashing.
-func NewChainIndexer(chainDB, indexDB database.DBManager, backend ChainIndexerBackend, section, confirm uint64, throttling time.Duration, kind string) *ChainIndexer {
+func NewChainIndexer(chainDB, indexDB database.Tables, backend ChainIndexerBackend, section, confirm uint64, throttling time.Duration, kind string) *ChainIndexer {
 	c := &ChainIndexer{
 		chainDB:     NewChainDB(chainDB),
 		indexDB:     indexDB,
@@ -453,41 +453,30 @@ func (c *ChainIndexer) removeSectionHead(section uint64) {
 	deleteSectionHead(c.indexDB, data[:])
 }
 
-// Keys of the index metadata in the index database.
-var (
-	validSectionKey      = []byte("count")
-	sectionHeadKeyPrefix = []byte("shead") // sectionHeadKeyPrefix + section -> section head hash
-)
-
-// sectionHeadKey = sectionHeadKeyPrefix + section
-func sectionHeadKey(encodedSection []byte) []byte {
-	return append(sectionHeadKeyPrefix, encodedSection...)
-}
-
 // ValidSections operation.
-func readValidSections(db database.DBManager) ([]byte, error) {
-	return db.Table(database.MiscDB).Get(validSectionKey)
+func readValidSections(db database.Tables) ([]byte, error) {
+	return db.Table(database.ValidSections).Get(nil)
 }
 
-func writeValidSections(db database.DBManager, encodedSections []byte) {
-	if err := db.Table(database.MiscDB).Put(validSectionKey, encodedSections); err != nil {
+func writeValidSections(db database.Tables, encodedSections []byte) {
+	if err := db.Table(database.ValidSections).Put(nil, encodedSections); err != nil {
 		logger.Crit("Failed to write section data", "err", err)
 	}
 }
 
 // SectionHead operation.
-func readSectionHead(db database.DBManager, encodedSection []byte) ([]byte, error) {
-	return db.Table(database.MiscDB).Get(sectionHeadKey(encodedSection))
+func readSectionHead(db database.Tables, encodedSection []byte) ([]byte, error) {
+	return db.Table(database.SectionHeads).Get(encodedSection)
 }
 
-func writeSectionHead(db database.DBManager, encodedSection []byte, hash common.Hash) {
-	if err := db.Table(database.MiscDB).Put(sectionHeadKey(encodedSection), hash.Bytes()); err != nil {
+func writeSectionHead(db database.Tables, encodedSection []byte, hash common.Hash) {
+	if err := db.Table(database.SectionHeads).Put(encodedSection, hash.Bytes()); err != nil {
 		logger.Crit("Failed to write section head", "err", err)
 	}
 }
 
-func deleteSectionHead(db database.DBManager, encodedSection []byte) {
-	if err := db.Table(database.MiscDB).Delete(sectionHeadKey(encodedSection)); err != nil {
+func deleteSectionHead(db database.Tables, encodedSection []byte) {
+	if err := db.Table(database.SectionHeads).Delete(encodedSection); err != nil {
 		logger.Crit("Failed to delete section head", "err", err)
 	}
 }

@@ -196,7 +196,7 @@ func newTestBackend(t *testing.T, magmaBlock, kaiaBlock, osakaBlock *big.Int, pe
 	}
 	govModule := gov_impl.NewGovModule()
 	govModule.Init(&gov_impl.InitOpts{
-		ChainKv:     db.Table(database.MiscDB),
+		ChainKv:     db,
 		ChainConfig: gspec.Config,
 		Chain:       chain,
 		NodeAddress: addr,

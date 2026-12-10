@@ -148,26 +148,26 @@ func TestGenerateExistentState(t *testing.T) {
 	serializer := account.NewAccountSerializerWithAccount(acc)
 	val, _ := rlp.EncodeToBytes(serializer)
 	accTrie.Update([]byte("acc-1"), val) // 0x9250573b9c18c664139f3b6a7a8081b7d8f8916a8fcc5d94feec6c29f5fd4e9e
-	writeAccountSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-1")), val)
-	writeStorageSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-1")), hashData([]byte("key-1")), []byte("val-1"))
-	writeStorageSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-1")), hashData([]byte("key-2")), []byte("val-2"))
-	writeStorageSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-1")), hashData([]byte("key-3")), []byte("val-3"))
+	writeAccountSnapshot(openTables(diskdb).accounts, hashData([]byte("acc-1")), val)
+	writeStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-1")), hashData([]byte("key-1")), []byte("val-1"))
+	writeStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-1")), hashData([]byte("key-2")), []byte("val-2"))
+	writeStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-1")), hashData([]byte("key-3")), []byte("val-3"))
 
 	acc, _ = genSmartContractAccount(uint64(0), big.NewInt(2), stTrie.Hash(), types.EmptyCodeHash.Bytes())
 	serializer = account.NewAccountSerializerWithAccount(acc)
 	val, _ = rlp.EncodeToBytes(serializer)
 	accTrie.Update([]byte("acc-2"), val) // 0x65145f923027566669a1ae5ccac66f945b55ff6eaeb17d2ea8e048b7d381f2d7
 	// diskdb.Put(hashData([]byte("acc-2")).Bytes(), val)
-	writeAccountSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-2")), val)
+	writeAccountSnapshot(openTables(diskdb).accounts, hashData([]byte("acc-2")), val)
 
 	acc, _ = genSmartContractAccount(uint64(0), big.NewInt(3), stTrie.Hash(), types.EmptyCodeHash.Bytes())
 	serializer = account.NewAccountSerializerWithAccount(acc)
 	val, _ = rlp.EncodeToBytes(serializer)
 	accTrie.Update([]byte("acc-3"), val) // 0x50815097425d000edfc8b3a4a13e175fc2bdcfee8bdfbf2d1ff61041d3c235b2
-	writeAccountSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-3")), val)
-	writeStorageSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-3")), hashData([]byte("key-1")), []byte("val-1"))
-	writeStorageSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-3")), hashData([]byte("key-2")), []byte("val-2"))
-	writeStorageSnapshot(diskdb.Table(database.SnapshotDB), hashData([]byte("acc-3")), hashData([]byte("key-3")), []byte("val-3"))
+	writeAccountSnapshot(openTables(diskdb).accounts, hashData([]byte("acc-3")), val)
+	writeStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-3")), hashData([]byte("key-1")), []byte("val-1"))
+	writeStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-3")), hashData([]byte("key-2")), []byte("val-2"))
+	writeStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-3")), hashData([]byte("key-3")), []byte("val-3"))
 
 	root, _ := accTrie.Commit(nil) // Root: 0xe3712f1a226f3782caca78ca770ccc19ee000552813a9f59d479f8611db9b1fd
 	// TODO-Kaia-Snapshot put proper block number
@@ -236,7 +236,7 @@ func (t *testHelper) addTrieAccount(acckey string, acc account.Account) {
 func (t *testHelper) addSnapAccount(acckey string, acc account.Account) {
 	val, _ := rlp.EncodeToBytes(account.NewAccountSerializerWithAccount(acc))
 	key := hashData([]byte(acckey))
-	writeAccountSnapshot(t.diskdb.Table(database.SnapshotDB), key, val)
+	writeAccountSnapshot(openTables(t.diskdb).accounts, key, val)
 }
 
 func (t *testHelper) addAccount(acckey string, acc account.Account) {
@@ -247,7 +247,7 @@ func (t *testHelper) addAccount(acckey string, acc account.Account) {
 func (t *testHelper) addSnapStorage(accKey string, keys []string, vals []string) {
 	accHash := hashData([]byte(accKey))
 	for i, key := range keys {
-		writeStorageSnapshot(t.diskdb.Table(database.SnapshotDB), accHash, hashData([]byte(key)), []byte(vals[i]))
+		writeStorageSnapshot(openTables(t.diskdb).storages, accHash, hashData([]byte(key)), []byte(vals[i]))
 	}
 }
 
@@ -470,7 +470,7 @@ func TestGenerateCorruptAccountTrie(t *testing.T) {
 	// Delete an account trie leaf and ensure the generator chokes
 	// TODO-Kaia-Snapshot put propoer block number
 	triedb.Commit(common.HexToHash("0xa04693ea110a31037fb5ee814308a6f1d76bdab0b11676bdf4541d2de55ba978"), false, 0)
-	triedb.DeleteTrieNode(common.HexToHash("0x65145f923027566669a1ae5ccac66f945b55ff6eaeb17d2ea8e048b7d381f2d7").ExtendZero())
+	statedb.NewDatabase(diskdb).DeleteTrieNode(common.HexToHash("0x65145f923027566669a1ae5ccac66f945b55ff6eaeb17d2ea8e048b7d381f2d7").ExtendZero())
 
 	snap := generateSnapshot(diskdb, triedb, 16, common.HexToHash("0xa04693ea110a31037fb5ee814308a6f1d76bdab0b11676bdf4541d2de55ba978"))
 	select {
@@ -534,7 +534,7 @@ func TestGenerateMissingStorageTrie(t *testing.T) {
 	triedb.Commit(common.HexToHash("0xa2282b99de1fc11e32d26bee37707ef49a6978b2d375796a1b026a497193a2ef"), false, 0)
 
 	// Delete a storage trie root and ensure the generator chokes
-	triedb.DeleteTrieNode(common.HexToHash("0xddefcd9376dd029653ef384bd2f0a126bb755fe84fdcc9e7cf421ba454f2bc67").ExtendZero())
+	statedb.NewDatabase(diskdb).DeleteTrieNode(common.HexToHash("0xddefcd9376dd029653ef384bd2f0a126bb755fe84fdcc9e7cf421ba454f2bc67").ExtendZero())
 
 	snap := generateSnapshot(diskdb, triedb, 16, common.HexToHash("0xa2282b99de1fc11e32d26bee37707ef49a6978b2d375796a1b026a497193a2ef"))
 	select {
@@ -597,7 +597,7 @@ func TestGenerateCorruptStorageTrie(t *testing.T) {
 	triedb.Commit(common.HexToHash("0x4a651234bc4b8c7462b5ad4eb95bbb724eb636fed72bb5278d886f9ea4c345f8"), false, 0)
 
 	// Delete a storage trie leaf and ensure the generator chokes
-	triedb.DeleteTrieNode(common.HexToHash("0x18a0f4d79cff4459642dd7604f303886ad9d77c30cf3d7d7cedb3a693ab6d371").ExtendZero())
+	statedb.NewDatabase(diskdb).DeleteTrieNode(common.HexToHash("0x18a0f4d79cff4459642dd7604f303886ad9d77c30cf3d7d7cedb3a693ab6d371").ExtendZero())
 
 	snap := generateSnapshot(diskdb, triedb, 16, common.HexToHash("0x4a651234bc4b8c7462b5ad4eb95bbb724eb636fed72bb5278d886f9ea4c345f8"))
 	select {
@@ -639,28 +639,28 @@ func TestGenerateWithExtraAccounts(t *testing.T) {
 		accTrie.Update([]byte("acc-1"), val) // 0xfa43eb0210d32b0013ae744d26ded52489ee3cab4a5bd9128a599135aba7c088
 		// Identical in the snap
 		key := hashData([]byte("acc-1"))
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), key, val)
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-1")), []byte("val-1"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-2")), []byte("val-2"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-3")), []byte("val-3"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-4")), []byte("val-4"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-5")), []byte("val-5"))
+		writeAccountSnapshot(openTables(diskdb).accounts, key, val)
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-1")), []byte("val-1"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-2")), []byte("val-2"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-3")), []byte("val-3"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-4")), []byte("val-4"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-5")), []byte("val-5"))
 	}
 	{ // Account two exists only in the snapshot
 		acc, _ := genSmartContractAccount(0, big.NewInt(1), stTrie.Hash(), types.EmptyCodeHash.Bytes())
 		val, _ := rlp.EncodeToBytes(account.NewAccountSerializerWithAccount(acc))
 		key := hashData([]byte("acc-2"))
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), key, val)
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("b-key-1")), []byte("b-val-1"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("b-key-2")), []byte("b-val-2"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("b-key-3")), []byte("b-val-3"))
+		writeAccountSnapshot(openTables(diskdb).accounts, key, val)
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("b-key-1")), []byte("b-val-1"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("b-key-2")), []byte("b-val-2"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("b-key-3")), []byte("b-val-3"))
 	}
 	root, _ := accTrie.Commit(nil)
 	t.Logf("root: %x", root)
 	// TODO-Kaia-Snapshot put proper block number
 	triedb.Commit(root, false, 0)
 	// To verify the test: If we now inspect the snap db, there should exist extraneous storage items
-	if data := readStorageSnapshot(diskdb, hashData([]byte("acc-2")), hashData([]byte("b-key-1"))); data == nil {
+	if data := readStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-2")), hashData([]byte("b-key-1"))); data == nil {
 		t.Fatalf("expected snap storage to exist")
 	}
 
@@ -678,7 +678,7 @@ func TestGenerateWithExtraAccounts(t *testing.T) {
 	snap.genAbort <- stop
 	<-stop
 	// If we now inspect the snap db, there should exist no extraneous storage items
-	if data := readStorageSnapshot(diskdb, hashData([]byte("acc-2")), hashData([]byte("b-key-1"))); data != nil {
+	if data := readStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-2")), hashData([]byte("b-key-1"))); data != nil {
 		t.Fatalf("expected slot to be removed, got %v", string(data))
 	}
 }
@@ -699,17 +699,17 @@ func TestGenerateWithManyExtraAccounts(t *testing.T) {
 		accTrie.Update([]byte("acc-1"), val) // 0xe9ddf05eaf05dbd7c6fb1137e90b4f3b1ed43383aaaa88312de297e304599966
 		// Identical in the snap
 		key := hashData([]byte("acc-1"))
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), key, val)
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-1")), []byte("val-1"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-2")), []byte("val-2"))
-		writeStorageSnapshot(diskdb.Table(database.SnapshotDB), key, hashData([]byte("key-3")), []byte("val-3"))
+		writeAccountSnapshot(openTables(diskdb).accounts, key, val)
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-1")), []byte("val-1"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-2")), []byte("val-2"))
+		writeStorageSnapshot(openTables(diskdb).storages, key, hashData([]byte("key-3")), []byte("val-3"))
 	}
 	{ // 100 accounts exist only in snapshot
 		for i := range 1000 {
 			acc, _ := genExternallyOwnedAccount(uint64(i), big.NewInt(int64(i)))
 			val, _ := rlp.EncodeToBytes(acc)
 			key := hashData(fmt.Appendf(nil, "acc-%d", i))
-			writeAccountSnapshot(diskdb.Table(database.SnapshotDB), key, val)
+			writeAccountSnapshot(openTables(diskdb).accounts, key, val)
 		}
 	}
 	root, _ := accTrie.Commit(nil)
@@ -755,13 +755,13 @@ func TestGenerateWithExtraBeforeAndAfter(t *testing.T) {
 		accTrie.Update(common.HexToHash("0x03").Bytes(), val)
 		accTrie.Update(common.HexToHash("0x07").Bytes(), val)
 
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x01"), val)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x02"), val)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x03"), val)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x04"), val)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x05"), val)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x06"), val)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x07"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x01"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x02"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x03"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x04"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x05"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x06"), val)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x07"), val)
 	}
 
 	root, _ := accTrie.Commit(nil)
@@ -801,10 +801,10 @@ func TestGenerateWithMalformedSnapdata(t *testing.T) {
 
 		junk := make([]byte, 100)
 		copy(junk, []byte{0xde, 0xad})
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x02"), junk)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x03"), junk)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x04"), junk)
-		writeAccountSnapshot(diskdb.Table(database.SnapshotDB), common.HexToHash("0x05"), junk)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x02"), junk)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x03"), junk)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x04"), junk)
+		writeAccountSnapshot(openTables(diskdb).accounts, common.HexToHash("0x05"), junk)
 	}
 
 	root, _ := accTrie.Commit(nil)
@@ -826,7 +826,7 @@ func TestGenerateWithMalformedSnapdata(t *testing.T) {
 	snap.genAbort <- stop
 	<-stop
 	// If we now inspect the snap db, there should exist no extraneous storage items
-	if data := readStorageSnapshot(diskdb, hashData([]byte("acc-2")), hashData([]byte("b-key-1"))); data != nil {
+	if data := readStorageSnapshot(openTables(diskdb).storages, hashData([]byte("acc-2")), hashData([]byte("b-key-1"))); data != nil {
 		t.Fatalf("expected slot to be removed, got %v", string(data))
 	}
 }

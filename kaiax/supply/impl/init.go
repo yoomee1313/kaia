@@ -48,7 +48,7 @@ func nearestCheckpointNumber(num uint64) uint64 {
 }
 
 type InitOpts struct {
-	ChainKv      database.Database
+	ChainKv      database.Tables
 	ChainConfig  *params.ChainConfig
 	Chain        backends.BlockChainForCaller
 	RewardModule reward.RewardModule
@@ -56,6 +56,7 @@ type InitOpts struct {
 
 type SupplyModule struct {
 	InitOpts
+	tables
 
 	// Accumulated supply checkpoint so far.
 	// This in-memory variables advance every block, but the database is updated every checkpointInterval.
@@ -87,6 +88,7 @@ func (s *SupplyModule) Init(opts *InitOpts) error {
 		return supply.ErrInitUnexpectedNil
 	}
 	s.InitOpts = *opts
+	s.tables = openTables(opts.ChainKv)
 	return nil
 }
 
@@ -120,14 +122,14 @@ func (s *SupplyModule) Stop() {
 // loadLastAccReward loads the last supply checkpoint from the database.
 func (s *SupplyModule) loadLastAccReward() error {
 	var (
-		lastAccNum    = ReadLastAccRewardNumber(s.ChainKv)
-		lastAccReward = ReadAccReward(s.ChainKv, lastAccNum)
+		lastAccNum    = ReadLastAccRewardNumber(s.lastNum)
+		lastAccReward = ReadAccReward(s.checkpoints, lastAccNum)
 	)
 
 	// Something is wrong. Reset to genesis.
 	if lastAccNum > 0 && lastAccReward == nil {
 		logger.Error("Last supply checkpoint not found. Restarting supply catchup", "last", lastAccNum)
-		WriteLastAccRewardNumber(s.ChainKv, 0) // soft reset to genesis
+		WriteLastAccRewardNumber(s.lastNum, 0) // soft reset to genesis
 		lastAccNum = 0
 	}
 
@@ -141,8 +143,8 @@ func (s *SupplyModule) loadLastAccReward() error {
 			TotalMinted: genesisTotalSupply,
 			BurntFee:    big.NewInt(0),
 		}
-		WriteLastAccRewardNumber(s.ChainKv, 0)
-		WriteAccReward(s.ChainKv, 0, lastAccReward)
+		WriteLastAccRewardNumber(s.lastNum, 0)
+		WriteAccReward(s.checkpoints, 0, lastAccReward)
 		logger.Info("Stored genesis total supply", "supply", genesisTotalSupply)
 	}
 
@@ -160,7 +162,7 @@ func (s *SupplyModule) loadLastAccReward() error {
 //   - Kairos  (chainID=1001): firstBadCheckpoint=209134080
 //   - Mainnet (chainID=8217): firstBadCheckpoint=213333120
 func (s *SupplyModule) applyBlobFeeFixupIfNeeded() {
-	if ReadSupplyBlobFeeFixupDone(s.ChainKv) {
+	if ReadSupplyBlobFeeFixupDone(s.fixupDone) {
 		return
 	}
 
@@ -174,16 +176,16 @@ func (s *SupplyModule) applyBlobFeeFixupIfNeeded() {
 			firstBadCheckpoint = 213333120
 		default:
 			// Not a known production network (devnet, private chain, etc.); mark done and skip.
-			WriteSupplyBlobFeeFixupDone(s.ChainKv)
+			WriteSupplyBlobFeeFixupDone(s.fixupDone)
 			return
 		}
 	} else {
 		// No chain ID configured; mark done and skip.
-		WriteSupplyBlobFeeFixupDone(s.ChainKv)
+		WriteSupplyBlobFeeFixupDone(s.fixupDone)
 		return
 	}
 
-	lastAccNum := ReadLastAccRewardNumber(s.ChainKv)
+	lastAccNum := ReadLastAccRewardNumber(s.lastNum)
 	if lastAccNum < firstBadCheckpoint {
 		// The node hasn't accumulated past the affected range yet.
 		// Don't mark done: Mainnet Osaka hasn't activated, so we must check again on next startup.
@@ -193,10 +195,10 @@ func (s *SupplyModule) applyBlobFeeFixupIfNeeded() {
 	// Reset to the last safe checkpoint (one interval before the first bad one).
 	safeResetNum := firstBadCheckpoint - checkpointInterval
 	for num := firstBadCheckpoint; num <= lastAccNum; num += checkpointInterval {
-		DeleteAccReward(s.ChainKv, num)
+		DeleteAccReward(s.checkpoints, num)
 	}
-	WriteLastAccRewardNumber(s.ChainKv, safeResetNum)
-	WriteSupplyBlobFeeFixupDone(s.ChainKv)
+	WriteLastAccRewardNumber(s.lastNum, safeResetNum)
+	WriteSupplyBlobFeeFixupDone(s.fixupDone)
 
 	logger.Warn("Applied supply blob fee BurntFee fixup",
 		"firstBadCheckpoint", firstBadCheckpoint,

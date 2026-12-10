@@ -492,20 +492,20 @@ func (s *CN) InitGovModule(mStaking *staking_impl.StakingModule, mGov *gov_impl.
 	// Initialize modules
 	return errors.Join(
 		mStaking.Init(&staking_impl.InitOpts{
-			ChainKv:      s.chainDB.Table(database.MiscDB),
+			ChainKv:      s.chainDB,
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			ValsetModule: mValset,
 		}),
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: s.chainConfig,
-			ChainKv:     s.chainDB.Table(database.MiscDB),
+			ChainKv:     s.chainDB,
 			Chain:       s.blockchain,
 			Valset:      mValset,
 			NodeAddress: s.nodeAddress,
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       s.chainDB.Table(database.MiscDB),
+			ChainKv:       s.chainDB,
 			Chain:         s.blockchain,
 			GovModule:     mGov,
 			StakingModule: mStaking,
@@ -534,7 +534,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			Rewardbase:    s.rewardbase,
 		}),
 		mSupply.Init(&supply_impl.InitOpts{
-			ChainKv:      s.chainDB.Table(database.MiscDB),
+			ChainKv:      s.chainDB,
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			RewardModule: mReward,
@@ -571,7 +571,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			BlsKey:      ctx.BlsNodeKey(),
 			ChainConfig: s.chainConfig,
 			Chain:       s.blockchain,
-			ChainKv:     s.chainDB.Table(database.MiscDB),
+			ChainKv:     s.chainDB,
 		}),
 	)
 	if err != nil {
@@ -664,11 +664,14 @@ func CreateDB(ctx *node.ServiceContext, config *Config, name string) database.DB
 		LevelDBCacheSize: config.LevelDBCacheSize, LevelDBCompression: config.LevelDBCompression,
 		PebbleDBCacheSize: config.PebbleDBCacheSize, OpenFilesLimit: database.GetOpenFilesLimit(),
 		LevelDBBufferPool: config.LevelDBBufferPool, EnableDBPerfMetrics: config.EnableDBPerfMetrics, RocksDBConfig: &config.RocksDBConfig, DynamoDBConfig: &config.DynamoDBConfig,
-		UseFlatTrie: config.UseFlatTrie,
 	}
-	db := ctx.OpenDatabase(dbc)
-	statedb.OpenFlatTrie(db)
-	return db
+	dbm := ctx.OpenDatabase(dbc)
+	if config.UseFlatTrie {
+		if err := statedb.OpenFlatTrie(dbm); err != nil {
+			logger.Crit("Failed to open the flat trie", "err", err)
+		}
+	}
+	return dbm
 }
 
 // APIs returns the collection of RPC services the ethereum package offers.

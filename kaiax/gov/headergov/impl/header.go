@@ -338,7 +338,7 @@ func (h *headerGovModule) getExpectedGovernance(blockNum uint64) headergov.GovDa
 }
 
 func (h *headerGovModule) getVotesInEpoch(epochIdx uint64) map[uint64]headergov.VoteData {
-	pBorder := ReadLowestVoteScannedEpochIdx(h.ChainKv)
+	pBorder := ReadLowestVoteScannedEpochIdx(h.lowestScanned)
 	if pBorder == nil {
 		panic("lowest vote scanned epoch index must exist")
 	}

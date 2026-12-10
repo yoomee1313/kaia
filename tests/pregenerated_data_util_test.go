@@ -394,7 +394,7 @@ func NewBCDataForPreGeneratedTest(testDataDir string, tc *preGeneratedTC) (*BCDa
 	err = mGov.Init(&gov_impl.InitOpts{
 		ChainConfig: genesis.Config,
 		Chain:       bc,
-		ChainKv:     chainDB.Table(database.MiscDB),
+		ChainKv:     chainDB,
 	})
 	if err != nil {
 		return nil, err

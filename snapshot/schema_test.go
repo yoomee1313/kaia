@@ -19,115 +19,71 @@
 package snapshot
 
 import (
-	"fmt"
-	"os"
 	"testing"
 
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// The tests below, moved from storage/database, run on databases of the types
-// and layouts below.
-var (
-	schemaDBs       []database.DBManager
-	schemaDBConfigs []*database.DBConfig
-)
+func TestSchema_AccountSnapshot(t *testing.T) {
+	db := openTables(database.NewMemoryDBManager()).accounts
+	hash := common.HexToHash("0x1234")
 
-func init() {
-	database.GetOpenFilesLimit()
-
-	for _, dbType := range []database.DBType{database.LevelDB, database.PebbleDB, database.BadgerDB, database.MemoryDB} {
-		for _, single := range []bool{false, true} {
-			for _, shards := range []uint{1, 4} {
-				for _, parallel := range []bool{false, true} {
-					dir, _ := os.MkdirTemp(os.TempDir(), fmt.Sprintf("test-schema-%v", len(schemaDBs)))
-					c := &database.DBConfig{Dir: dir, DBType: dbType, SingleDB: single, NumStateTrieShards: shards, ParallelDBWrite: parallel}
-					schemaDBConfigs = append(schemaDBConfigs, c)
-					schemaDBs = append(schemaDBs, database.NewDBManager(c))
-				}
-			}
-		}
-	}
+	assert.Nil(t, readAccountSnapshot(db, hash))
+	writeAccountSnapshot(db, hash, []byte{1})
+	assert.Equal(t, []byte{1}, readAccountSnapshot(db, hash))
+	writeAccountSnapshot(db, hash, []byte{}) // an empty entry reads as none
+	assert.Empty(t, readAccountSnapshot(db, hash))
+	writeAccountSnapshot(db, hash, []byte{2})
+	deleteAccountSnapshot(db, hash)
+	assert.Nil(t, readAccountSnapshot(db, hash))
 }
 
-func schemaGenRandomData() (common.Hash, []byte) {
-	rb := common.MakeRandomBytes(common.HashLength)
-	hash := common.BytesToHash(rb)
-	data := common.MakeRandomBytes(100)
-	return hash, data
+func TestSchema_Batch(t *testing.T) {
+	dbm := database.NewMemoryDBManager()
+	tb := openTables(dbm)
+	acc, slot, root := common.HexToHash("0x1"), common.HexToHash("0x2"), common.HexToHash("0x3")
+
+	batch := NewBatch(dbm)
+	batch.WriteAccountSnapshot(acc, []byte{1})
+	batch.WriteStorageSnapshot(acc, slot, []byte{2})
+	batch.WriteSnapshotRoot(root)
+	batch.WriteSnapshotDisabled()
+	assert.Equal(t, common.Hash{}, ReadRoot(dbm), "not written before Write")
+	require.NoError(t, batch.Write())
+
+	assert.Equal(t, []byte{1}, readAccountSnapshot(tb.accounts, acc))
+	assert.Equal(t, []byte{2}, readStorageSnapshot(tb.storages, acc, slot))
+	assert.Equal(t, root, ReadRoot(dbm))
+	assert.True(t, readDisabled(tb.disabled))
 }
 
-func TestDBManager_WriteAndReadAccountSnapshot(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	var (
-		hash     common.Hash
-		expected []byte
-		actual   []byte
-	)
+func TestSchema_Keys(t *testing.T) {
+	dbm := database.NewMemoryDBManager()
+	tb := openTables(dbm)
+	acc, slot := common.HexToHash("0x1"), common.HexToHash("0x2")
+	writeAccountSnapshot(tb.accounts, acc, []byte{1})
+	writeStorageSnapshot(tb.storages, acc, slot, []byte{1})
+	writeRoot(tb.root, acc)
+	writeJournal(tb.journal, []byte{1})
+	writeGenerator(tb.generator, []byte{1})
+	writeDisabled(tb.disabled)
+	WriteRecoveryNumber(dbm, 1)
 
-	for _, dbm := range schemaDBs {
-		// read unknown key
-		hash, _ = schemaGenRandomData()
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Nil(t, actual)
-
-		// write and read with empty hash
-		_, expected = schemaGenRandomData()
-		writeAccountSnapshot(dbm.Table(database.SnapshotDB), common.Hash{}, expected)
-		actual = readAccountSnapshot(dbm, common.Hash{})
-		assert.Equal(t, expected, actual)
-
-		// write and read with empty data
-		hash, _ = schemaGenRandomData()
-		writeAccountSnapshot(dbm.Table(database.SnapshotDB), hash, []byte{})
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Equal(t, []byte{}, actual)
-
-		// write and read with random hash and data
-		hash, expected = schemaGenRandomData()
-		writeAccountSnapshot(dbm.Table(database.SnapshotDB), hash, expected)
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Equal(t, expected, actual)
-	}
-}
-
-func TestDBManager_DeleteAccountSnapshot(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	var (
-		hash     common.Hash
-		expected []byte
-		actual   []byte
-	)
-
-	for _, dbm := range schemaDBs {
-		// delete unknown key
-		hash, _ = schemaGenRandomData()
-		deleteAccountSnapshot(dbm.Table(database.SnapshotDB), hash)
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Nil(t, actual)
-
-		// delete empty hash
-		_, expected = schemaGenRandomData()
-		writeAccountSnapshot(dbm.Table(database.SnapshotDB), common.Hash{}, expected)
-		deleteAccountSnapshot(dbm.Table(database.SnapshotDB), common.Hash{})
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Nil(t, actual)
-
-		// write and read with empty data
-		hash, _ = schemaGenRandomData()
-		writeAccountSnapshot(dbm.Table(database.SnapshotDB), hash, []byte{})
-		deleteAccountSnapshot(dbm.Table(database.SnapshotDB), hash)
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Nil(t, actual)
-
-		// write and read with random hash and data
-		hash, expected = schemaGenRandomData()
-		writeAccountSnapshot(dbm.Table(database.SnapshotDB), hash, expected)
-		deleteAccountSnapshot(dbm.Table(database.SnapshotDB), hash)
-		actual = readAccountSnapshot(dbm, hash)
-		assert.Nil(t, actual)
+	// stored under the keys from before the tables
+	for _, key := range [][]byte{
+		append([]byte("a"), acc[:]...),
+		append(append([]byte("o"), acc[:]...), slot[:]...),
+		[]byte("SnapshotRoot"),
+		[]byte("SnapshotJournal"),
+		[]byte("SnapshotGenerator"),
+		[]byte("SnapshotDisabled"),
+		[]byte("SnapshotRecovery"),
+	} {
+		ok, err := dbm.GetMiscDB().Has(key)
+		require.NoError(t, err)
+		assert.True(t, ok, "%q", key)
 	}
 }

@@ -24,15 +24,15 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var stakingInfoPrefix = []byte("stakingInfo")
-
+// The staking info at a block number is stored in the table
+// database.StakingInfos, under the number in uint64 little endian, as JSON.
 func stakingInfoKey(num uint64) []byte {
-	return append(stakingInfoPrefix, common.Int64ToByteLittleEndian(num)...)
+	return common.Int64ToByteLittleEndian(num)
 }
 
 func ReadStakingInfo(db database.Database, num uint64) *staking.StakingInfo {
 	b, err := db.Get(stakingInfoKey(num))
-	if err != nil || len(b) == 0 {
+	if err != nil {
 		return nil
 	}
 
@@ -67,9 +67,9 @@ func DeleteStakingInfo(db database.Database, num uint64) {
 // what is stored in the database. This function is to sync the database state over p2p, not to provide
 // the staking info at arbitrary block number.
 func (s *StakingModule) GetStakingInfoFromDB(sourceNum uint64) *staking.StakingInfo {
-	return ReadStakingInfo(s.ChainKv, sourceNum)
+	return ReadStakingInfo(s.stakingInfos, sourceNum)
 }
 
 func (s *StakingModule) PutStakingInfoToDB(sourceNum uint64, stakingInfo *staking.StakingInfo) {
-	WriteStakingInfo(s.ChainKv, sourceNum, stakingInfo)
+	WriteStakingInfo(s.stakingInfos, sourceNum, stakingInfo)
 }

@@ -100,7 +100,7 @@ const (
 type BloomIndexer struct {
 	size uint64 // section size to generate bloombits for
 
-	db  database.DBManager   // database instance to write index data and metadata into
+	db  database.Tables      // database instance to write index data and metadata into
 	gen *bloombits.Generator // generator to rotate the bloom bits crating the bloom index
 
 	section uint64      // Section is the section number being processed currently
@@ -109,7 +109,7 @@ type BloomIndexer struct {
 
 // NewBloomIndexer returns a chain indexer that generates bloom bits data for the
 // canonical chain for fast logs filtering.
-func NewBloomIndexer(db database.DBManager, size uint64) *blockchain.ChainIndexer {
+func NewBloomIndexer(db database.Tables, size uint64) *blockchain.ChainIndexer {
 	backend := &BloomIndexer{
 		db:   db,
 		size: size,
@@ -136,7 +136,7 @@ func (b *BloomIndexer) Process(header *types.Header) {
 // Commit implements blockchain.ChainIndexerBackend, finalizing the bloom section and
 // writing it out into the database.
 func (b *BloomIndexer) Commit() error {
-	batch := b.db.NewBatch(database.MiscDB)
+	batch := b.db.Table(database.BloomBits).NewBatch()
 	defer batch.Release()
 
 	for i := range types.BloomBitLength {

@@ -20,20 +20,18 @@ This package is used to read/write data from/to the persistent layer.
 
 # Overview of database package
 
-DBManager is the interface used by the consumers of database package.
-databaseManager is the implementation of DBManager interface. It contains a list of Database interfaces.
-Database is the interface for persistent layer implementation. Currently there are 4 implementations, levelDB, memDB,
-badgerDB, dynamoDB and shardedDB.
+DBManager opens the database engines of a node, one per directory, and gives
+access to the data in them by table (Tables). Each table belongs to an owner
+outside storage, which reads, writes and caches its data. See README.md.
 
 Source Files
 
-  - badger_database.go       : implementation of badgerDB, which wraps github.com/dgraph-io/badger
-  - db_manager.go            : contains DBManager and databaseManager
-  - dynamodb.go              : implementation of dynamoDB, which wraps github.com/aws/aws-sdk-go/service/dynamodb
-  - interface.go             : interfaces used outside database package
-  - leveldb_database.go      : implementation of levelDB, which wraps github.com/syndtr/goleveldb
-  - memory_database.go       : implementation of MemDB, which wraps go native map structure
-  - sharded_database.go      : implementation of shardedDB, which wraps a list of Database interface
-  - schema.go                : prefixes and suffixes for database keys and database key generating functions
+  - db_manager.go            : DBManager and databaseManager, the engines of the directories
+  - table.go                 : the tables: TableID, their rows, and the Database of one table
+  - interface.go             : Database, Batch and the engine interface kvStore
+  - schema.go                : the keys of the tables of storage itself
+  - db_migration.go          : copying every directory to another DBManager
+  - leveldb_database.go, pebbledb_database.go, rocksdb_database.go, badger_database.go,
+    dynamodb.go, memory_database.go, sharded_database.go : the engines
 */
 package database

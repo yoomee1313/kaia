@@ -55,7 +55,7 @@ type ManagerConfig struct {
 // which states are written to disk, and when the states leaving memory are
 // dropped and the nodes they made obsolete are pruned.
 type Manager struct {
-	db    database.DBManager
+	db    database.Tables
 	cfg   ManagerConfig
 	sdb   *Database
 	snaps *snapshot.Tree
@@ -78,13 +78,13 @@ type gcRoot struct {
 	number uint64
 }
 
-func NewManager(db database.DBManager, cfg ManagerConfig) *Manager {
+func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 	if cfg.TrieNodeCacheConfig == nil {
 		cfg.TrieNodeCacheConfig = statedb.GetEmptyTrieNodeCacheConfig()
 	}
 	sdb := NewDatabaseWithNewCache
 	if cfg.TrieNodeCache != nil {
-		sdb = func(db database.DBManager, _ *statedb.TrieNodeCacheConfig) *Database {
+		sdb = func(db database.Tables, _ *statedb.TrieNodeCacheConfig) *Database {
 			return NewDatabaseWithExistingCache(db, cfg.TrieNodeCache)
 		}
 	}
@@ -170,7 +170,7 @@ func (m *Manager) OpenSnapshots(head *types.Header) {
 	// recovery mode and in that case, don't invalidate the snapshot on a head
 	// mismatch.
 	var recover bool
-	if layer := snapshot.NewDB(m.db).ReadRecoveryNumber(); layer != nil && *layer > head.Number.Uint64() {
+	if layer := snapshot.ReadRecoveryNumber(m.db); layer != nil && *layer > head.Number.Uint64() {
 		logger.Warn("Enabling snapshot recovery", "chainhead", head.Number.Uint64(), "diskbase", *layer)
 		recover = true
 	}
@@ -580,7 +580,7 @@ func (m *Manager) SnapshotDiskRoot() common.Hash {
 	if m.cfg.SnapshotCacheSize <= 0 {
 		return common.Hash{}
 	}
-	return snapshot.NewDB(m.db).ReadRoot()
+	return snapshot.ReadRoot(m.db)
 }
 
 // SetSnapshotRecovery records that the chain was rewound below the snapshot
@@ -588,6 +588,6 @@ func (m *Manager) SnapshotDiskRoot() common.Hash {
 // rebuilt.
 func (m *Manager) SetSnapshotRecovery(number uint64) {
 	if number != 0 {
-		snapshot.NewDB(m.db).WriteRecoveryNumber(number)
+		snapshot.WriteRecoveryNumber(m.db, number)
 	}
 }

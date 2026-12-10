@@ -209,15 +209,18 @@ func TestDBManager_DatabaseVersion(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	for _, dbm := range schemaDBs {
 		cdb := NewChainDB(dbm)
-		assert.Nil(t, cdb.readDatabaseVersion())
+		_, ok := cdb.readDatabaseVersion()
+		assert.False(t, ok)
 
 		cdb.writeDatabaseVersion(uint64(1))
-		assert.NotNil(t, cdb.readDatabaseVersion())
-		assert.Equal(t, uint64(1), *cdb.readDatabaseVersion())
+		version, ok := cdb.readDatabaseVersion()
+		assert.True(t, ok)
+		assert.Equal(t, uint64(1), version)
 
 		cdb.writeDatabaseVersion(uint64(2))
-		assert.NotNil(t, cdb.readDatabaseVersion())
-		assert.Equal(t, uint64(2), *cdb.readDatabaseVersion())
+		version, ok = cdb.readDatabaseVersion()
+		assert.True(t, ok)
+		assert.Equal(t, uint64(2), version)
 	}
 }
 
@@ -304,7 +307,8 @@ func TestDBManager_Header(t *testing.T) {
 
 		assert.True(t, cdb.hasHeader(headerHash, schemaNum1))
 		assert.Equal(t, header, cdb.readHeader(headerHash, schemaNum1))
-		assert.Equal(t, rlp.RawValue(encodedHeader), cdb.readHeaderRLP(headerHash, schemaNum1))
+		headerRLP, _ := cdb.readHeaderRLP(headerHash, schemaNum1)
+		assert.Equal(t, encodedHeader, headerRLP)
 		assert.Equal(t, schemaNum1, *cdb.readHeaderNumber(headerHash))
 
 		cdb.deleteHeader(headerHash, schemaNum1)
@@ -313,6 +317,11 @@ func TestDBManager_Header(t *testing.T) {
 		assert.Nil(t, cdb.readHeader(headerHash, schemaNum1))
 		assert.Nil(t, cdb.readHeaderNumber(headerHash))
 	}
+}
+
+func cachedBody(db database.Tables, hash common.Hash) *types.Body {
+	body, _ := cacheOf(db).body.get(hash)
+	return body
 }
 
 // TestDBManager_Body tests read, write and delete operations of blockchain bodies.
@@ -328,45 +337,44 @@ func TestDBManager_Body(t *testing.T) {
 		cdb := NewChainDB(dbm)
 		assert.False(t, cdb.hasBody(schemaHash1, schemaNum1))
 		assert.Nil(t, cdb.readBody(schemaHash1, schemaNum1))
-		assert.Nil(t, cdb.readBodyInCache(schemaHash1))
-		assert.Nil(t, cdb.readBodyRLP(schemaHash1, schemaNum1))
+		assert.Nil(t, cachedBody(dbm, schemaHash1))
+		assert.Nil(t, cdb.readBodyRLP(schemaHash1, &schemaNum1))
 		assert.Nil(t, cdb.readBodyRLPByHash(schemaHash1))
 
 		cdb.writeBody(schemaHash1, schemaNum1, body)
 
 		assert.True(t, cdb.hasBody(schemaHash1, schemaNum1))
 		assert.Equal(t, body, cdb.readBody(schemaHash1, schemaNum1))
-		assert.Equal(t, body, cdb.readBodyInCache(schemaHash1))
-		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLP(schemaHash1, schemaNum1))
+		assert.Equal(t, body, cachedBody(dbm, schemaHash1))
+		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLP(schemaHash1, &schemaNum1))
 		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLPByHash(schemaHash1))
 
 		cdb.deleteBody(schemaHash1, schemaNum1)
 
 		assert.False(t, cdb.hasBody(schemaHash1, schemaNum1))
 		assert.Nil(t, cdb.readBody(schemaHash1, schemaNum1))
-		assert.Nil(t, cdb.readBodyInCache(schemaHash1))
-		assert.Nil(t, cdb.readBodyRLP(schemaHash1, schemaNum1))
+		assert.Nil(t, cachedBody(dbm, schemaHash1))
+		assert.Nil(t, cdb.readBodyRLP(schemaHash1, &schemaNum1))
 		assert.Nil(t, cdb.readBodyRLPByHash(schemaHash1))
 
 		cdb.writeBodyRLP(schemaHash1, schemaNum1, encodedBody)
 
 		assert.True(t, cdb.hasBody(schemaHash1, schemaNum1))
 		assert.Equal(t, body, cdb.readBody(schemaHash1, schemaNum1))
-		assert.Equal(t, body, cdb.readBodyInCache(schemaHash1))
-		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLP(schemaHash1, schemaNum1))
+		assert.Equal(t, body, cachedBody(dbm, schemaHash1))
+		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLP(schemaHash1, &schemaNum1))
 		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLPByHash(schemaHash1))
 
-		batch := cdb.newBatch()
-		batch.putBody(schemaHash2, schemaNum2, body)
-		if _, err := batch.write(); err != nil {
+		bodyBatch := cdb.newBodiesBatch()
+		cdb.putBodyToBatch(bodyBatch, schemaHash2, schemaNum2, body)
+		if err := bodyBatch.Write(); err != nil {
 			t.Fatal("Failed to write batch!", "err", err)
 		}
-		batch.release()
 
 		assert.True(t, cdb.hasBody(schemaHash2, schemaNum2))
 		assert.Equal(t, body, cdb.readBody(schemaHash2, schemaNum2))
-		assert.Equal(t, body, cdb.readBodyInCache(schemaHash2))
-		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLP(schemaHash2, schemaNum2))
+		assert.Equal(t, body, cachedBody(dbm, schemaHash2))
+		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLP(schemaHash2, &schemaNum2))
 		assert.Equal(t, rlp.RawValue(encodedBody), cdb.readBodyRLPByHash(schemaHash2))
 	}
 }
@@ -441,7 +449,9 @@ func TestDBManager_Block(t *testing.T) {
 		assert.Equal(t, headerHash, blockFromDB2.Hash())
 		assert.Equal(t, headerHash, blockFromDB3.Hash())
 
-		cdb.deleteBlock(headerHash, schemaNum1)
+		cdb.deleteHeader(headerHash, schemaNum1)
+		cdb.deleteBody(headerHash, schemaNum1)
+		cdb.clearBlockChainCache()
 		cdb.deleteCanonicalHash(schemaNum1)
 
 		assert.False(t, cdb.hasBlock(headerHash, schemaNum1))

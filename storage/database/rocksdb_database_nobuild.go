@@ -24,6 +24,6 @@ import "errors"
 
 var ErrRocksDBNotBuilt = errors.New("rocksdb is not built")
 
-func NewRocksDB(path string, config *RocksDBConfig) (Database, error) {
+func NewRocksDB(path string, config *RocksDBConfig) (kvStore, error) {
 	return nil, ErrRocksDBNotBuilt
 }

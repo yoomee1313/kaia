@@ -26,27 +26,24 @@ import (
 // BloomBits operations.
 // readBloomBits retrieves the compressed bloom bit vector belonging to the given
 // section and bit index from the.
-func readBloomBits(db database.DBManager, bloomBitsKey []byte) ([]byte, error) {
-	return db.Table(database.MiscDB).Get(bloomBitsKey)
+func readBloomBits(db database.Tables, bloomBitsKey []byte) ([]byte, error) {
+	return db.Table(database.BloomBits).Get(bloomBitsKey)
 }
 
 // writeBloomBits stores the compressed bloom bits vector belonging to the given
 // section and bit index.
-func writeBloomBits(db database.DBManager, bloomBitsKey, bits []byte) {
-	if err := db.Table(database.MiscDB).Put(bloomBitsKey, bits); err != nil {
+func writeBloomBits(db database.Tables, bloomBitsKey, bits []byte) {
+	if err := db.Table(database.BloomBits).Put(bloomBitsKey, bits); err != nil {
 		logger.Crit("Failed to write bloom bits", "err", err)
 	}
 }
 
-// bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash -> bloom bits
-var bloomBitsPrefix = []byte("B")
-
-// bloomBitsKey = bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash
+// bloomBitsKey = bit (uint16 big endian) + section (uint64 big endian) + hash
 func bloomBitsKey(bit uint, section uint64, hash common.Hash) []byte {
-	key := append(append(bloomBitsPrefix, make([]byte, 10)...), hash.Bytes()...)
+	key := append(make([]byte, 10), hash.Bytes()...)
 
-	binary.BigEndian.PutUint16(key[1:], uint16(bit))
-	binary.BigEndian.PutUint64(key[3:], section)
+	binary.BigEndian.PutUint16(key[0:], uint16(bit))
+	binary.BigEndian.PutUint64(key[2:], section)
 
 	return key
 }

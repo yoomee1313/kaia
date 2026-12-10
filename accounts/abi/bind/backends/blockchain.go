@@ -283,9 +283,6 @@ func (b *BlockchainContractBackend) FilterLogs(ctx context.Context, query kaia.F
 	from := query.FromBlock.Int64()
 	to := query.ToBlock.Int64()
 
-	if _, err := b.bc.State(); err != nil {
-		return nil, err
-	}
 	bc, ok := b.bc.(*blockchain.BlockChain)
 	if !ok {
 		return nil, errors.New("BlockChainForCaller is not blockchain.BlockChain")

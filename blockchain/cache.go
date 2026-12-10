@@ -25,48 +25,8 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/database"
 	"github.com/rcrowley/go-metrics"
 )
-
-var (
-	cacheGetBlockBodyMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blockbody/miss", nil)
-	cacheGetBlockBodyHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blockbody/hit", nil)
-
-	cacheGetBlockBodyRLPMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blockbodyrlp/miss", nil)
-	cacheGetBlockBodyRLPHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blockbodyrlp/hit", nil)
-
-	cacheGetBlockMissMeter = metrics.NewRegisteredMeter("klay/cache/get/block/miss", nil)
-	cacheGetBlockHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/block/hit", nil)
-
-	cacheGetRecentTransactionsMissMeter = metrics.NewRegisteredMeter("klay/cache/get/transactions/miss", nil)
-	cacheGetRecentTransactionsHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/transactions/hit", nil)
-
-	cacheGetRecentBlockReceiptsMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blockreceipts/miss", nil)
-	cacheGetRecentBlockReceiptsHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blockreceipts/hit", nil)
-
-	cacheGetRecentTxReceiptMissMeter = metrics.NewRegisteredMeter("klay/cache/get/txreceipt/miss", nil)
-	cacheGetRecentTxReceiptHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/txreceipt/hit", nil)
-
-	cacheGetHeaderMissMeter = metrics.NewRegisteredMeter("klay/cache/get/header/miss", nil)
-	cacheGetHeaderHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/header/hit", nil)
-
-	cacheGetTDMissMeter = metrics.NewRegisteredMeter("klay/cache/get/td/miss", nil)
-	cacheGetTDHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/td/hit", nil)
-
-	cacheGetBlockNumberMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blocknumber/miss", nil)
-	cacheGetBlockNumberHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blocknumber/hit", nil)
-
-	cacheGetCanonicalHashMissMeter = metrics.NewRegisteredMeter("klay/cache/get/canonicalhash/miss", nil)
-	cacheGetCanonicalHashHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/canonicalhash/hit", nil)
-)
-
-type chainCacheKey struct{}
-
-// cacheOf returns the caches of the chain data in db, made on the first call.
-func cacheOf(db database.DBManager) *chainCache {
-	return db.Attach(chainCacheKey{}, func() any { return newChainCache() }).(*chainCache)
-}
 
 // NOTE-Kaia-Cache BlockChain Caches
 // Below is the list of the constants for cache size.
@@ -179,358 +139,154 @@ func newCache(cacheNameKey cacheKey, cacheType common.CacheType) common.Cache {
 	return cache
 }
 
-// chainCache keeps the caches of the chain data of one database. Only the
-// accessors in schema.go use it, through cacheOf.
-type chainCache struct {
-	// caches from blockchain.HeaderChain
-	headerCache        common.Cache
-	tdCache            common.Cache
-	blockNumberCache   common.Cache
-	canonicalHashCache common.Cache
-
-	// caches from blockchain.BlockChain
-	bodyCache             common.Cache // Cache for the most recent block bodies
-	bodyRLPCache          common.Cache // Cache for the most recent block bodies in RLP encoded format
-	blockCache            common.Cache // Cache for the most recent entire blocks
-	recentTxAndLookupInfo common.Cache // recent TX and LookupInfo cache
-	recentBlockReceipts   common.Cache // recent block receipts cache
-	recentTxReceipt       common.Cache // recent TX receipt cache
-
-	senderTxHashToTxHashCache common.Cache
-
-	// last head hashes written, for the head backups
-	headBlockQ     backupHashQueue
-	headFastBlockQ backupHashQueue
-}
-
-// newChainCache returns a pointer of chainCache with predefined configurations.
-func newChainCache() *chainCache {
-	c := &chainCache{
-		headerCache:        newCache(headerCacheIndex, common.DefaultCacheType),
-		tdCache:            newCache(tdCacheIndex, common.DefaultCacheType),
-		blockNumberCache:   newCache(blockNumberCacheIndex, common.DefaultCacheType),
-		canonicalHashCache: newCache(canonicalCacheIndex, common.DefaultCacheType),
-
-		bodyCache:    newCache(bodyCacheIndex, common.DefaultCacheType),
-		bodyRLPCache: newCache(bodyRLPCacheIndex, common.DefaultCacheType),
-		blockCache:   newCache(blockCacheIndex, common.DefaultCacheType),
-
-		recentTxAndLookupInfo: newCache(recentTxAndLookupInfoIndex, common.DefaultCacheType),
-		recentBlockReceipts:   newCache(recentBlockReceiptsIndex, common.DefaultCacheType),
-		recentTxReceipt:       newCache(recentTxReceiptIndex, common.DefaultCacheType),
-
-		senderTxHashToTxHashCache: newCache(recentTxReceiptIndex, common.DefaultCacheType),
-	}
-	return c
-}
-
-// clearHeaderChainCache flushes out 1) headerCache, 2) tdCache and 3) blockNumberCache.
-func (c *chainCache) clearHeaderChainCache() {
-	c.headerCache.Purge()
-	c.tdCache.Purge()
-	c.blockNumberCache.Purge()
-	c.canonicalHashCache.Purge()
-}
-
-// clearBlockChainCache flushes out 1) bodyCache, 2) bodyRLPCache, 3) blockCache,
-// 4) recentTxAndLookupInfo, 5) recentBlockReceipts and 6) recentTxReceipt.
-func (c *chainCache) clearBlockChainCache() {
-	c.bodyCache.Purge()
-	c.bodyRLPCache.Purge()
-	c.blockCache.Purge()
-	c.recentTxAndLookupInfo.Purge()
-	c.recentBlockReceipts.Purge()
-	c.recentTxReceipt.Purge()
-	c.senderTxHashToTxHashCache.Purge()
-}
-
-// readHeaderCache looks for cached header in headerCache.
-// It returns nil if not found.
-func (c *chainCache) readHeaderCache(hash common.Hash) *types.Header {
-	if header, ok := c.headerCache.Get(hash); ok && header != nil {
-		cacheGetHeaderHitMeter.Mark(1)
-		return header.(*types.Header)
-	}
-	cacheGetHeaderMissMeter.Mark(1)
-	return nil
-}
-
-// writeHeaderCache writes header as a value, headerHash as a key.
-func (c *chainCache) writeHeaderCache(hash common.Hash, header *types.Header) {
-	if header == nil {
-		return
-	}
-	c.headerCache.Add(hash, header)
-}
-
-// deleteHeaderCache writes nil as a value, headerHash as a key, to indicate given
-// headerHash is deleted in headerCache.
-func (c *chainCache) deleteHeaderCache(hash common.Hash) {
-	c.headerCache.Add(hash, nil)
-}
-
-// hasHeaderInCache returns if a cachedHeader exists with given headerHash.
-func (c *chainCache) hasHeaderInCache(hash common.Hash) bool {
-	if cached, ok := c.headerCache.Get(hash); ok && cached != nil {
-		return true
-	}
-	return false
-}
-
-// readTdCache looks for cached total blockScore in tdCache.
-// It returns nil if not found.
-func (c *chainCache) readTdCache(hash common.Hash) *big.Int {
-	if cached, ok := c.tdCache.Get(hash); ok && cached != nil {
-		cacheGetTDHitMeter.Mark(1)
-		return cached.(*big.Int)
-	}
-	cacheGetTDMissMeter.Mark(1)
-	return nil
-}
-
-// writeHeaderCache writes total blockScore as a value, headerHash as a key.
-func (c *chainCache) writeTdCache(hash common.Hash, td *big.Int) {
-	if td == nil {
-		return
-	}
-	c.tdCache.Add(hash, td)
-}
-
-// deleteTdCache writes nil as a value, headerHash as a key, to indicate given
-// headerHash is deleted in TdCache.
-func (c *chainCache) deleteTdCache(hash common.Hash) {
-	c.tdCache.Add(hash, nil)
-}
-
-// readBlockNumberCache looks for cached headerNumber in blockNumberCache.
-// It returns nil if not found.
-func (c *chainCache) readBlockNumberCache(hash common.Hash) *uint64 {
-	if cached, ok := c.blockNumberCache.Get(hash); ok && cached != nil {
-		cacheGetBlockNumberHitMeter.Mark(1)
-		blockNumber := cached.(uint64)
-		return &blockNumber
-	}
-	cacheGetBlockNumberMissMeter.Mark(1)
-	return nil
-}
-
-// writeHeaderCache writes headerNumber as a value, headerHash as a key.
-func (c *chainCache) writeBlockNumberCache(hash common.Hash, number uint64) {
-	c.blockNumberCache.Add(hash, number)
-}
-
-// deleteBlockNumberCache deletes headerNumber with a headerHash as a key.
-func (c *chainCache) deleteBlockNumberCache(hash common.Hash) {
-	c.blockNumberCache.Add(hash, nil)
-}
-
-// readCanonicalHashCache looks for cached canonical hash in canonicalHashCache.
-// It returns empty hash if not found.
-func (c *chainCache) readCanonicalHashCache(number uint64) common.Hash {
-	if cached, ok := c.canonicalHashCache.Get(common.CacheKeyUint64(number)); ok {
-		cacheGetCanonicalHashHitMeter.Mark(1)
-		canonicalHash := cached.(common.Hash)
-		return canonicalHash
-	}
-	cacheGetCanonicalHashMissMeter.Mark(1)
-	return common.Hash{}
-}
-
-// writeCanonicalHashCache writes canonical hash as a value, headerNumber as a key.
-func (c *chainCache) writeCanonicalHashCache(number uint64, hash common.Hash) {
-	c.canonicalHashCache.Add(common.CacheKeyUint64(number), hash)
-}
-
-// readBodyCache looks for cached blockBody in bodyCache.
-// It returns nil if not found.
-func (c *chainCache) readBodyCache(hash common.Hash) *types.Body {
-	if cachedBody, ok := c.bodyCache.Get(hash); ok && cachedBody != nil {
-		cacheGetBlockBodyHitMeter.Mark(1)
-		return cachedBody.(*types.Body)
-	}
-	cacheGetBlockBodyMissMeter.Mark(1)
-	return nil
-}
-
-// writeBodyCache writes blockBody as a value, blockHash as a key.
-func (c *chainCache) writeBodyCache(hash common.Hash, body *types.Body) {
-	if body == nil {
-		return
-	}
-	c.bodyCache.Add(hash, body)
-}
-
-// deleteBodyCache writes nil as a value, blockHash as a key, to indicate given
-// txHash is deleted in bodyCache and bodyRLPCache.
-func (c *chainCache) deleteBodyCache(hash common.Hash) {
-	c.bodyCache.Add(hash, nil)
-	c.bodyRLPCache.Add(hash, nil)
-}
-
-// readBodyRLPCache looks for cached RLP-encoded blockBody in bodyRLPCache.
-// It returns nil if not found.
-func (c *chainCache) readBodyRLPCache(hash common.Hash) rlp.RawValue {
-	if cachedBodyRLP, ok := c.bodyRLPCache.Get(hash); ok && cachedBodyRLP != nil {
-		cacheGetBlockBodyRLPHitMeter.Mark(1)
-		return cachedBodyRLP.(rlp.RawValue)
-	}
-	cacheGetBlockBodyRLPMissMeter.Mark(1)
-	return nil
-}
-
-// writeBodyRLPCache writes RLP-encoded blockBody as a value, blockHash as a key.
-func (c *chainCache) writeBodyRLPCache(hash common.Hash, bodyRLP rlp.RawValue) {
-	if bodyRLP == nil {
-		return
-	}
-	c.bodyRLPCache.Add(hash, bodyRLP)
-}
-
-// readBlockCache looks for cached block in blockCache.
-// It returns nil if not found.
-func (c *chainCache) readBlockCache(hash common.Hash) *types.Block {
-	if cachedBlock, ok := c.blockCache.Get(hash); ok && cachedBlock != nil {
-		cacheGetBlockHitMeter.Mark(1)
-		return cachedBlock.(*types.Block)
-	}
-	cacheGetBlockMissMeter.Mark(1)
-	return nil
-}
-
-// hasBlockInCache returns if given hash exists in blockCache.
-func (c *chainCache) hasBlockInCache(hash common.Hash) bool {
-	if cachedBlock, ok := c.blockCache.Get(hash); ok && cachedBlock != nil {
-		return true
-	}
-	return false
-}
-
-// writeBlockCache writes block as a value, blockHash as a key.
-func (c *chainCache) writeBlockCache(hash common.Hash, block *types.Block) {
-	if block == nil {
-		return
-	}
-	c.blockCache.Add(hash, block)
-}
-
-// deleteBlockCache writes nil as a value, blockHash as a key,
-// to indicate given blockHash is deleted in recentBlockReceipts.
-func (c *chainCache) deleteBlockCache(hash common.Hash) {
-	c.blockCache.Add(hash, nil)
-}
-
-// transactionLookup is a cached tx with its lookup entry, so that a cache hit
-// needs no block body read.
-type transactionLookup struct {
+type TransactionLookup struct {
 	Tx *types.Transaction
 	*txLookupEntry
 }
 
-// readTxAndLookupInfoInCache looks for cached tx and its look up information in recentTxAndLookupInfo.
-// It returns nil and empty values if not found.
-func (c *chainCache) readTxAndLookupInfoInCache(txHash common.Hash) (*types.Transaction, common.Hash, uint64, uint64) {
-	if value, ok := c.recentTxAndLookupInfo.Get(txHash); ok && value != nil {
-		cacheGetRecentTransactionsHitMeter.Mark(1)
-		txLookup, ok := value.(*transactionLookup)
-		if !ok {
-			logger.Error("invalid type in recentTxAndLookupInfo. expected=*transactionLookup", "actual=", reflect.TypeOf(value))
-			return nil, common.Hash{}, 0, 0
-		}
-		return txLookup.Tx, txLookup.BlockHash, txLookup.BlockIndex, txLookup.Index
-	}
-	cacheGetRecentTransactionsMissMeter.Mark(1)
-	return nil, common.Hash{}, 0, 0
+// cacheManager handles caches of data structures stored in Database.
+// Previously, most of them were handled by blockchain.HeaderChain or
+// blockchain.BlockChain.
+type cacheManager struct {
+	// caches from blockchain.HeaderChain
+	header        *chainCache[common.Hash, *types.Header]
+	td            *chainCache[common.Hash, *big.Int]
+	blockNumber   *chainCache[common.Hash, uint64]
+	canonicalHash *chainCache[common.CacheKeyUint64, common.Hash]
+
+	// caches from blockchain.BlockChain
+	body          *chainCache[common.Hash, *types.Body]
+	bodyRLP       *chainCache[common.Hash, rlp.RawValue]
+	block         *chainCache[common.Hash, *types.Block]
+	txAndLookup   *chainCache[common.Hash, *TransactionLookup]
+	blockReceipts *chainCache[common.Hash, types.Receipts]
+	txReceipt     *chainCache[common.Hash, *types.Receipt]
+
+	senderTxHash *chainCache[common.Hash, common.Hash]
 }
 
-// writeTxAndLookupInfoCache writes a tx and its lookup information as a value, txHash as a key.
-func (c *chainCache) writeTxAndLookupInfoCache(txHash common.Hash, txLookup *transactionLookup) {
-	if txLookup == nil {
+// newCacheManager returns a pointer of cacheManager with predefined configurations.
+func newCacheManager() *cacheManager {
+	return &cacheManager{
+		header:        newChainCache[common.Hash, *types.Header](headerCacheIndex, cacheGetHeaderHitMeter, cacheGetHeaderMissMeter),
+		td:            newChainCache[common.Hash, *big.Int](tdCacheIndex, cacheGetTDHitMeter, cacheGetTDMissMeter),
+		blockNumber:   newChainCache[common.Hash, uint64](blockNumberCacheIndex, cacheGetBlockNumberHitMeter, cacheGetBlockNumberMissMeter),
+		canonicalHash: newChainCache[common.CacheKeyUint64, common.Hash](canonicalCacheIndex, cacheGetCanonicalHashHitMeter, cacheGetCanonicalHashMissMeter),
+
+		body:          newChainCache[common.Hash, *types.Body](bodyCacheIndex, cacheGetBlockBodyHitMeter, cacheGetBlockBodyMissMeter),
+		bodyRLP:       newChainCache[common.Hash, rlp.RawValue](bodyRLPCacheIndex, cacheGetBlockBodyRLPHitMeter, cacheGetBlockBodyRLPMissMeter),
+		block:         newChainCache[common.Hash, *types.Block](blockCacheIndex, cacheGetBlockHitMeter, cacheGetBlockMissMeter),
+		txAndLookup:   newChainCache[common.Hash, *TransactionLookup](recentTxAndLookupInfoIndex, cacheGetRecentTransactionsHitMeter, cacheGetRecentTransactionsMissMeter),
+		blockReceipts: newChainCache[common.Hash, types.Receipts](recentBlockReceiptsIndex, cacheGetRecentBlockReceiptsHitMeter, cacheGetRecentBlockReceiptsMissMeter),
+		txReceipt:     newChainCache[common.Hash, *types.Receipt](recentTxReceiptIndex, cacheGetRecentTxReceiptHitMeter, cacheGetRecentTxReceiptMissMeter),
+
+		senderTxHash: newChainCache[common.Hash, common.Hash](recentTxReceiptIndex, nil, nil),
+	}
+}
+
+// clearHeaderChainCache flushes out the caches of blockchain.HeaderChain.
+func (cm *cacheManager) clearHeaderChainCache() {
+	cm.header.c.Purge()
+	cm.td.c.Purge()
+	cm.blockNumber.c.Purge()
+	cm.canonicalHash.c.Purge()
+}
+
+// clearBlockChainCache flushes out the caches of blockchain.BlockChain.
+func (cm *cacheManager) clearBlockChainCache() {
+	cm.body.c.Purge()
+	cm.bodyRLP.c.Purge()
+	cm.block.c.Purge()
+	cm.txAndLookup.c.Purge()
+	cm.blockReceipts.c.Purge()
+	cm.txReceipt.c.Purge()
+	cm.senderTxHash.c.Purge()
+}
+
+// chainCache caches values of type V by keys of type K. A nil value marks a
+// deleted key.
+type chainCache[K common.CacheKey, V any] struct {
+	c         common.Cache
+	hit, miss metrics.Meter
+}
+
+func newChainCache[K common.CacheKey, V any](idx cacheKey, hit, miss metrics.Meter) *chainCache[K, V] {
+	return &chainCache[K, V]{c: newCache(idx, common.DefaultCacheType), hit: hit, miss: miss}
+}
+
+// get returns the cached value of k, and false if there is none.
+func (c *chainCache[K, V]) get(k K) (V, bool) {
+	if v, ok := c.c.Get(k); ok && v != nil {
+		mark(c.hit)
+		return v.(V), true
+	}
+	mark(c.miss)
+	var zero V
+	return zero, false
+}
+
+func (c *chainCache[K, V]) has(k K) bool {
+	v, ok := c.c.Get(k)
+	return ok && v != nil
+}
+
+// add caches v under k, unless v is nil.
+func (c *chainCache[K, V]) add(k K, v V) {
+	if isNil(v) {
 		return
 	}
-	c.recentTxAndLookupInfo.Add(txHash, txLookup)
+	c.c.Add(k, v)
 }
 
-// readBlockReceiptsInCache looks for cached blockReceipts in recentBlockReceipts.
-// It returns nil if not found.
-func (c *chainCache) readBlockReceiptsInCache(blockHash common.Hash) types.Receipts {
-	if cachedBlockReceipts, ok := c.recentBlockReceipts.Get(blockHash); ok && cachedBlockReceipts != nil {
-		cacheGetRecentBlockReceiptsHitMeter.Mark(1)
-		return cachedBlockReceipts.(types.Receipts)
+func (c *chainCache[K, V]) remove(k K) {
+	c.c.Add(k, nil)
+}
+
+func mark(m metrics.Meter) {
+	if m != nil {
+		m.Mark(1)
 	}
-	cacheGetRecentBlockReceiptsMissMeter.Mark(1)
-	return nil
 }
 
-// writeBlockReceiptsCache writes blockReceipts as a value, blockHash as a key.
-func (c *chainCache) writeBlockReceiptsCache(blockHash common.Hash, receipts types.Receipts) {
-	if receipts == nil {
-		return
+func isNil(v any) bool {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+		return rv.IsNil()
 	}
-	c.recentBlockReceipts.Add(blockHash, receipts)
+	return false
 }
 
-// deleteBlockReceiptsCache writes nil as a value, blockHash as a key, to indicate given
-// blockHash is deleted in recentBlockReceipts.
-func (c *chainCache) deleteBlockReceiptsCache(blockHash common.Hash) {
-	c.recentBlockReceipts.Add(blockHash, nil)
-}
+var (
+	cacheGetBlockBodyMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blockbody/miss", nil)
+	cacheGetBlockBodyHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blockbody/hit", nil)
 
-// readTxReceiptInCache looks for cached txReceipt in recentTxReceipt.
-// It returns nil if not found.
-func (c *chainCache) readTxReceiptInCache(txHash common.Hash) *types.Receipt {
-	if cachedReceipt, ok := c.recentTxReceipt.Get(txHash); ok && cachedReceipt != nil {
-		cacheGetRecentTxReceiptHitMeter.Mark(1)
-		return cachedReceipt.(*types.Receipt)
-	}
-	cacheGetRecentTxReceiptMissMeter.Mark(1)
-	return nil
-}
+	cacheGetBlockBodyRLPMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blockbodyrlp/miss", nil)
+	cacheGetBlockBodyRLPHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blockbodyrlp/hit", nil)
 
-// writeTxReceiptCache writes txReceipt as a value, txHash as a key.
-func (c *chainCache) writeTxReceiptCache(txHash common.Hash, receipt *types.Receipt) {
-	if receipt == nil {
-		return
-	}
-	c.recentTxReceipt.Add(txHash, receipt)
-}
+	cacheGetBlockMissMeter = metrics.NewRegisteredMeter("klay/cache/get/block/miss", nil)
+	cacheGetBlockHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/block/hit", nil)
 
-// deleteTxReceiptCache writes nil as a value, blockHash as a key, to indicate given
-// txHash is deleted in recentTxReceipt.
-func (c *chainCache) deleteTxReceiptCache(txHash common.Hash) {
-	c.recentTxReceipt.Add(txHash, nil)
-}
+	cacheGetRecentTransactionsMissMeter = metrics.NewRegisteredMeter("klay/cache/get/transactions/miss", nil)
+	cacheGetRecentTransactionsHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/transactions/hit", nil)
 
-// writeSenderTxHashToTxHashCache writes senderTxHash to txHash mapping information to cache.
-func (c *chainCache) writeSenderTxHashToTxHashCache(senderTxHash, txHash common.Hash) {
-	c.senderTxHashToTxHashCache.Add(senderTxHash, txHash)
-}
+	cacheGetRecentBlockReceiptsMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blockreceipts/miss", nil)
+	cacheGetRecentBlockReceiptsHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blockreceipts/hit", nil)
 
-// readSenderTxHashToTxHashCache looks for matching txHash from senderTxHash.
-// If txHash does not exist in the cache, it returns an empty hash.
-func (c *chainCache) readSenderTxHashToTxHashCache(senderTxHash common.Hash) common.Hash {
-	if matchedTxHash, ok := c.senderTxHashToTxHashCache.Get(senderTxHash); ok && matchedTxHash != nil {
-		return matchedTxHash.(common.Hash)
-	}
-	return common.Hash{}
-}
+	cacheGetRecentTxReceiptMissMeter = metrics.NewRegisteredMeter("klay/cache/get/txreceipt/miss", nil)
+	cacheGetRecentTxReceiptHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/txreceipt/hit", nil)
 
-// backupHashQueue keeps the last backupHashCnt head hashes written, so that the
-// head can be recovered from the one of backupHashCnt writes ago.
-type backupHashQueue struct {
-	backupHashes [backupHashCnt]common.Hash
-	idx          int
-}
+	cacheGetHeaderMissMeter = metrics.NewRegisteredMeter("klay/cache/get/header/miss", nil)
+	cacheGetHeaderHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/header/hit", nil)
 
-func (b *backupHashQueue) push(h common.Hash) {
-	b.backupHashes[b.idx%backupHashCnt] = h
-	b.idx = (b.idx + 1) % backupHashCnt
-}
+	cacheGetTDMissMeter = metrics.NewRegisteredMeter("klay/cache/get/td/miss", nil)
+	cacheGetTDHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/td/hit", nil)
 
-func (b *backupHashQueue) pop() common.Hash {
-	if b.backupHashes[b.idx] == (common.Hash{}) {
-		return common.Hash{}
-	}
-	return b.backupHashes[b.idx]
-}
+	cacheGetBlockNumberMissMeter = metrics.NewRegisteredMeter("klay/cache/get/blocknumber/miss", nil)
+	cacheGetBlockNumberHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/blocknumber/hit", nil)
 
-const backupHashCnt = 128
+	cacheGetCanonicalHashMissMeter = metrics.NewRegisteredMeter("klay/cache/get/canonicalhash/miss", nil)
+	cacheGetCanonicalHashHitMeter  = metrics.NewRegisteredMeter("klay/cache/get/canonicalhash/hit", nil)
+)

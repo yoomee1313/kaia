@@ -113,7 +113,7 @@ type Downloader struct {
 	queue *queue   // Scheduler for selecting the hashes to download
 	peers *peerSet // Set of active peers from which download can proceed
 
-	stateDB    database.DBManager // Database to state sync into (and deduplicate via)
+	stateDB    database.Tables    // Database to state sync into (and deduplicate via)
 	stateBloom *statedb.SyncBloom // Bloom filter for fast trie node and contract code existence checks
 
 	rttEstimate   uint64 // Round trip time to target for download requests
@@ -234,7 +234,7 @@ type BlockChain interface {
 }
 
 // New creates a new downloader to fetch hashes and blocks from remote peers.
-func New(mode SyncMode, stateDB database.DBManager, stateBloom *statedb.SyncBloom, mux *event.TypeMux, chain BlockChain, lightchain LightChain, stakingModule staking.StakingModule, dropPeer peerDropFn, proposerPolicy uint64) *Downloader {
+func New(mode SyncMode, stateDB database.Tables, stateBloom *statedb.SyncBloom, mux *event.TypeMux, chain BlockChain, lightchain LightChain, stakingModule staking.StakingModule, dropPeer peerDropFn, proposerPolicy uint64) *Downloader {
 	if lightchain == nil {
 		lightchain = chain
 	}

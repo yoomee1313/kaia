@@ -790,14 +790,13 @@ func TestGenesisRestoreState(t *testing.T) {
 	// Simulate state migration by deleting the state trie root node
 	header := NewChainDB(db).readHeader(hash, 0)
 	root := header.Root.ExtendZero()
-	trieDB := statedb.NewDatabase(db)
-	trieDB.DeleteTrieNode(root)
+	statedb.NewDatabase(db).DeleteTrieNode(root)
 
 	// Setup again to restore the state trie
 	_, hash, err = SetupGenesisBlock(db, genesis)
 	assert.Nil(t, err)
 	assert.Equal(t, params.MainnetGenesisHash, hash)
-	ok, _ := trieDB.HasTrieNode(root)
+	ok, _ := statedb.NewDatabase(db).HasTrieNode(root)
 	assert.True(t, ok)
 }
 
@@ -953,7 +952,7 @@ func genCustomGenesisBlock(customChainId uint64) *Genesis {
 
 // because db.WriteChainConfig(hash, nil) is rejected
 func writeNilChainConfig(db database.DBManager, hash common.Hash) {
-	miscdb := db.Table(database.MiscDB)
+	miscdb := db.GetMiscDB()
 	configPrefix := []byte("klay-config-")
 	key := append(configPrefix, hash.Bytes()...)
 	miscdb.Delete(key)

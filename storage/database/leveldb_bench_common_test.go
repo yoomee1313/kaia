@@ -48,7 +48,7 @@ const (
 )
 
 // initTestDB creates the db and inputs the data in db for valSize
-func initTestDB(valueSize int) (string, Database, [][]byte, error) {
+func initTestDB(valueSize int) (string, kvStore, [][]byte, error) {
 	dir, err := os.MkdirTemp("", "bench-DB")
 	if err != nil {
 		return "", nil, nil, errors.New(fmt.Sprintf("can't create temporary directory: %v", err))

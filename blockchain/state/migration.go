@@ -55,7 +55,7 @@ var (
 // migration copies the trie of a block to a new state trie table that then
 // replaces the old one.
 type migration struct {
-	db             database.DBManager                // the database whose state trie table is migrated
+	db             database.Tables                   // the database whose state trie table is migrated
 	sdb            *Database                         // the state database read during the migration
 	chainLock      sync.Locker                       // held while the migration finishes, so that no block is written meanwhile
 	headerByNumber func(number uint64) *types.Header // the header of a canonical block
@@ -78,7 +78,7 @@ type migration struct {
 // SetMigrationHook sets a function called as a migration starts, for tests.
 func (m *Manager) SetMigrationHook(f func()) { m.mig.hook = f }
 
-func migrationCommit(s *statedb.TrieSync, batch database.Batch) (int, error) {
+func migrationCommit(s *statedb.TrieSync, batch database.TablesBatch) (int, error) {
 	written, err := s.Commit(batch)
 	if written == 0 || err != nil {
 		return written, err
@@ -128,7 +128,7 @@ func (m *migration) migrate(rootHash common.Hash, stop chan struct{}) (returnErr
 		if returnErr != errQuitBySignal {
 			// lock to prevent from a conflict of state DB close and state DB write
 			m.chainLock.Lock()
-			m.sdb.TrieDB().FinishStateMigration(returnErr == nil)
+			m.sdb.TrieDB().FinishMigration(returnErr == nil)
 			m.chainLock.Unlock()
 		}
 	}()
@@ -294,8 +294,7 @@ func (st *migrationStats) stateMigrationReport(force bool, pending int, progress
 
 // resume continues the migration the node was stopped in.
 func (m *migration) resume() {
-	if trieDB := m.sdb.TrieDB(); trieDB.InMigration() {
-		number := trieDB.MigrationBlockNumber()
+	if number, ok := m.sdb.TrieDB().MigrationStatus(); ok {
 		header := m.headerByNumber(number)
 		if header == nil {
 			logger.Error("failed to get migration block number", "blockNumber", number)
@@ -348,7 +347,7 @@ func (m *migration) start(number uint64, root common.Hash) error {
 		return errors.New("migration already started")
 	}
 
-	if err := m.sdb.TrieDB().CreateMigrationDBAndSetStatus(number); err != nil {
+	if err := m.sdb.TrieDB().StartMigration(number); err != nil {
 		return err
 	}
 
@@ -396,8 +395,8 @@ func (m *migration) stop() error {
 // status returns if it is in migration, the block number of in migration,
 // number of committed blocks and number of pending blocks
 func (m *migration) status() (bool, uint64, int, int, int, float64, error) {
-	trieDB := m.sdb.TrieDB()
-	return trieDB.InMigration(), trieDB.MigrationBlockNumber(), m.readCnt, m.committedCnt, m.pendingCnt, m.progress, m.err
+	number, inMigration := m.sdb.TrieDB().MigrationStatus()
+	return inMigration, number, m.readCnt, m.committedCnt, m.pendingCnt, m.progress, m.err
 }
 
 // ResumeMigration continues the migration the node was stopped in.

@@ -143,10 +143,12 @@ func testStateReexec_alloc(t *testing.T, owner *bind.TransactOpts, nodeId common
 }
 
 func testStateReexec_prune(t *testing.T, node *blockchainTestNode, nums []uint64) {
+	db := node.cn.ChainDB()
+
 	for _, num := range nums {
 		block := node.cn.BlockChain().GetBlockByNumber(num)
 		root := block.Header().Root
-		statedb.NewDatabase(node.cn.ChainDB()).DeleteTrieNode(root.ExtendZero())
+		statedb.NewDatabase(db).DeleteTrieNode(root.ExtendZero())
 	}
 }
 

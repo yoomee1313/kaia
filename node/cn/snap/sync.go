@@ -392,9 +392,8 @@ type SyncPeer interface {
 //   - The peer delivers a stale response after a previous timeout
 //   - The peer delivers a refusal to serve the requested state
 type Syncer struct {
-	db     database.DBManager // Database to store the trie nodes into (and dedup)
-	trieDB *statedb.Database  // State trie table of db, to store the trie nodes and codes into
-	snapDB *snapshot.DB       // Snapshot table of db, to store the raw states into
+	db     database.Tables   // Database to store the trie nodes into (and dedup)
+	trieDB *statedb.Database // State trie table of db, to store the trie nodes and codes into
 
 	root    common.Hash    // Current state trie root being synced
 	tasks   []*accountTask // Current account task set being synced
@@ -457,12 +456,10 @@ type Syncer struct {
 
 // NewSyncer creates a new snapshot syncer to download the Ethereum state over the
 // snap protocol.
-func NewSyncer(db database.DBManager) *Syncer {
-	snapDB := snapshot.NewDB(db)
+func NewSyncer(db database.Tables) *Syncer {
 	return &Syncer{
 		db:     db,
 		trieDB: statedb.NewDatabase(db),
-		snapDB: snapDB,
 
 		peers:    make(map[string]SyncPeer),
 		peerJoin: new(event.Feed),
@@ -483,7 +480,7 @@ func NewSyncer(db database.DBManager) *Syncer {
 
 		trienodeHealReqs: make(map[uint64]*trienodeHealRequest),
 		bytecodeHealReqs: make(map[uint64]*bytecodeHealRequest),
-		stateWriter:      snapDB.NewBatch(),
+		stateWriter:      snapshot.NewBatch(db),
 
 		extProgress: new(SyncProgress),
 	}
@@ -1071,7 +1068,6 @@ func (s *Syncer) assignBytecodeTasks(success chan *bytecodeResponse, fail chan *
 		delete(s.bytecodeIdlers, idle)
 
 		s.pend.Go(func() {
-
 			// Attempt to send the remote request and revert if it fails
 			if err := peer.RequestByteCodes(reqid, hashes, maxRequestSize); err != nil {
 				logger.Debug("Failed to request bytecodes", "err", err)
@@ -1465,7 +1461,6 @@ func (s *Syncer) assignBytecodeHealTasks(success chan *bytecodeHealResponse, fai
 		delete(s.bytecodeHealIdlers, idle)
 
 		s.pend.Go(func() {
-
 			// Attempt to send the remote request and revert if it fails
 			if err := peer.RequestByteCodes(reqid, hashes, maxRequestSize); err != nil {
 				logger.Debug("Failed to request bytecode healers", "err", err)
@@ -1880,7 +1875,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 	if res.subTask != nil {
 		res.subTask.req = nil
 	}
-	batch := s.snapDB.NewBatch()
+	batch := snapshot.NewBatch(s.db)
 	defer batch.Release()
 	var (
 		slots           int
@@ -2028,7 +2023,7 @@ func (s *Syncer) processStorageResponse(res *storageResponse) {
 		// snapshot generation.
 		for j := 0; j < len(res.hashes[i]); j++ {
 			batch.WriteStorageSnapshot(accountHash, res.hashes[i][j], res.slots[i][j])
-			s.storageBytes += common.StorageSize(batch.StorageKeySize() + len(res.slots[i][j]))
+			s.storageBytes += common.StorageSize(1 + 2*common.HashLength + len(res.slots[i][j]))
 
 			// If we're storing large contracts, generate the trie nodes
 			// on the fly to not trash the gluing points
@@ -2164,7 +2159,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 	// snapshot generation.
 	oldAccountBytes := s.accountBytes
 
-	batch := s.snapDB.NewBatch()
+	batch := snapshot.NewBatch(s.db)
 	defer batch.Release()
 	for i, hash := range res.hashes {
 		if task.needCode[i] || task.needState[i] {
@@ -2176,7 +2171,7 @@ func (s *Syncer) forwardAccountTask(task *accountTask) {
 			logger.Error("Failed to encode account")
 		}
 		batch.WriteAccountSnapshot(hash, bytes)
-		s.accountBytes += common.StorageSize(batch.AccountKeySize() + len(bytes))
+		s.accountBytes += common.StorageSize(1 + common.HashLength + len(bytes))
 
 		// If the task is complete, drop it into the trie to generate
 		// account trie nodes for it

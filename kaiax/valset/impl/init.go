@@ -48,7 +48,7 @@ var (
 )
 
 type InitOpts struct {
-	ChainKv       database.Database
+	ChainKv       database.Tables
 	Chain         consensus.ChainReaderWithSealer
 	GovModule     gov.GovModule
 	StakingModule staking.StakingModule
@@ -57,6 +57,7 @@ type InitOpts struct {
 
 type ValsetModule struct {
 	InitOpts
+	tables
 
 	quit atomic.Int32 // stop the migration thread
 	wg   sync.WaitGroup
@@ -91,22 +92,23 @@ func (v *ValsetModule) Init(opts *InitOpts) error {
 		return errInitUnexpectedNil
 	}
 	v.InitOpts = *opts
+	v.tables = openTables(opts.ChainKv)
 
 	return v.initSchema()
 }
 
 func (v *ValsetModule) initSchema() error {
 	// Ensure mandatory schema at block 0
-	if voteBlockNums := ReadValidatorVoteBlockNums(v.ChainKv); voteBlockNums == nil {
-		writeValidatorVoteBlockNums(v.ChainKv, []uint64{0})
+	if voteBlockNums := ReadValidatorVoteBlockNums(v.voteNums); voteBlockNums == nil {
+		writeValidatorVoteBlockNums(v.voteNums, []uint64{0})
 		v.validatorVoteBlockNumsCache = nil
 	}
-	if council := ReadCouncil(v.ChainKv, 0); council == nil {
+	if council := ReadCouncil(v.councils, 0); council == nil {
 		genesisCouncil, err := v.getCouncilGenesis()
 		if err != nil {
 			return err
 		}
-		writeCouncil(v.ChainKv, 0, genesisCouncil.List())
+		writeCouncil(v.councils, 0, genesisCouncil.List())
 	}
 
 	// Ensure mandatory schema lowestScannedCheckpointInterval
@@ -120,9 +122,9 @@ func (v *ValsetModule) initSchema() error {
 		logger.Info("ValsetModule migrate latest interval", "currentNum", currentNum, "snapshotNum", snapshotNum)
 		if currentNum > 0 {
 			// getCouncilFromIstanbulSnapshot() should have scanned until snapshotNum+1.
-			writeLowestScannedVoteNum(v.ChainKv, snapshotNum+1)
+			writeLowestScannedVoteNum(v.lowestScanned, snapshotNum+1)
 		} else {
-			writeLowestScannedVoteNum(v.ChainKv, 0)
+			writeLowestScannedVoteNum(v.lowestScanned, 0)
 		}
 		v.lowestScannedVoteNumCache = nil
 	}
@@ -186,7 +188,7 @@ func (v *ValsetModule) migrate() {
 			logger.Info("ValsetModule migrate", "targetNum", targetNum, "snapshotNum", snapshotNum)
 		}
 		// getCouncilFromIstanbulSnapshot() should have scanned until snapshotNum+1.
-		writeLowestScannedVoteNum(v.ChainKv, snapshotNum+1)
+		writeLowestScannedVoteNum(v.lowestScanned, snapshotNum+1)
 		v.lowestScannedVoteNumCache = nil
 		targetNum = snapshotNum
 	}
@@ -194,7 +196,7 @@ func (v *ValsetModule) migrate() {
 	if targetNum == 0 {
 		logger.Info("ValsetModule migrate complete")
 		// Now the migration is complete.
-		writeLowestScannedVoteNum(v.ChainKv, 0)
+		writeLowestScannedVoteNum(v.lowestScanned, 0)
 		v.lowestScannedVoteNumCache = nil
 	}
 }

@@ -27,11 +27,11 @@ import (
 )
 
 func TestCheckpointRoundTrip_PreservesZeroFailureCandidates(t *testing.T) {
-	db := database.NewMemDB()
+	tb := openTables(database.NewMemoryDBManager())
 	cp := testCheckpointInterval
 	P1, C1, C2 := numToAddr(1), numToAddr(10), numToAddr(11)
 
-	WriteCheckpoint(db, cp,
+	WriteCheckpoint(tb.checkpoints, cp,
 		map[common.Address]uint64{P1: 1},
 		vrank.CPMatrix{
 			C1: {P1: 2},
@@ -39,8 +39,8 @@ func TestCheckpointRoundTrip_PreservesZeroFailureCandidates(t *testing.T) {
 		},
 	)
 
-	pfs := ReadCheckpointPFS(db, cp)
-	cpMatrix := ReadCheckpointCPMatrix(db, cp)
+	pfs := ReadCheckpointPFS(tb.checkpoints, cp)
+	cpMatrix := ReadCheckpointCPMatrix(tb.checkpoints, cp)
 	require.NotNil(t, pfs)
 	require.NotNil(t, cpMatrix)
 	assert.Equal(t, uint64(1), pfs[P1])
@@ -48,4 +48,19 @@ func TestCheckpointRoundTrip_PreservesZeroFailureCandidates(t *testing.T) {
 	assert.Contains(t, cpMatrix, C2)
 	assert.Equal(t, uint64(2), cpMatrix[C1][P1])
 	assert.Equal(t, uint64(0), cpMatrix[C2][P1])
+}
+
+func TestSchemaKeys(t *testing.T) {
+	db := database.NewMemoryDBManager()
+	tb := openTables(db)
+	WriteCheckpoint(tb.checkpoints, 64, map[common.Address]uint64{numToAddr(1): 1}, vrank.CPMatrix{})
+	WriteLastCheckpoint(tb.lastCheckpoint, 64)
+
+	// stored under the keys from before the tables
+	ok, err := db.GetMiscDB().Has(append([]byte("vrankCheckpoint"), common.Int64ToByteBigEndian(64)...))
+	require.NoError(t, err)
+	assert.True(t, ok)
+	b, err := db.GetMiscDB().Get([]byte("vrankLastCheckpoint"))
+	require.NoError(t, err)
+	assert.Equal(t, common.Int64ToByteBigEndian(64), b)
 }

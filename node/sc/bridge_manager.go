@@ -88,7 +88,7 @@ type BridgeJournal struct {
 
 type BridgeInfo struct {
 	subBridge *SubBridge
-	bridgeDB  database.DBManager
+	bridgeDB  database.Tables
 
 	counterpartBackend Backend
 	address            common.Address

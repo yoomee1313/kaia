@@ -23,396 +23,294 @@ import (
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/storage/database"
-	"github.com/rcrowley/go-metrics"
 )
 
-// The state trie migration copies the live state trie of a block into a new
-// state trie database. Meanwhile the state trie is written to both databases
-// and read from the new one first; at the end the new database replaces the
-// old one.
-
+// The state trie migration copies the live state trie into the migrating
+// tables. Meanwhile the state tables are written to both and read from the
+// migrating tables first; at the end the migrating tables replace the state
+// tables.
 var (
-	preimagePrefix = []byte("secure-key-") // preimagePrefix + hash -> preimage
-
-	preimageCounter    = metrics.NewRegisteredCounter("db/preimage/total", nil)
-	preimageHitCounter = metrics.NewRegisteredCounter("db/preimage/hits", nil)
-
-	migrationStatusKey = []byte("migrationStatus")
+	stateIDs     = []database.TableID{database.TrieNodes, database.Codes, database.LegacyCodes, database.Preimages}
+	migratingIDs = []database.TableID{database.MigratingTrieNodes, database.MigratingCodes, database.MigratingLegacyCodes, database.MigratingPreimages}
+	migratingOf  = map[database.TableID]database.TableID{
+		database.TrieNodes:   database.MigratingTrieNodes,
+		database.Codes:       database.MigratingCodes,
+		database.LegacyCodes: database.MigratingLegacyCodes,
+		database.Preimages:   database.MigratingPreimages,
+	}
 )
 
-// preimageKey = preimagePrefix + hash
-func preimageKey(hash common.Hash) []byte {
-	return append(preimagePrefix, hash.Bytes()...)
-}
-
-// TrieNodeKey = if Legacy, hash32. Otherwise, exthash
-func TrieNodeKey(hash common.ExtHash) []byte {
-	if hash.IsZeroExtended() {
-		return hash.Unextend().Bytes()
-	} else {
-		return hash.Bytes()
-	}
-}
-
-// migration is the state trie migration of a database, shared by its users.
+// migration is the state trie migration of one database, shared by its users.
 type migration struct {
-	lock     sync.RWMutex
+	mu       sync.RWMutex
 	on       bool
-	blockNum uint64
+	blockNum uint64 // the block whose state is migrated
 }
 
 type migrationKey struct{}
 
-// migrationOf returns the state trie migration of dbm.
-func migrationOf(dbm database.DBManager) *migration {
-	return dbm.Attach(migrationKey{}, func() any { return newMigration(dbm) }).(*migration)
-}
-
-// newMigration reads the state trie migration status of dbm, as it is opened.
-func newMigration(dbm database.DBManager) *migration {
-	m := &migration{}
-	if dbm.GetDBConfig().SingleDB {
-		return m
-	}
-	if migrationBlockNum := readMigrationStatus(dbm); migrationBlockNum > 0 {
-		mdb := dbm.Table(database.StateTrieMigrationDB)
-		if mdb == nil {
-			logger.Error("Failed to load StateTrieMigrationDB database", "migrationBlockNumber", migrationBlockNum)
-		} else {
-			m.on = true
-			m.blockNum = migrationBlockNum
+// migrationOf returns the migration of db, read from database.StateTrieMigration
+// on the first call.
+func migrationOf(db database.Tables) *migration {
+	return db.Attach(migrationKey{}, func() any {
+		m := &migration{}
+		if b, err := db.Table(database.StateTrieMigration).Get(nil); err == nil && len(b) == 8 {
+			m.blockNum = binary.BigEndian.Uint64(b)
+			m.on = m.blockNum > 0
 		}
-	}
-	return m
+		return m
+	}).(*migration)
 }
 
-// NewBatch returns a batch of the state trie table of db, which writes to the
-// new state trie database too during the state trie migration.
-func NewBatch(dbm database.DBManager) database.Batch {
-	m := migrationOf(dbm)
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	if m.on {
-		newDBBatch := dbm.Table(database.StateTrieMigrationDB).NewBatch()
-		oldDBBatch := dbm.Table(database.StateTrieDB).NewBatch()
-		return newStateTrieDBBatch([]database.Batch{oldDBBatch, newDBBatch})
+func (m *migration) setStatus(db database.Tables, blockNum uint64) {
+	if err := db.Table(database.StateTrieMigration).Put(nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
+		logger.Crit("Failed to set state trie migration status", "err", err)
 	}
-	return dbm.Table(database.StateTrieDB).NewBatch()
+	m.on, m.blockNum = blockNum > 0, blockNum
+}
+
+// MigrationStatus returns the block whose state is migrated, and false if no
+// state trie migration is in progress.
+func (db *Database) MigrationStatus() (uint64, bool) {
+	m := migrationOf(db.diskDB)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.blockNum, m.on
 }
 
 // InMigration returns whether the state trie migration is in progress.
 func (db *Database) InMigration() bool {
-	return inMigration(db.diskDB)
+	_, ok := db.MigrationStatus()
+	return ok
 }
 
 // MigrationBlockNumber returns the block whose state is migrated.
 func (db *Database) MigrationBlockNumber() uint64 {
-	return migrationBlockNumber(db.diskDB)
+	n, _ := db.MigrationStatus()
+	return n
 }
 
-// CreateMigrationDBAndSetStatus creates the new state trie database and starts
-// the state trie migration of the state of block blockNum.
-func (db *Database) CreateMigrationDBAndSetStatus(blockNum uint64) error {
-	if db.InMigration() {
-		logger.Warn("Failed to set a new state trie migration db. Already in migration")
+// StartMigration starts the state trie migration of the state at blockNum.
+func (db *Database) StartMigration(blockNum uint64) error {
+	m := migrationOf(db.diskDB)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.on {
 		return errors.New("already in migration")
 	}
+	// Start from empty migrating tables; this fails for a single database.
+	if _, err := db.diskDB.Truncate(migratingIDs...); err != nil {
+		return err
+	}
+	m.setStatus(db.diskDB, blockNum)
+	return nil
+}
+
+// FinishMigration ends the state trie migration. If succeed, the migrating
+// tables replace the state tables; otherwise they are dropped. The channel
+// closes when the dropped data is removed.
+func (db *Database) FinishMigration(succeed bool) chan struct{} {
 	m := migrationOf(db.diskDB)
-	return db.diskDB.CreateMigrationDBAndSetStatus(blockNum, &m.lock, func() { writeMigrationStatus(db.diskDB, blockNum) })
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var (
+		done chan struct{}
+		err  error
+	)
+	if succeed {
+		done, err = db.diskDB.Replace(stateIDs, migratingIDs)
+	} else {
+		done, err = db.diskDB.Truncate(migratingIDs...)
+	}
+	if err != nil {
+		logger.Error("Failed to finish the state trie migration", "succeed", succeed, "err", err)
+		done = make(chan struct{})
+		close(done)
+	}
+	m.setStatus(db.diskDB, 0)
+	return done
 }
 
-// FinishStateMigration ends the state trie migration: if succeed, the new
-// state trie database replaces the old one, otherwise it is dropped. It
-// returns a channel that closes when the dropped database is removed.
-func (db *Database) FinishStateMigration(succeed bool) chan struct{} {
-	m := migrationOf(db.diskDB)
-	return db.diskDB.FinishStateMigration(succeed, &m.lock, func() { writeMigrationStatus(db.diskDB, 0) })
+// stateTable returns table id of the state, which follows the state trie
+// migration. The other tables are returned as they are.
+func stateTable(db database.Tables, id database.TableID) database.Database {
+	next, ok := migratingOf[id]
+	if !ok {
+		return db.Table(id)
+	}
+	return &migratedTable{m: migrationOf(db), cur: db.Table(id), next: db.Table(next)}
 }
 
-// HasTrieNode reports whether the trie node of hash is on disk.
-func (db *Database) HasTrieNode(hash common.ExtHash) (bool, error) {
-	return hasTrieNode(db.diskDB, hash)
+// stateTablesBatch returns a batch of the state tables ids, which follows the
+// state trie migration.
+func stateTablesBatch(db database.Tables, ids ...database.TableID) database.TablesBatch {
+	m := migrationOf(db)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cur := db.NewTablesBatch(ids...)
+	if !m.on {
+		return cur
+	}
+	next := make([]database.TableID, len(ids))
+	for i, id := range ids {
+		next[i] = migratingOf[id]
+	}
+	return &migratedTablesBatch{cur: cur, next: db.NewTablesBatch(next...)}
 }
 
-// ReadTrieNode reads the trie node of hash from disk.
-func (db *Database) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
-	return readTrieNode(db.diskDB, hash)
+// migratedTable is a state table during the state trie migration: writes go to
+// both tables and reads try the migrating one first.
+type migratedTable struct {
+	m         *migration
+	cur, next database.Database
 }
 
-// WriteTrieNode writes the trie node of hash to disk.
-func (db *Database) WriteTrieNode(hash common.ExtHash, node []byte) {
-	writeTrieNode(db.diskDB, hash, node)
-}
-
-// ReadPreimage retrieves a single preimage of the provided hash from disk.
-func (db *Database) ReadPreimage(hash common.Hash) []byte {
-	return readPreimage(db.diskDB, hash)
-}
-
-// WritePreimages writes the provided set of preimages to disk. `number` is
-// the current block number, and is used for debug messages only.
-func (db *Database) WritePreimages(number uint64, preimages map[common.Hash][]byte) {
-	writePreimages(db.diskDB, number, preimages)
-}
-
-// WriteCode writes the provided contract code to disk.
-func (db *Database) WriteCode(hash common.Hash, code []byte) {
-	writeCode(db.diskDB, hash, code)
-}
-
-func readTrieNode(dbm database.DBManager, hash common.ExtHash) ([]byte, error) {
-	m := migrationOf(dbm)
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	if m.on {
-		if val, err := readTrieNodeFromNew(dbm, hash); err == nil {
-			return val, nil
-		} else if err != database.ErrDataNotFound {
+func (t *migratedTable) Get(key []byte) ([]byte, error) {
+	t.m.mu.RLock()
+	defer t.m.mu.RUnlock()
+	if t.m.on {
+		v, err := t.next.Get(key)
+		if err == nil {
+			return v, nil
+		}
+		if !database.IsNotFound(err) {
 			// TODO-Kaia-Database Need to be properly handled
-			logger.Error("Unexpected error while reading cached trie node from state migration database", "err", err)
+			logger.Error("Unexpected error while reading from the state migration database", "err", err)
 		}
 	}
-	val, err := readTrieNodeFromOld(dbm, hash)
-	if err != nil && err != database.ErrDataNotFound {
-		// TODO-Kaia-Database Need to be properly handled
-		logger.Error("Unexpected error while reading cached trie node", "err", err)
-	}
-	return val, err
+	return t.cur.Get(key)
 }
 
-func hasTrieNode(dbm database.DBManager, hash common.ExtHash) (bool, error) {
-	val, err := readTrieNode(dbm, hash)
-	if val == nil || err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
-}
-
-// hasCodeWithPrefix checks if the contract code corresponding to the
-// provided code hash is present in the db. This function will only check
-// presence using the prefix-scheme.
-func hasCodeWithPrefix(dbm database.DBManager, hash common.Hash) bool {
-	db := dbm.Table(database.StateTrieDB)
-	ok, _ := db.Has(codeKey(hash))
-	return ok
-}
-
-// readPreimage retrieves a single preimage of the provided hash.
-func readPreimage(dbm database.DBManager, hash common.Hash) []byte {
-	m := migrationOf(dbm)
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	if m.on {
-		if val, err := dbm.Table(database.StateTrieMigrationDB).Get(preimageKey(hash)); err == nil {
-			return val
+func (t *migratedTable) Has(key []byte) (bool, error) {
+	t.m.mu.RLock()
+	defer t.m.mu.RUnlock()
+	if t.m.on {
+		if ok, _ := t.next.Has(key); ok {
+			return true, nil
 		}
 	}
-	return readPreimageFromOld(dbm, hash)
+	return t.cur.Has(key)
 }
 
-func readTrieNodeFromNew(dbm database.DBManager, hash common.ExtHash) ([]byte, error) {
-	return dbm.Table(database.StateTrieMigrationDB).Get(TrieNodeKey(hash))
-}
-
-func hasTrieNodeFromNew(dbm database.DBManager, hash common.ExtHash) (bool, error) {
-	val, err := readTrieNodeFromNew(dbm, hash)
-	if val == nil || err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
-}
-
-// ReadPreimage retrieves a single preimage of the provided hash.
-func readPreimageFromNew(dbm database.DBManager, hash common.Hash) []byte {
-	data, _ := dbm.Table(database.StateTrieMigrationDB).Get(preimageKey(hash))
-	return data
-}
-
-func readTrieNodeFromOld(dbm database.DBManager, hash common.ExtHash) ([]byte, error) {
-	db := dbm.Table(database.StateTrieDB)
-	return db.Get(TrieNodeKey(hash))
-}
-
-func hasTrieNodeFromOld(dbm database.DBManager, hash common.ExtHash) (bool, error) {
-	val, err := readTrieNodeFromOld(dbm, hash)
-	if val == nil || err != nil {
-		return false, err
-	} else {
-		return true, nil
-	}
-}
-
-// ReadPreimage retrieves a single preimage of the provided hash.
-func readPreimageFromOld(dbm database.DBManager, hash common.Hash) []byte {
-	db := dbm.Table(database.StateTrieDB)
-	data, _ := db.Get(preimageKey(hash))
-	return data
-}
-
-func writeTrieNode(dbm database.DBManager, hash common.ExtHash, node []byte) {
-	m := migrationOf(dbm)
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	if m.on {
-		if err := dbm.Table(database.StateTrieMigrationDB).Put(TrieNodeKey(hash), node); err != nil {
-			logger.Crit("Failed to store trie node", "err", err)
+func (t *migratedTable) Put(key, value []byte) error {
+	t.m.mu.RLock()
+	defer t.m.mu.RUnlock()
+	if t.m.on {
+		if err := t.next.Put(key, value); err != nil {
+			return err
 		}
 	}
-	if err := dbm.Table(database.StateTrieDB).Put(TrieNodeKey(hash), node); err != nil {
-		logger.Crit("Failed to store trie node", "err", err)
-	}
+	return t.cur.Put(key, value)
 }
 
-// writePreimages writes the provided set of preimages to the database. `number` is the
-// current block number, and is used for debug messages only.
-func writePreimages(dbm database.DBManager, number uint64, preimages map[common.Hash][]byte) {
-	batch := NewBatch(dbm)
-	defer batch.Release()
-	for hash, preimage := range preimages {
-		if err := batch.Put(preimageKey(hash), preimage); err != nil {
-			logger.Crit("Failed to store trie preimage", "err", err)
-		}
-		if _, err := database.WriteBatchesOverThreshold(batch); err != nil {
-			logger.Crit("Failed to store trie preimage", "err", err)
+func (t *migratedTable) Delete(key []byte) error {
+	t.m.mu.RLock()
+	defer t.m.mu.RUnlock()
+	if t.m.on {
+		if err := t.next.Delete(key); err != nil {
+			return err
 		}
 	}
-	if err := batch.Write(); err != nil {
-		logger.Crit("Failed to batch write trie preimage", "err", err, "blockNumber", number)
+	return t.cur.Delete(key)
+}
+
+func (t *migratedTable) NewBatch() database.Batch {
+	t.m.mu.RLock()
+	defer t.m.mu.RUnlock()
+	if !t.m.on {
+		return t.cur.NewBatch()
 	}
-	preimageCounter.Inc(int64(len(preimages)))
-	preimageHitCounter.Inc(int64(len(preimages)))
+	return &migratedBatch{cur: t.cur.NewBatch(), next: t.next.NewBatch()}
 }
 
-// writeCode writes the provided contract code database.
-func writeCode(dbm database.DBManager, hash common.Hash, code []byte) {
-	m := migrationOf(dbm)
-	m.lock.RLock()
-	defer m.lock.RUnlock()
+// NewIterator iterates over the current table, which has all the keys.
+func (t *migratedTable) NewIterator(prefix, start []byte) database.Iterator {
+	return t.cur.NewIterator(prefix, start)
+}
 
-	dbs := make([]database.Database, 0, 2)
-	if m.on {
-		dbs = append(dbs, dbm.Table(database.StateTrieMigrationDB))
+// migratedBatch writes a batch of a state table to both tables.
+type migratedBatch struct {
+	cur, next database.Batch
+}
+
+func (b *migratedBatch) Put(key, value []byte) error {
+	if err := b.next.Put(key, value); err != nil {
+		return err
 	}
-	dbs = append(dbs, dbm.Table(database.StateTrieDB))
-	for _, db := range dbs {
-		if err := db.Put(codeKey(hash), code); err != nil {
-			logger.Crit("Failed to store contract code", "err", err)
-		}
+	return b.cur.Put(key, value)
+}
+
+func (b *migratedBatch) Delete(key []byte) error {
+	if err := b.next.Delete(key); err != nil {
+		return err
 	}
+	return b.cur.Delete(key)
 }
 
-func inMigration(dbm database.DBManager) bool {
-	m := migrationOf(dbm)
-	m.lock.RLock()
-	defer m.lock.RUnlock()
+// ValueSize is the larger size, to write both batches when either exceeds the
+// limit.
+func (b *migratedBatch) ValueSize() int { return max(b.cur.ValueSize(), b.next.ValueSize()) }
 
-	return m.on
-}
-
-func migrationBlockNumber(dbm database.DBManager) uint64 {
-	m := migrationOf(dbm)
-	return m.blockNum
-}
-
-func readMigrationStatus(dbm database.DBManager) uint64 {
-	miscDB := dbm.Table(database.MiscDB)
-
-	enc, _ := miscDB.Get(migrationStatusKey)
-	if len(enc) != 8 {
-		return 0
-	}
-
-	blockNum := binary.BigEndian.Uint64(enc)
-	return blockNum
-}
-
-func writeMigrationStatus(dbm database.DBManager, blockNum uint64) {
-	m := migrationOf(dbm)
-	miscDB := dbm.Table(database.MiscDB)
-	if err := miscDB.Put(migrationStatusKey, common.Int64ToByteBigEndian(blockNum)); err != nil {
-		logger.Crit("Failed to set state trie migration status", "err", err)
-	}
-
-	if blockNum == 0 {
-		m.on = false
-		return
-	}
-
-	m.on, m.blockNum = true, blockNum
-}
-
-type stateTrieDBBatch struct {
-	batches []database.Batch
-}
-
-func newStateTrieDBBatch(batches []database.Batch) database.Batch {
-	return &stateTrieDBBatch{batches: batches}
-}
-
-func (stdBatch *stateTrieDBBatch) Put(key []byte, value []byte) error {
-	var errResult error
-	for _, batch := range stdBatch.batches {
-		if err := batch.Put(key, value); err != nil {
-			errResult = err
-		}
-	}
-	return errResult
-}
-
-func (stdBatch *stateTrieDBBatch) Delete(key []byte) error {
-	var errResult error
-	for _, batch := range stdBatch.batches {
-		if err := batch.Delete(key); err != nil {
-			errResult = err
-		}
-	}
-	return errResult
-}
-
-// ValueSize is called to determine whether to write batches when it exceeds
-// certain limit. stdBatch returns the largest size of its batches to
-// write all batches at once when one of batch exceeds the limit.
-func (stdBatch *stateTrieDBBatch) ValueSize() int {
-	maxSize := 0
-	for _, batch := range stdBatch.batches {
-		if batch.ValueSize() > maxSize {
-			maxSize = batch.ValueSize()
-		}
-	}
-
-	return maxSize
-}
-
-// Write passes the list of batch to WriteBatchesParallel for writing batches.
-func (stdBatch *stateTrieDBBatch) Write() error {
-	_, err := database.WriteBatchesParallel(stdBatch.batches...)
+func (b *migratedBatch) Write() error {
+	_, err := database.WriteBatchesParallel(b.cur, b.next)
 	return err
 }
 
-func (stdBatch *stateTrieDBBatch) Reset() {
-	for _, batch := range stdBatch.batches {
-		batch.Reset()
-	}
+func (b *migratedBatch) Reset() {
+	b.cur.Reset()
+	b.next.Reset()
 }
 
-func (stdBatch *stateTrieDBBatch) Release() {
-	for _, batch := range stdBatch.batches {
-		batch.Release()
-	}
+func (b *migratedBatch) Release() {
+	b.cur.Release()
+	b.next.Release()
 }
 
-func (stdBatch *stateTrieDBBatch) Replay(w database.KeyValueWriter) error {
-	var errResult error
-	for _, batch := range stdBatch.batches {
-		if err := batch.Replay(w); err != nil {
-			errResult = err
-		}
+func (b *migratedBatch) Replay(w database.KeyValueWriter) error {
+	return b.cur.Replay(w)
+}
+
+// migratedTablesBatch writes a batch of state tables to both directories.
+type migratedTablesBatch struct {
+	cur, next database.TablesBatch
+}
+
+func (b *migratedTablesBatch) Table(id database.TableID) database.KeyValueWriter {
+	return &bothWriter{cur: b.cur.Table(id), next: b.next.Table(migratingOf[id])}
+}
+
+func (b *migratedTablesBatch) ValueSize() int { return max(b.cur.ValueSize(), b.next.ValueSize()) }
+
+func (b *migratedTablesBatch) Write() error {
+	_, err := database.WriteBatchesParallel(b.cur, b.next)
+	return err
+}
+
+func (b *migratedTablesBatch) Reset() {
+	b.cur.Reset()
+	b.next.Reset()
+}
+
+func (b *migratedTablesBatch) Release() {
+	b.cur.Release()
+	b.next.Release()
+}
+
+type bothWriter struct {
+	cur, next database.KeyValueWriter
+}
+
+func (w *bothWriter) Put(key, value []byte) error {
+	if err := w.next.Put(key, value); err != nil {
+		return err
 	}
-	return errResult
+	return w.cur.Put(key, value)
+}
+
+func (w *bothWriter) Delete(key []byte) error {
+	if err := w.next.Delete(key); err != nil {
+		return err
+	}
+	return w.cur.Delete(key)
 }

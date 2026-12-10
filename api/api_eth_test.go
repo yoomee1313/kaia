@@ -1106,9 +1106,9 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 		proofDB := database.NewMemoryDBManager()
 		for _, node := range proof {
 			enc := hexutil.MustDecode(node)
-			proofDB.WriteMerkleProof(crypto.Keccak256(enc), enc)
+			statedb.NewDatabase(proofDB).WriteTrieNode(common.BytesToHash(crypto.Keccak256(enc)).ExtendZero(), enc)
 		}
-		got, err, _ := statedb.VerifyProof(root, key, proofDB)
+		got, err, _ := statedb.VerifyProof(root, key, statedb.NewProofDB(proofDB))
 		require.NoError(t, err)
 		return got
 	}
@@ -1118,10 +1118,11 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 			mockCtrl, mockBackend, api := testInitForEthApi(t)
 			defer mockCtrl.Finish()
 
-			db := state.NewDatabase(database.NewMemoryDBManager())
+			dbm := database.NewMemoryDBManager()
 			if pruning {
-				db.TrieDB().WritePruningEnabled()
+				statedb.NewDatabase(dbm).WritePruningEnabled()
 			}
+			db := state.NewDatabase(dbm)
 			stateDB, err := state.New(common.Hash{}, db, nil, nil)
 			require.NoError(t, err)
 			stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})

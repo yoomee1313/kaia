@@ -91,7 +91,7 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	if err := sdb.TrieDB().Commit(root, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	sdb.deleteCode(crypto.Keccak256Hash(code))
+	statedb.NewDatabase(memDBManager).DeleteCode(crypto.Keccak256Hash(code))
 
 	// A fresh database bypasses the code cache that served the commit.
 	state, err = New(root, NewDatabase(memDBManager), nil, nil)
@@ -327,15 +327,15 @@ func TestCopiedEIP7702(t *testing.T) {
 // Test that invalid pruning options are prohibited.
 func TestPruningOptions(t *testing.T) {
 	opens := func(pruning bool, pruningNum bool) bool {
-		sdb := NewDatabase(database.NewMemoryDBManager())
+		dbm := database.NewMemoryDBManager()
 		opts := &statedb.TrieOpts{}
 		if pruning {
-			sdb.TrieDB().WritePruningEnabled()
+			statedb.NewDatabase(dbm).WritePruningEnabled()
 		}
 		if pruningNum {
 			opts.PruningBlockNumber = 1
 		}
-		_, err := New(common.Hash{}, sdb, nil, opts)
+		_, err := New(common.Hash{}, NewDatabase(dbm), nil, opts)
 		return err == nil
 	}
 
@@ -375,8 +375,10 @@ func TestPruningRoot(t *testing.T) {
 	assert.True(t, storageRoot.IsZeroExtended())
 
 	// When pruning is enabled, storage root is nonzero-extended.
-	db = NewDatabase(database.NewMemoryDBManager())
-	db.TrieDB().WritePruningEnabled()
+	dbm = database.NewMemoryDBManager()
+	statedb.NewDatabase(dbm).WritePruningEnabled()
+
+	db = NewDatabase(dbm)
 	root = makeState(db)
 	stateDB, _ = New(root, db, nil, nil) // Reopen trie to check the account stored in disk.
 	storageRoot, _ = stateDB.GetContractStorageRoot(addr)

@@ -71,11 +71,11 @@ type journalStorage struct {
 }
 
 // loadAndParseJournal tries to parse the snapshot journal in latest format.
-func loadAndParseJournal(db database.DBManager, base *diskLayer) (snapshot, journalGenerator, error) {
+func loadAndParseJournal(db database.Tables, base *diskLayer) (snapshot, journalGenerator, error) {
 	// Retrieve the disk layer generator. It must exist, no matter the
 	// snapshot is fully generated or not. Otherwise the entire disk
 	// layer is invalid.
-	generatorBlob := readSnapshotGenerator(db)
+	generatorBlob := readGenerator(openTables(db).generator)
 	if len(generatorBlob) == 0 {
 		return nil, journalGenerator{}, errors.New("missing snapshot generator")
 	}
@@ -89,7 +89,7 @@ func loadAndParseJournal(db database.DBManager, base *diskLayer) (snapshot, jour
 	// So if there is no journal, or the journal is invalid(e.g. the journal
 	// is not matched with disk layer; or the it's the legacy-format journal,
 	// etc.), we just discard all diffs and try to recover them later.
-	journal := readSnapshotJournal(db)
+	journal := readJournal(openTables(db).journal)
 	if len(journal) == 0 {
 		logger.Warn("Loaded snapshot journal", "diskroot", base.root, "diffs", "missing")
 		return base, generator, nil
@@ -130,15 +130,15 @@ func loadAndParseJournal(db database.DBManager, base *diskLayer) (snapshot, jour
 }
 
 // loadSnapshot loads a pre-existing state snapshot backed by a key-value store.
-func loadSnapshot(diskdb database.DBManager, triedb *statedb.Database, cache int, root common.Hash, recovery bool) (snapshot, bool, error) {
+func loadSnapshot(diskdb database.Tables, triedb *statedb.Database, cache int, root common.Hash, recovery bool) (snapshot, bool, error) {
 	// If snapshotting is disabled (initial sync in progress), don't do anything,
 	// wait for the chain to permit us to do something meaningful
-	if readSnapshotDisabled(diskdb) {
+	if readDisabled(openTables(diskdb).disabled) {
 		return nil, true, nil
 	}
 	// Retrieve the block number and hash of the snapshot, failing if no snapshot
 	// is present in the database (or crashed mid-update).
-	baseRoot := readSnapshotRoot(diskdb)
+	baseRoot := readRoot(openTables(diskdb).root)
 	if baseRoot == (common.Hash{}) {
 		return nil, false, errors.New("missing or corrupted snapshot")
 	}
@@ -271,7 +271,7 @@ func (dl *diskLayer) Journal(buffer *bytes.Buffer) (common.Hash, error) {
 		return common.Hash{}, ErrSnapshotStale
 	}
 	// Ensure the generator stats is written even if none was ran this cycle
-	journalProgress(dl.diskdb.Table(database.SnapshotDB), dl.genMarker, stats)
+	journalProgress(openTables(dl.diskdb).generator, dl.genMarker, stats)
 
 	logger.Debug("Journalled disk layer", "root", dl.root)
 	return dl.root, nil

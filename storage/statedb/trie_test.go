@@ -130,7 +130,7 @@ func testMissingNode(t *testing.T, memonly bool) {
 	if memonly {
 		delete(triedb.nodes, hash)
 	} else {
-		deleteTrieNode(dbm, hash)
+		NewDatabase(dbm).DeleteTrieNode(hash)
 	}
 
 	trie, _ = NewTrie(root, triedb, nil)
@@ -329,7 +329,7 @@ func TestStorageTrie(t *testing.T) {
 	newStorageTrie := func(pruning bool) *Trie {
 		dbm := database.NewMemoryDBManager()
 		if pruning {
-			writePruningEnabled(dbm)
+			NewDatabase(dbm).WritePruningEnabled()
 		}
 		db := NewDatabase(dbm)
 		trie, _ := NewStorageTrie(common.ExtHash{}, db, nil)
@@ -358,9 +358,9 @@ func TestStorageTrie(t *testing.T) {
 
 func TestPruningByUpdate(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	writePruningEnabled(dbm)
+	NewDatabase(dbm).WritePruningEnabled()
 	db := NewDatabase(dbm)
-	hasnode := func(hash common.ExtHash) bool { ok, _ := hasTrieNode(dbm, hash); return ok }
+	hasnode := func(hash common.ExtHash) bool { ok, _ := NewDatabase(dbm).HasTrieNode(hash); return ok }
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 
 	trie, _ := NewTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
@@ -394,20 +394,20 @@ func TestPruningByUpdate(t *testing.T) {
 		{Number: 1, Hash: nodehash1},
 		{Number: 1, Hash: nodehash2},
 	}
-	marks := readPruningMarks(dbm, 0, 0)
+	marks := NewDatabase(dbm).ReadPruningMarks(0, 0)
 	assert.Equal(t, expectedMarks, marks)
 
 	// The nodes are deleted
-	pruneTrieNodes(dbm, marks)
+	NewDatabase(dbm).PruneTrieNodes(marks)
 	assert.False(t, hasnode(nodehash1))
 	assert.False(t, hasnode(nodehash2))
 }
 
 func TestPruningByDelete(t *testing.T) {
 	dbm := database.NewMemoryDBManager()
-	writePruningEnabled(dbm)
+	NewDatabase(dbm).WritePruningEnabled()
 	db := NewDatabase(dbm)
-	hasnode := func(hash common.ExtHash) bool { ok, _ := hasTrieNode(dbm, hash); return ok }
+	hasnode := func(hash common.ExtHash) bool { ok, _ := NewDatabase(dbm).HasTrieNode(hash); return ok }
 	common.ResetExtHashCounterForTest(0xccccddddeeee00)
 
 	trie, _ := NewTrie(common.Hash{}, db, &TrieOpts{PruningBlockNumber: 1})
@@ -441,11 +441,11 @@ func TestPruningByDelete(t *testing.T) {
 		{Number: 1, Hash: nodehash1},
 		{Number: 1, Hash: nodehash2},
 	}
-	marks := readPruningMarks(dbm, 0, 0)
+	marks := NewDatabase(dbm).ReadPruningMarks(0, 0)
 	assert.Equal(t, expectedMarks, marks)
 
 	// The nodes are deleted
-	pruneTrieNodes(dbm, marks)
+	NewDatabase(dbm).PruneTrieNodes(marks)
 	assert.False(t, hasnode(nodehash1))
 	assert.False(t, hasnode(nodehash2))
 }
@@ -590,7 +590,7 @@ func benchGet(b *testing.B, commit bool) {
 		trie, _ = NewTrie(common.Hash{}, tmpdb, nil)
 
 		defer os.RemoveAll(dbDir)
-		defer tmpdb.diskDB.Close()
+		defer tmpdb.diskDB.(database.DBManager).Close()
 	}
 
 	k := make([]byte, 32)

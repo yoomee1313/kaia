@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/common/bitutil"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
@@ -81,5 +82,16 @@ func TestDBManager_BloomBits(t *testing.T) {
 			t.Fatal("Failed to read bloom bits", "err", err)
 		}
 		assert.Equal(t, schemaHash2[:], sh)
+
+		// the bits of a bit set in no block compress to nothing
+		writeBloomBits(dbm, schemaHash1[:], bitutil.CompressBytes(make([]byte, 512)))
+
+		sh, err = readBloomBits(dbm, schemaHash1[:])
+		if err != nil {
+			t.Fatal("Failed to read bloom bits", "err", err)
+		}
+		bits, err := bitutil.DecompressBytes(sh, 512)
+		assert.NoError(t, err)
+		assert.Equal(t, make([]byte, 512), bits)
 	}
 }

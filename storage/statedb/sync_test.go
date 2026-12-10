@@ -173,7 +173,7 @@ func TestTrieSyncExistCacheSeparatesNodesAndCode(t *testing.T) {
 			}
 			sync := NewTrieSync(types.EmptyRootHash, dbm, nil, nil, cache)
 			test.populate(sync)
-			if _, err := sync.Commit(dbm.GetMemDB().NewBatch()); err != nil {
+			if _, err := sync.Commit(NewDatabase(dbm).NewBatch()); err != nil {
 				t.Fatal(err)
 			}
 			test.schedule(sync)
@@ -191,7 +191,7 @@ func TestIterativeSyncBatched(t *testing.T)          { testIterativeTrieSync(t, 
 func TestIterativeSyncIndividualByPath(t *testing.T) { testIterativeTrieSync(t, 1, true) }
 func TestIterativeSyncBatchedByPath(t *testing.T)    { testIterativeTrieSync(t, 100, true) }
 
-func trieSyncLoop(t *testing.T, count int, srcTrie *SecureTrie, sched *TrieSync, srcDB *Database, diskDB database.Database, bypath bool) {
+func trieSyncLoop(t *testing.T, count int, srcTrie *SecureTrie, sched *TrieSync, srcDB *Database, diskDB database.DBManager, bypath bool) {
 	nodes, paths, codes := sched.Missing(count)
 	var (
 		hashQueue []common.Hash
@@ -224,7 +224,7 @@ func trieSyncLoop(t *testing.T, count int, srcTrie *SecureTrie, sched *TrieSync,
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := diskDB.NewBatch()
+		batch := NewDatabase(diskDB).NewBatch()
 		if index, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data #%d: %v", index, err)
 		}
@@ -247,11 +247,10 @@ func testIterativeTrieSync(t *testing.T, count int, bypath bool) {
 	// test with bloom filter
 	{
 		memDBManager := database.NewMemoryDBManager()
-		diskdb := memDBManager.GetMemDB()
 		triedb := NewDatabase(memDBManager)
 		sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, NewSyncBloom(1, memDBManager), nil)
 
-		trieSyncLoop(t, count, srcTrie, sched, srcDb, diskdb, bypath)
+		trieSyncLoop(t, count, srcTrie, sched, srcDb, memDBManager, bypath)
 		// Cross check that the two tries are in sync
 		checkTrieContents(t, triedb, srcTrie.Hash().Bytes(), srcData)
 	}
@@ -259,12 +258,11 @@ func testIterativeTrieSync(t *testing.T, count int, bypath bool) {
 	// test with lru cache
 	{
 		memDBManager := database.NewMemoryDBManager()
-		diskdb := memDBManager.GetMemDB()
 		triedb := NewDatabase(memDBManager)
 		lruCache, _ := lru.New(int(1 * units.MB / common.HashLength))
 		sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, nil, lruCache)
 
-		trieSyncLoop(t, count, srcTrie, sched, srcDb, diskdb, bypath)
+		trieSyncLoop(t, count, srcTrie, sched, srcDb, memDBManager, bypath)
 		// Cross check that the two tries are in sync
 		checkTrieContents(t, triedb, srcTrie.Hash().Bytes(), srcData)
 	}
@@ -272,11 +270,10 @@ func testIterativeTrieSync(t *testing.T, count int, bypath bool) {
 	// test without bloom, lru cache
 	{
 		memDBManager := database.NewMemoryDBManager()
-		diskdb := memDBManager.GetMemDB()
 		triedb := NewDatabase(memDBManager)
 		sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, nil, nil)
 
-		trieSyncLoop(t, count, srcTrie, sched, srcDb, diskdb, bypath)
+		trieSyncLoop(t, count, srcTrie, sched, srcDb, memDBManager, bypath)
 		// Cross check that the two tries are in sync
 		checkTrieContents(t, triedb, srcTrie.Hash().Bytes(), srcData)
 	}
@@ -284,13 +281,12 @@ func testIterativeTrieSync(t *testing.T, count int, bypath bool) {
 	// test with bloom, lru cache
 	{
 		memDBManager := database.NewMemoryDBManager()
-		diskdb := memDBManager.GetMemDB()
 		triedb := NewDatabase(memDBManager)
 		bloom := NewSyncBloom(1, memDBManager)
 		lruCache, _ := lru.New(int(1 * units.MB / common.HashLength))
 		sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, bloom, lruCache)
 
-		trieSyncLoop(t, count, srcTrie, sched, srcDb, diskdb, bypath)
+		trieSyncLoop(t, count, srcTrie, sched, srcDb, memDBManager, bypath)
 		// Cross check that the two tries are in sync
 		checkTrieContents(t, triedb, srcTrie.Hash().Bytes(), srcData)
 	}
@@ -304,7 +300,6 @@ func TestIterativeDelayedTrieSync(t *testing.T) {
 
 	// Create a destination trie and sync with the scheduler
 	memDBManager := database.NewMemoryDBManager()
-	diskdb := memDBManager.GetMemDB()
 	triedb := NewDatabase(memDBManager)
 	sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, NewSyncBloom(1, memDBManager), nil)
 
@@ -325,7 +320,7 @@ func TestIterativeDelayedTrieSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := diskdb.NewBatch()
+		batch := NewDatabase(memDBManager).NewBatch()
 		if index, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data #%d: %v", index, err)
 		}
@@ -349,7 +344,6 @@ func testIterativeRandomTrieSync(t *testing.T, count int) {
 
 	// Create a destination trie and sync with the scheduler
 	memDBManager := database.NewMemoryDBManager()
-	diskdb := memDBManager.GetMemDB()
 	triedb := NewDatabase(memDBManager)
 	sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, NewSyncBloom(1, memDBManager), nil)
 
@@ -374,7 +368,7 @@ func testIterativeRandomTrieSync(t *testing.T, count int) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := diskdb.NewBatch()
+		batch := NewDatabase(memDBManager).NewBatch()
 		if index, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data #%d: %v", index, err)
 		}
@@ -397,7 +391,6 @@ func TestIterativeRandomDelayedTrieSync(t *testing.T) {
 
 	// Create a destination trie and sync with the scheduler
 	memDBManager := database.NewMemoryDBManager()
-	diskdb := memDBManager.GetMemDB()
 	triedb := NewDatabase(memDBManager)
 	sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, NewSyncBloom(1, memDBManager), nil)
 
@@ -426,7 +419,7 @@ func TestIterativeRandomDelayedTrieSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := diskdb.NewBatch()
+		batch := NewDatabase(memDBManager).NewBatch()
 		if index, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data #%d: %v", index, err)
 		}
@@ -451,7 +444,6 @@ func TestDuplicateAvoidanceTrieSync(t *testing.T) {
 
 	// Create a destination trie and sync with the scheduler
 	memDBManager := database.NewMemoryDBManager()
-	diskdb := memDBManager.GetMemDB()
 	triedb := NewDatabase(memDBManager)
 	sched := NewTrieSync(srcTrie.Hash(), memDBManager, nil, NewSyncBloom(1, memDBManager), nil)
 
@@ -478,7 +470,7 @@ func TestDuplicateAvoidanceTrieSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := diskdb.NewBatch()
+		batch := NewDatabase(memDBManager).NewBatch()
 		if index, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data #%d: %v", index, err)
 		}
@@ -520,7 +512,7 @@ func TestIncompleteTrieSync(t *testing.T) {
 				t.Fatalf("failed to process result #%d: %v", index, err)
 			}
 		}
-		batch := NewBatch(dbm)
+		batch := NewDatabase(dbm).NewBatch()
 		if index, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data #%d: %v", index, err)
 		}
@@ -541,13 +533,13 @@ func TestIncompleteTrieSync(t *testing.T) {
 	// Sanity check that removing any node from the database is detected
 	for _, hash := range added[1:] {
 		nodehash := hash.ExtendZero()
-		value, _ := readTrieNode(dbm, nodehash)
+		value, _ := NewDatabase(dbm).ReadTrieNode(nodehash)
 
-		deleteTrieNode(dbm, nodehash)
+		NewDatabase(dbm).DeleteTrieNode(nodehash)
 		if err := checkTrieConsistency(triedb, added[0]); err == nil {
 			t.Fatalf("trie inconsistency not caught, missing: %x", hash)
 		}
-		writeTrieNode(dbm, nodehash, value)
+		NewDatabase(dbm).WriteTrieNode(nodehash, value)
 	}
 }
 
@@ -580,7 +572,7 @@ func TestSyncOrdering(t *testing.T) {
 				t.Fatalf("failed to process result %v", err)
 			}
 		}
-		batch := NewBatch(diskdb)
+		batch := NewDatabase(diskdb).NewBatch()
 		if _, err := sched.Commit(batch); err != nil {
 			t.Fatalf("failed to commit data: %v", err)
 		}

@@ -123,7 +123,7 @@ func TestGetStakingInfo_Uncached(t *testing.T) {
 	// Test GetStakingInfo()
 	mStaking := NewStakingModule()
 	mStaking.Init(&InitOpts{
-		ChainKv:     db.Table(database.MiscDB),
+		ChainKv:     db,
 		ChainConfig: config,
 		Chain:       backend.BlockChain(),
 	})
@@ -216,7 +216,7 @@ func testGetStakingInfo_CL_NoCLRegistry(t *testing.T, alloc blockchain.GenesisAl
 	// Test GetStakingInfo()
 	mStaking := NewStakingModule()
 	mStaking.Init(&InitOpts{
-		ChainKv:     db.Table(database.MiscDB),
+		ChainKv:     db,
 		ChainConfig: config,
 		Chain:       backend.BlockChain(),
 	})
@@ -243,7 +243,7 @@ func testGetStakingInfo_CL(t *testing.T, alloc blockchain.GenesisAlloc, expected
 	// Test GetStakingInfo()
 	mStaking := NewStakingModule()
 	mStaking.Init(&InitOpts{
-		ChainKv:     db.Table(database.MiscDB),
+		ChainKv:     db,
 		ChainConfig: config,
 		Chain:       backend.BlockChain(),
 	})
@@ -311,7 +311,7 @@ func newPermissionlessTestStakingModule(t *testing.T, mValset valset.ValsetModul
 
 	mStaking := NewStakingModule()
 	assert.NoError(t, mStaking.Init(&InitOpts{
-		ChainKv:      db.Table(database.MiscDB),
+		ChainKv:      db,
 		ChainConfig:  config,
 		Chain:        backend.BlockChain(),
 		ValsetModule: mValset,
@@ -417,7 +417,7 @@ func TestGetStakingInfo_Permissionless_RewardEligibleError(t *testing.T) {
 		config.PermissionlessCompatibleBlock = big.NewInt(100)
 		backend := backends.NewSimulatedBackendWithDatabase(db, blockchain.GenesisAlloc{}, config)
 		err := NewStakingModule().Init(&InitOpts{
-			ChainKv:     db.Table(database.MiscDB),
+			ChainKv:     db,
 			ChainConfig: config,
 			Chain:       backend.BlockChain(),
 		})

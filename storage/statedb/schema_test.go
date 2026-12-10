@@ -19,215 +19,101 @@
 package statedb
 
 import (
-	"fmt"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// The tests below, moved from storage/database, run on databases of the types
-// and layouts below.
-var (
-	schemaDBs       []database.DBManager
-	schemaDBConfigs []*database.DBConfig
+func TestSchema_Preimages(t *testing.T) {
+	db := database.NewMemoryDBManager()
+	h1, h2 := common.HexToHash("0x1"), common.HexToHash("0x2")
 
-	schemaHash1 = common.HexToHash("1341655") // 20190805 in hexadecimal
-	schemaHash2 = common.HexToHash("1343A3F") // 20199999 in hexadecimal
-	schemaHash3 = common.HexToHash("BC614E")  // 12345678 in hexadecimal
-	schemaHash4 = common.HexToHash("5397FB1") // 87654321 in hexadecimal
-)
+	assert.Nil(t, NewDatabase(db).ReadPreimage(h1))
+	NewDatabase(db).WritePreimages(1, map[common.Hash][]byte{h1: h2[:], h2: h1[:]})
+	assert.Equal(t, h2[:], NewDatabase(db).ReadPreimage(h1))
+	assert.Equal(t, h1[:], NewDatabase(db).ReadPreimage(h2))
+}
 
-func init() {
-	database.GetOpenFilesLimit()
+func TestSchema_Pruning(t *testing.T) {
+	db := database.NewMemoryDBManager()
+	assert.False(t, NewDatabase(db).ReadPruningEnabled())
+	NewDatabase(db).WritePruningEnabled()
+	assert.True(t, NewDatabase(db).ReadPruningEnabled())
 
-	for _, dbType := range []database.DBType{database.LevelDB, database.PebbleDB, database.BadgerDB, database.MemoryDB} {
-		for _, single := range []bool{false, true} {
-			for _, shards := range []uint{1, 4} {
-				for _, parallel := range []bool{false, true} {
-					dir, _ := os.MkdirTemp(os.TempDir(), fmt.Sprintf("test-schema-%v", len(schemaDBs)))
-					c := &database.DBConfig{Dir: dir, DBType: dbType, SingleDB: single, NumStateTrieShards: shards, ParallelDBWrite: parallel}
-					schemaDBConfigs = append(schemaDBConfigs, c)
-					schemaDBs = append(schemaDBs, database.NewDBManager(c))
-				}
-			}
-		}
+	_, err := NewDatabase(db).ReadLastPrunedBlockNumber()
+	assert.True(t, database.IsNotFound(err))
+	NewDatabase(db).WriteLastPrunedBlockNumber(7)
+	n, err := NewDatabase(db).ReadLastPrunedBlockNumber()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(7), n)
+
+	var nodes []common.ExtHash
+	for i := byte(1); i <= 4; i++ {
+		nodes = append(nodes, common.BytesToHash([]byte{i}).Extend())
+		NewDatabase(db).WriteTrieNode(nodes[i-1], []byte("value"))
 	}
-}
+	writePruningMarks(db.Table(database.PruningMarks), []PruningMark{
+		{100, nodes[0]}, {200, nodes[1]}, {300, nodes[2]}, {400, nodes[3]},
+	})
+	assert.Equal(t, []PruningMark{{300, nodes[2]}, {400, nodes[3]}}, NewDatabase(db).ReadPruningMarks(300, 0))
+	marks := NewDatabase(db).ReadPruningMarks(0, 300)
+	assert.Equal(t, []PruningMark{{100, nodes[0]}, {200, nodes[1]}}, marks)
 
-func schemaGenRandomData() (common.Hash, []byte) {
-	rb := common.MakeRandomBytes(common.HashLength)
-	hash := common.BytesToHash(rb)
-	data := common.MakeRandomBytes(100)
-	return hash, data
-}
-
-// TestDBManager_TrieNode tests read and write operations of state trie nodes.
-func TestDBManager_TrieNode(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	var (
-		key1  = schemaHash1.ExtendZero()
-		key2  = schemaHash2.Extend()
-		node1 = schemaHash1[:]
-		node2 = schemaHash2[:]
-	)
-	for _, dbm := range schemaDBs {
-		cachedNode, _ := readTrieNode(dbm, key1)
-		assert.Nil(t, cachedNode)
-		hasStateTrieNode, _ := hasTrieNode(dbm, key1)
-		assert.False(t, hasStateTrieNode)
-
-		batch := NewBatch(dbm)
-		putTrieNodeToBatch(dbm, batch, key1, node2)
-		if _, err := database.WriteBatches(batch); err != nil {
-			t.Fatal("Failed writing batch", "err", err)
-		}
-
-		cachedNode, _ = readTrieNode(dbm, key1)
-		assert.Equal(t, node2, cachedNode)
-
-		putTrieNodeToBatch(dbm, batch, key1, node1)
-		if _, err := database.WriteBatches(batch); err != nil {
-			t.Fatal("Failed writing batch", "err", err)
-		}
-
-		cachedNode, _ = readTrieNode(dbm, key1)
-		assert.Equal(t, node1, cachedNode)
-
-		hasStateTrieNode, _ = hasTrieNode(dbm, key1)
-		assert.True(t, hasStateTrieNode)
-
-		if dbm.GetDBConfig().SingleDB {
-			continue
-		}
-		err := NewDatabase(dbm).CreateMigrationDBAndSetStatus(123)
-		assert.NoError(t, err)
-
-		cachedNode, _ = readTrieNode(dbm, key1)
-		oldCachedNode, _ := readTrieNodeFromOld(dbm, key1)
-		assert.Equal(t, node1, cachedNode)
-		assert.Equal(t, node1, oldCachedNode)
-
-		hasStateTrieNode, _ = hasTrieNode(dbm, key1)
-		hasOldStateTrieNode, _ := hasTrieNodeFromOld(dbm, key1)
-		assert.True(t, hasStateTrieNode)
-		assert.True(t, hasOldStateTrieNode)
-
-		batch = NewBatch(dbm)
-		putTrieNodeToBatch(dbm, batch, key2, node2)
-		if _, err := database.WriteBatches(batch); err != nil {
-			t.Fatal("Failed writing batch", "err", err)
-		}
-
-		cachedNode, _ = readTrieNode(dbm, key2)
-		oldCachedNode, _ = readTrieNodeFromOld(dbm, key2)
-		assert.Equal(t, node2, cachedNode)
-		assert.Equal(t, node2, oldCachedNode)
-
-		hasStateTrieNode, _ = hasTrieNode(dbm, key2)
-		hasOldStateTrieNode, _ = hasTrieNodeFromOld(dbm, key2)
-		assert.True(t, hasStateTrieNode)
-		assert.True(t, hasOldStateTrieNode)
-
-		NewDatabase(dbm).FinishStateMigration(true)
+	NewDatabase(db).PruneTrieNodes(marks)
+	for i, want := range []bool{false, false, true, true} {
+		ok, _ := NewDatabase(db).HasTrieNode(nodes[i])
+		assert.Equal(t, want, ok, "node %d", i)
 	}
+	NewDatabase(db).DeletePruningMarks(marks)
+	assert.Equal(t, []PruningMark{{300, nodes[2]}, {400, nodes[3]}}, NewDatabase(db).ReadPruningMarks(0, 0))
 }
 
-func TestDBManager_PruningMarks(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for _, dbm := range schemaDBs {
-		if dbm.Table(database.MiscDB).Type() == database.BadgerDB {
-			continue // badgerDB doesn't support NewIterator, so cannot test ReadPruningMarks.
-		}
+func TestSchema_Codes(t *testing.T) {
+	db := database.NewMemoryDBManager()
+	h1, h2 := common.HexToHash("0x1"), common.HexToHash("0x2")
 
-		assert.False(t, readPruningEnabled(dbm))
-		writePruningEnabled(dbm)
-		assert.True(t, readPruningEnabled(dbm))
-		deletePruningEnabled(dbm)
-		assert.False(t, readPruningEnabled(dbm))
+	NewDatabase(db).WriteCode(h1, []byte{1})
+	assert.Equal(t, []byte{1}, NewDatabase(db).ReadCode(h1))
+	assert.True(t, NewDatabase(db).HasCodeWithPrefix(h1))
 
-		var (
-			node1 = schemaHash1.Extend()
-			node2 = schemaHash2.Extend()
-			node3 = schemaHash3.Extend()
-			node4 = schemaHash4.Extend()
-			value = []byte("value")
-		)
+	// a code with the legacy key is read first
+	require.NoError(t, db.Table(database.LegacyCodes).Put(h2[:], []byte{2}))
+	NewDatabase(db).WriteCode(h2, []byte{3})
+	assert.Equal(t, []byte{2}, NewDatabase(db).ReadCode(h2))
+	assert.Equal(t, []byte{3}, NewDatabase(db).ReadCodeWithPrefix(h2))
 
-		writeTrieNode(dbm, node1, value)
-		writeTrieNode(dbm, node2, value)
-		writeTrieNode(dbm, node3, value)
-		writeTrieNode(dbm, node4, value)
-		writePruningMarks(dbm, []PruningMark{
-			{Number: 100, Hash: node1}, {Number: 200, Hash: node2}, {Number: 300, Hash: node3}, {Number: 400, Hash: node4},
-		})
-
-		marks := readPruningMarks(dbm, 300, 0)
-		assert.Equal(t, []PruningMark{{Number: 300, Hash: node3}, {Number: 400, Hash: node4}}, marks)
-		marks = readPruningMarks(dbm, 0, 300)
-		assert.Equal(t, []PruningMark{{Number: 100, Hash: node1}, {Number: 200, Hash: node2}}, marks)
-
-		pruneTrieNodes(dbm, marks) // delete node1, node2
-		has := func(hash common.ExtHash) bool { ok, _ := hasTrieNode(dbm, hash); return ok }
-		assert.False(t, has(node1))
-		assert.False(t, has(node2))
-		assert.True(t, has(node3))
-		assert.True(t, has(node4))
-
-		deletePruningMarks(dbm, marks)
-		marks = readPruningMarks(dbm, 0, 0)
-		assert.Equal(t, []PruningMark{{Number: 300, Hash: node3}, {Number: 400, Hash: node4}}, marks)
-	}
+	NewDatabase(db).DeleteCode(h1)
+	assert.Nil(t, NewDatabase(db).ReadCode(h1))
 }
 
-func TestDBManager_WriteCode(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for i, dbm := range schemaDBs {
-		if dbm.GetDBConfig().SingleDB || schemaDBConfigs[i].DBType == database.MemoryDB {
-			continue
-		}
-		db := NewDatabase(dbm)
+func TestSchema_Keys(t *testing.T) {
+	dbm := database.NewMemoryDBManager()
+	h := common.HexToHash("0x1")
+	ext := h.Extend()
+	NewDatabase(dbm).WriteTrieNode(h.ExtendZero(), []byte{1})
+	NewDatabase(dbm).WriteTrieNode(ext, []byte{1})
+	NewDatabase(dbm).WriteCode(h, []byte{1})
+	NewDatabase(dbm).WritePreimages(1, map[common.Hash][]byte{h: {1}})
+	NewDatabase(dbm).WritePruningEnabled()
+	writePruningMarks(dbm.Table(database.PruningMarks), []PruningMark{{1, ext}})
+	NewDatabase(dbm).WriteLastPrunedBlockNumber(1)
+	NewProofDB(dbm).WriteMerkleProof(h[:], []byte{1})
 
-		// write code before statedb migration
-		hash1, data1 := schemaGenRandomData()
-		db.WriteCode(hash1, data1)
-
-		ret1 := db.ReadCode(hash1)
-		assert.Equal(t, data1, ret1)
-
-		// start migration
-		assert.NoError(t, db.CreateMigrationDBAndSetStatus(uint64(i+100)))
-
-		// write code while statedb migration
-		hash2, data2 := schemaGenRandomData()
-		db.WriteCode(hash2, data2)
-
-		ret1 = db.ReadCode(hash1)
-		assert.Equal(t, data1, ret1)
-		ret2 := db.ReadCode(hash2)
-		assert.Equal(t, data2, ret2)
-
-		// finished migration
-		errCh := db.FinishStateMigration(true)
-		select {
-		case <-errCh:
-		case <-time.NewTicker(1 * time.Second).C:
-			t.Fatalf("takes too much time to delete original db")
-		}
-
-		// write code after statedb migration
-		hash3, data3 := schemaGenRandomData()
-		db.WriteCode(hash3, data3)
-
-		ret1 = db.ReadCode(hash1)
-		assert.Nil(t, ret1) // returns nil after removing original db
-		ret2 = db.ReadCode(hash2)
-		assert.Equal(t, data2, ret2)
-		ret3 := db.ReadCode(hash3)
-		assert.Equal(t, data3, ret3)
+	// stored under the keys from before the tables
+	for _, key := range [][]byte{
+		h[:],
+		ext[:],
+		append([]byte("c"), h[:]...),
+		append([]byte("secure-key-"), h[:]...),
+		[]byte("PruningEnabled"),
+		append(append([]byte("Pruning-"), common.Int64ToByteBigEndian(1)...), ext[:]...),
+		[]byte("lastPrunedBlockNumber"),
+	} {
+		ok, err := dbm.GetMemDB().Has(key)
+		require.NoError(t, err)
+		assert.True(t, ok, "%q", key)
 	}
 }

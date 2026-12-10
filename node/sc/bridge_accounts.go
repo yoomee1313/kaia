@@ -67,7 +67,7 @@ type accountInfo struct {
 type BridgeAccounts struct {
 	pAccount *accountInfo
 	cAccount *accountInfo
-	db       database.DBManager
+	db       database.Tables
 }
 
 // GetBridgeOperators returns the information of bridgeOperator.
@@ -141,7 +141,7 @@ func (ba *BridgeAccounts) GetParentKIP71Config() params.KIP71Config {
 }
 
 // NewBridgeAccounts returns bridgeAccounts created by main/service bridge account keys.
-func NewBridgeAccounts(am *accounts.Manager, dataDir string, db database.DBManager, parentOperatorGaslimit, childOperatorGaslimit uint64) (*BridgeAccounts, error) {
+func NewBridgeAccounts(am *accounts.Manager, dataDir string, db database.Tables, parentOperatorGaslimit, childOperatorGaslimit uint64) (*BridgeAccounts, error) {
 	pKS, pAccAddr, isLock, err := InitializeBridgeAccountKeystore(path.Join(dataDir, ParentBridgeAccountName))
 	if err != nil {
 		return nil, err

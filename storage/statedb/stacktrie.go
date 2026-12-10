@@ -45,7 +45,7 @@ var stPool = sync.Pool{
 	},
 }
 
-func stackTrieFromPool(db database.DBManager) *StackTrie {
+func stackTrieFromPool(db database.Tables) *StackTrie {
 	st := stPool.Get().(*StackTrie)
 	st.db = db
 	return st
@@ -60,16 +60,16 @@ func returnToPool(st *StackTrie) {
 // in order. Once it determines that a subtree will no longer be inserted
 // into, it will hash it and free up the memory it uses.
 type StackTrie struct {
-	nodeType  uint8              // node type (as in branch, ext, leaf)
-	val       []byte             // value contained by this node if it's a leaf
-	key       []byte             // key chunk covered by this (full|ext) node
-	keyOffset int                // offset of the key chunk inside a full key
-	children  [16]*StackTrie     // list of children (for fullnodes and exts)
-	db        database.DBManager // Pointer to the commit db, can be nil
+	nodeType  uint8           // node type (as in branch, ext, leaf)
+	val       []byte          // value contained by this node if it's a leaf
+	key       []byte          // key chunk covered by this (full|ext) node
+	keyOffset int             // offset of the key chunk inside a full key
+	children  [16]*StackTrie  // list of children (for fullnodes and exts)
+	db        database.Tables // Pointer to the commit db, can be nil
 }
 
 // NewStackTrie allocates and initializes an empty trie.
-func NewStackTrie(db database.DBManager) *StackTrie {
+func NewStackTrie(db database.Tables) *StackTrie {
 	return &StackTrie{
 		nodeType: emptyNode,
 		db:       db,
@@ -77,7 +77,7 @@ func NewStackTrie(db database.DBManager) *StackTrie {
 }
 
 // NewFromBinary initialises a serialized stacktrie with the given db.
-func NewFromBinary(data []byte, db database.DBManager) (*StackTrie, error) {
+func NewFromBinary(data []byte, db database.Tables) (*StackTrie, error) {
 	var st StackTrie
 	if err := st.UnmarshalBinary(data); err != nil {
 		return nil, err
@@ -157,7 +157,7 @@ func (st *StackTrie) unmarshalBinary(r io.Reader) error {
 	return nil
 }
 
-func (st *StackTrie) setDb(db database.DBManager) {
+func (st *StackTrie) setDb(db database.Tables) {
 	st.db = db
 	for _, child := range st.children {
 		if child != nil {
@@ -166,7 +166,7 @@ func (st *StackTrie) setDb(db database.DBManager) {
 	}
 }
 
-func newLeaf(ko int, key, val []byte, db database.DBManager) *StackTrie {
+func newLeaf(ko int, key, val []byte, db database.Tables) *StackTrie {
 	st := stackTrieFromPool(db)
 	st.nodeType = leafNode
 	st.keyOffset = ko
@@ -175,7 +175,7 @@ func newLeaf(ko int, key, val []byte, db database.DBManager) *StackTrie {
 	return st
 }
 
-func newExt(ko int, key []byte, child *StackTrie, db database.DBManager) *StackTrie {
+func newExt(ko int, key []byte, child *StackTrie, db database.Tables) *StackTrie {
 	st := stackTrieFromPool(db)
 	st.nodeType = extNode
 	st.keyOffset = ko
@@ -467,7 +467,7 @@ func (st *StackTrie) hash() {
 	h.sha.Write(h.tmp)
 	h.sha.Read(st.val)
 	if st.db != nil {
-		writeTrieNode(st.db, common.BytesToExtHash(st.val), h.tmp)
+		writeTrieNode(stateTable(st.db, database.TrieNodes), common.BytesToExtHash(st.val), h.tmp)
 	}
 }
 
@@ -511,7 +511,7 @@ func (st *StackTrie) Commit() (common.Hash, error) {
 		h.sha.Reset()
 		h.sha.Write(st.val)
 		h.sha.Read(ret)
-		writeTrieNode(st.db, common.BytesToExtHash(ret), st.val)
+		writeTrieNode(stateTable(st.db, database.TrieNodes), common.BytesToExtHash(ret), st.val)
 		return common.BytesToHash(ret), nil
 	}
 	return common.BytesToHash(st.val), nil

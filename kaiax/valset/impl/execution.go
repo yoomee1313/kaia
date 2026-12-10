@@ -21,6 +21,7 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/params"
 )
 
 func (v *ValsetModule) PostInsertBlock(block *types.Block) error {
@@ -56,15 +57,15 @@ func (v *ValsetModule) postInsertBlockPermissioned(block *types.Block) error {
 	}
 	governingNode := v.GovModule.GetParamSet(num).GoverningNode
 	if applyVote(header, council, governingNode) {
-		insertValidatorVoteBlockNums(v.ChainKv, num)
-		writeCouncil(v.ChainKv, num, council.List())
+		insertValidatorVoteBlockNums(v.voteNums, num)
+		writeCouncil(v.councils, num, council.List())
 		v.validatorVoteBlockNumsCache = nil
 	}
 	return nil
 }
 
 func (v *ValsetModule) RewindTo(block *types.Block) {
-	trimValidatorVoteBlockNums(v.ChainKv, block.Header().Number.Uint64())
+	trimValidatorVoteBlockNums(v.voteNums, block.Header().Number.Uint64())
 	v.validatorVoteBlockNumsCache = nil
 	// The transition results are keyed by block number, so those of the rewound blocks must not
 	// be served for the blocks that replace them.
@@ -72,5 +73,8 @@ func (v *ValsetModule) RewindTo(block *types.Block) {
 }
 
 func (v *ValsetModule) RewindDelete(hash common.Hash, num uint64) {
-	deleteCouncil(v.ChainKv, num)
+	deleteCouncil(v.councils, num)
+	if params.IsCheckpointInterval(num) {
+		deleteIstanbulSnapshot(v.istanbulSnapshots, hash)
+	}
 }

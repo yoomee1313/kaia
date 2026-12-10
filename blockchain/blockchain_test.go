@@ -1955,24 +1955,31 @@ func BenchmarkBlockChain_1x1000Executions(b *testing.B) {
 func TestCheckBlockChainVersion(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
 	cdb := NewChainDB(memDB)
+	readVersion := func() *uint64 {
+		v, ok := cdb.readDatabaseVersion()
+		if !ok {
+			return nil
+		}
+		return &v
+	}
 
 	// 1. If DatabaseVersion is not stored yet,
 	// calling CheckBlockChainVersion stores BlockChainVersion to DatabaseVersion.
-	assert.Nil(t, cdb.readDatabaseVersion())
+	assert.Nil(t, readVersion())
 	assert.NoError(t, CheckBlockChainVersion(memDB))
-	assert.Equal(t, uint64(BlockChainVersion), *cdb.readDatabaseVersion())
+	assert.Equal(t, uint64(BlockChainVersion), *readVersion())
 
 	// 2. If DatabaseVersion is stored but less than BlockChainVersion,
 	// calling CheckBlockChainVersion stores BlockChainVersion to DatabaseVersion.
-	cdb.writeDatabaseVersion(BlockChainVersion - 1)
+	cdb.writeDatabaseVersion(uint64(BlockChainVersion - 1))
 	assert.NoError(t, CheckBlockChainVersion(memDB))
-	assert.Equal(t, uint64(BlockChainVersion), *cdb.readDatabaseVersion())
+	assert.Equal(t, uint64(BlockChainVersion), *readVersion())
 
 	// 3. If DatabaseVersion is stored but greater than BlockChainVersion,
 	// calling CheckBlockChainVersion returns an error and does not change the value.
-	cdb.writeDatabaseVersion(BlockChainVersion + 1)
+	cdb.writeDatabaseVersion(uint64(BlockChainVersion + 1))
 	assert.Error(t, CheckBlockChainVersion(memDB))
-	assert.Equal(t, uint64(BlockChainVersion+1), *cdb.readDatabaseVersion())
+	assert.Equal(t, uint64(BlockChainVersion+1), *readVersion())
 }
 
 var (

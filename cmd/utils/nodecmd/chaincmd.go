@@ -189,10 +189,13 @@ func initGenesis(ctx *cli.Context) error {
 			SingleDB: singleDB, NumStateTrieShards: numStateTrieShards,
 			LevelDBCacheSize: 0, PebbleDBCacheSize: 0, OpenFilesLimit: 0,
 			DynamoDBConfig: dynamoDBConfig, RocksDBConfig: rocksDBConfig,
-			UseFlatTrie: useFlatTrie,
 		}
 		chainDB := stack.OpenDatabase(dbc)
-		statedb.OpenFlatTrie(chainDB)
+		if useFlatTrie {
+			if err := statedb.OpenFlatTrie(chainDB); err != nil {
+				logger.Crit("Failed to open the flat trie", "err", err)
+			}
+		}
 
 		// Initialize DeriveSha implementation
 		blockchain.InitDeriveSha(genesis.Config)

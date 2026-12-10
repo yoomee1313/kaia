@@ -25,8 +25,8 @@ import (
 // Fast Trie Progress operations.
 // readFastTrieProgress retrieves the number of tries nodes fast synced to allow
 // reporting correct numbers across restarts.
-func readFastTrieProgress(db database.DBManager) uint64 {
-	data, _ := db.Table(database.MiscDB).Get(fastTrieProgressKey)
+func readFastTrieProgress(db database.Tables) uint64 {
+	data, _ := db.Table(database.FastTrieProgress).Get(nil)
 	if len(data) == 0 {
 		return 0
 	}
@@ -35,11 +35,8 @@ func readFastTrieProgress(db database.DBManager) uint64 {
 
 // writeFastTrieProgress stores the fast sync trie process counter to support
 // retrieving it across restarts.
-func writeFastTrieProgress(db database.DBManager, count uint64) {
-	if err := db.Table(database.MiscDB).Put(fastTrieProgressKey, new(big.Int).SetUint64(count).Bytes()); err != nil {
+func writeFastTrieProgress(db database.Tables, count uint64) {
+	if err := db.Table(database.FastTrieProgress).Put(nil, new(big.Int).SetUint64(count).Bytes()); err != nil {
 		logger.Crit("Failed to store fast sync trie progress", "err", err)
 	}
 }
-
-// fastTrieProgressKey tracks the number of trie entries imported during fast sync.
-var fastTrieProgressKey = []byte("TrieSync")

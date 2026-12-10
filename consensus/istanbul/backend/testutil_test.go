@@ -210,18 +210,18 @@ func newTestContext(numNodes int, config *params.ChainConfig, overrides *testOve
 	if err = errors.Join(
 		mGov.Init(&gov_impl.InitOpts{
 			Chain:       chain,
-			ChainKv:     dbm.Table(database.MiscDB),
+			ChainKv:     dbm,
 			ChainConfig: config,
 			NodeAddress: engine.Address(),
 		}),
 		mStaking.Init(&staking_impl.InitOpts{
-			ChainKv:      dbm.Table(database.MiscDB),
+			ChainKv:      dbm,
 			ChainConfig:  config,
 			Chain:        chain,
 			ValsetModule: mValset,
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       dbm.Table(database.MiscDB),
+			ChainKv:       dbm,
 			Chain:         chain,
 			StakingModule: mStaking,
 			GovModule:     mGov,

@@ -33,7 +33,7 @@ var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
-	(&CheckpointDB{manager: db}).WriteCheckpoint(20190815)
+	(&CheckpointDB{db: db.Table(database.ChaindatafetcherCheckpoint)}).WriteCheckpoint(20190815)
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

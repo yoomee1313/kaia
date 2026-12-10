@@ -40,19 +40,6 @@ type ProofDBReader interface {
 	ReadTrieNode(hash common.ExtHash) ([]byte, error)
 }
 
-// NodeReader returns a ProofDBReader that reads the trie nodes of dbm.
-func NodeReader(dbm database.DBManager) ProofDBReader {
-	return nodeReader{dbm}
-}
-
-type nodeReader struct {
-	dbm database.DBManager
-}
-
-func (r nodeReader) ReadTrieNode(hash common.ExtHash) ([]byte, error) {
-	return readTrieNode(r.dbm, hash)
-}
-
 // Prove constructs a merkle proof for key. The result contains all encoded nodes
 // on the path to the value at key. The value itself is also included in the last
 // node and can be retrieved by verifying the proof.
@@ -126,18 +113,18 @@ func (t *Trie) Prove(key []byte, fromLevel uint, proofDB ProofDBWriter) error {
 // If the trie does not contain a value for key, the returned proof contains all
 // nodes of the longest existing prefix of the key (at least the root node), ending
 // with the node that proves the absence of the key.
-func (t *SecureTrie) Prove(key []byte, fromLevel uint, proofDB database.DBManager) error {
-	return t.trie.Prove(key, fromLevel, proofDB)
+func (t *SecureTrie) Prove(key []byte, fromLevel uint, proofDB database.Tables) error {
+	return t.trie.Prove(key, fromLevel, NewProofDB(proofDB))
 }
 
 // VerifyProof checks merkle proofs. The given proof must contain the value for
 // key in a trie with the given root hash. VerifyProof returns an error if the
 // proof contains invalid trie nodes or the wrong value.
-func VerifyProof(rootHash common.Hash, key []byte, proofDB database.DBManager) (value []byte, err error, nodes int) {
+func VerifyProof(rootHash common.Hash, key []byte, proofDB ProofDBReader) (value []byte, err error, nodes int) {
 	key = keybytesToHex(key)
 	wantHash := rootHash
 	for i := 0; ; i++ {
-		buf, _ := readTrieNode(proofDB, wantHash.ExtendZero()) // only works with hash32
+		buf, _ := proofDB.ReadTrieNode(wantHash.ExtendZero()) // only works with hash32
 		if buf == nil {
 			return nil, fmt.Errorf("proof node %d (hash %064x) missing", i, wantHash), i
 		}

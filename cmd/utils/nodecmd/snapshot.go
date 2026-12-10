@@ -219,7 +219,7 @@ func traceTrie(ctx *cli.Context) error {
 	if _, err := state.New(root, stateDB, nil, nil); err != nil {
 		return fmt.Errorf("Failed to open newDB trie : %v", err)
 	}
-	trieDB := statedb.NewDatabase(dbm)
+	trieDB := stateDB.TrieDB()
 
 	// Get root-node childrens to create goroutine by number of childrens
 	children, err := trieDB.NodeChildren(root.ExtendZero())
@@ -303,7 +303,7 @@ func iterateTrie(ctx *cli.Context) error {
 		}
 	}()
 
-	it := dbm.Table(database.StateTrieDB).NewIterator(nil, nil)
+	it := dbm.Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
 	defer it.Release()
 	for it.Next() {
 		cnt++

@@ -81,13 +81,13 @@ type Trie interface {
 	// If the trie does not contain a value for key, the returned proof contains all
 	// nodes of the longest existing prefix of the key (at least the root), ending
 	// with the node that proves the absence of the key.
-	Prove(key []byte, fromLevel uint, proofDb database.DBManager) error
+	Prove(key []byte, fromLevel uint, proofDb database.Tables) error
 }
 
 // NewDatabase creates a backing store for state. The returned database is safe for
 // concurrent use, but does not retain any recent trie nodes in memory. To keep some
 // historical state in memory, use the NewDatabaseWithNewCache constructor.
-func NewDatabase(db database.DBManager) *Database {
+func NewDatabase(db database.Tables) *Database {
 	return NewDatabaseWithNewCache(db, statedb.GetEmptyTrieNodeCacheConfig())
 }
 
@@ -110,7 +110,7 @@ func getCodeSizeCache() common.Cache {
 // NewDatabaseWithNewCache creates a backing store for state. The returned database
 // is safe for concurrent use and retains a lot of collapsed RLP trie nodes in a
 // large memory cache.
-func NewDatabaseWithNewCache(db database.DBManager, cacheConfig *statedb.TrieNodeCacheConfig) *Database {
+func NewDatabaseWithNewCache(db database.Tables, cacheConfig *statedb.TrieNodeCacheConfig) *Database {
 	return &Database{
 		db:            statedb.NewDatabaseWithNewCache(db, cacheConfig),
 		codeSizeCache: getCodeSizeCache(),
@@ -121,7 +121,7 @@ func NewDatabaseWithNewCache(db database.DBManager, cacheConfig *statedb.TrieNod
 // NewDatabaseWithExistingCache creates a backing store for state with given cache. The returned database
 // is safe for concurrent use and retains a lot of collapsed RLP trie nodes in a
 // large memory cache.
-func NewDatabaseWithExistingCache(db database.DBManager, cache statedb.TrieNodeCache) *Database {
+func NewDatabaseWithExistingCache(db database.Tables, cache statedb.TrieNodeCache) *Database {
 	return &Database{
 		db:            statedb.NewDatabaseWithExistingCache(db, cache),
 		codeSizeCache: getCodeSizeCache(),

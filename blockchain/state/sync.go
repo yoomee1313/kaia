@@ -35,7 +35,7 @@ import (
 
 // NewStateSync create a new state trie download scheduler.
 // LRU cache is mendatory when state syncing and block processing are executed simultaneously
-func NewStateSync(root common.Hash, database database.DBManager, bloom *statedb.SyncBloom, lruCache *lru.Cache, onLeaf func(paths [][]byte, leaf []byte) error) *statedb.TrieSync {
+func NewStateSync(root common.Hash, database database.Tables, bloom *statedb.SyncBloom, lruCache *lru.Cache, onLeaf func(paths [][]byte, leaf []byte) error) *statedb.TrieSync {
 	// Register the storage slot callback if the external callback is specified.
 	var onSlot statedb.LeafCallback
 	if onLeaf != nil {

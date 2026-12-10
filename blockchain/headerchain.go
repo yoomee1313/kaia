@@ -67,7 +67,7 @@ type HeaderChain struct {
 //	getValidator should return the parent's validator
 //	procInterrupt points to the parent's interrupt semaphore
 //	wg points to the parent's shutdown wait group
-func NewHeaderChain(chainDB database.DBManager, config *params.ChainConfig, sealer consensus.Sealer, validator Validator, procInterrupt func() bool) (*HeaderChain, error) {
+func NewHeaderChain(chainDB database.Tables, config *params.ChainConfig, sealer consensus.Sealer, validator Validator, procInterrupt func() bool) (*HeaderChain, error) {
 	// Seed a fast but crypto originating random generator
 	seed, err := crand.Int(crand.Reader, big.NewInt(math.MaxInt64))
 	if err != nil {
@@ -89,10 +89,10 @@ func NewHeaderChain(chainDB database.DBManager, config *params.ChainConfig, seal
 	}
 
 	hc.currentHeader.Store(hc.genesisHeader)
-	if head := hc.chainDB.ReadHeadBlockHash(); head != (common.Hash{}) {
+	if head := NewChainDB(chainDB).ReadHeadBlockHash(); head != (common.Hash{}) {
 		if chead := hc.GetHeaderByHash(head); chead != nil {
 			hc.currentHeader.Store(chead)
-		} else if head := hc.chainDB.readHeadBlockBackupHash(); head != (common.Hash{}) {
+		} else if head := NewChainDB(chainDB).readHeadBlockBackupHash(); head != (common.Hash{}) {
 			if chead := hc.GetHeaderByHash(head); chead != nil {
 				hc.currentHeader.Store(chead)
 			}

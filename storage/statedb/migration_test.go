@@ -18,63 +18,80 @@ package statedb
 
 import (
 	"testing"
+	"time"
 
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// TestPreimage tests read/write operations of preimages.
-func TestPreimage(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	hash1, hash2 := common.HexToHash("1341655"), common.HexToHash("1343a3f")
-	for _, dbm := range schemaDBs {
-		assert.Nil(t, nil, readPreimage(dbm, hash1))
-
-		preimages1 := map[common.Hash][]byte{hash1: hash2[:], hash2: hash1[:]}
-		writePreimages(dbm, 20190815, preimages1)
-
-		assert.Equal(t, hash2[:], readPreimage(dbm, hash1))
-		assert.Equal(t, hash1[:], readPreimage(dbm, hash2))
-
-		preimages2 := map[common.Hash][]byte{hash1: hash1[:], hash2: hash2[:]}
-		writePreimages(dbm, 20190815, preimages2)
-
-		assert.Equal(t, hash1[:], readPreimage(dbm, hash1))
-		assert.Equal(t, hash2[:], readPreimage(dbm, hash2))
+func waitRemoved(t *testing.T, done chan struct{}) {
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("takes too long for a DB to be removed")
 	}
 }
 
-// TestMigrationStatus tests that the state trie migration status is kept on
-// disk, read back when the database is opened again, and that a migration is
-// not started while another one runs.
-func TestMigrationStatus(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	dir := t.TempDir()
-	dbc := &database.DBConfig{Dir: dir, DBType: database.LevelDB}
-	dbm := database.NewDBManager(dbc)
-	db := NewDatabase(dbm)
-	assert.False(t, db.InMigration())
+func TestMigration(t *testing.T) {
+	cfg := &database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB}
+	db := database.NewDBManager(cfg)
+	defer func() { db.Close() }()
+	h1, h2, h3 := common.HexToHash("0x1"), common.HexToHash("0x2"), common.HexToHash("0x3")
 
-	assert.NoError(t, db.CreateMigrationDBAndSetStatus(12345))
-	assert.True(t, db.InMigration())
-	assert.Equal(t, uint64(12345), db.MigrationBlockNumber())
-	assert.Equal(t, uint64(12345), readMigrationStatus(dbm))
+	// before the migration
+	NewDatabase(db).WriteCode(h1, []byte{1})
+	NewDatabase(db).WriteTrieNode(h1.ExtendZero(), []byte{1})
+	_, ok := NewDatabase(db).MigrationStatus()
+	assert.False(t, ok)
 
-	// a migration is not started while another one runs
-	assert.Error(t, db.CreateMigrationDBAndSetStatus(23456))
-	assert.Equal(t, uint64(12345), db.MigrationBlockNumber())
+	// during the migration, writes go to both
+	require.NoError(t, NewDatabase(db).StartMigration(100))
+	assert.Error(t, NewDatabase(db).StartMigration(100), "already in migration")
+	n, ok := NewDatabase(db).MigrationStatus()
+	assert.True(t, ok)
+	assert.Equal(t, uint64(100), n)
 
-	// the status is read back when the database is opened again
-	dbm.Close()
-	dbm = database.NewDBManager(dbc)
-	db = NewDatabase(dbm)
-	assert.True(t, db.InMigration())
-	assert.Equal(t, uint64(12345), db.MigrationBlockNumber())
+	batch := NewDatabase(db).NewBatch() // the first use of the migrating tables
+	require.NoError(t, batch.Table(database.TrieNodes).Put(TrieNodeKey(h2.ExtendZero()), []byte{2}))
+	require.NoError(t, batch.Write())
+	NewDatabase(db).WriteCode(h2, []byte{2})
+	assert.Equal(t, []byte{1}, NewDatabase(db).ReadCode(h1))
+	assert.Equal(t, []byte{2}, NewDatabase(db).ReadCode(h2))
+	node, err := NewDatabase(db).ReadTrieNode(h2.ExtendZero())
+	require.NoError(t, err)
+	assert.Equal(t, []byte{2}, node)
 
-	<-db.FinishStateMigration(false)
-	assert.False(t, db.InMigration())
-	assert.Equal(t, uint64(0), readMigrationStatus(dbm))
-	dbm.Close()
+	// the migration is restored when the database is opened again
+	db.Close()
+	db = database.NewDBManager(cfg)
+	n, ok = NewDatabase(db).MigrationStatus()
+	assert.True(t, ok)
+	assert.Equal(t, uint64(100), n)
+	assert.Equal(t, []byte{2}, NewDatabase(db).ReadCode(h2))
+
+	// the migrating tables replace the state tables
+	waitRemoved(t, NewDatabase(db).FinishMigration(true))
+	_, ok = NewDatabase(db).MigrationStatus()
+	assert.False(t, ok)
+	assert.Nil(t, NewDatabase(db).ReadCode(h1), "written before the migration and not copied")
+	assert.Equal(t, []byte{2}, NewDatabase(db).ReadCode(h2))
+	node, _ = NewDatabase(db).ReadTrieNode(h2.ExtendZero())
+	assert.Equal(t, []byte{2}, node)
+
+	// a failed migration drops the migrating tables
+	require.NoError(t, NewDatabase(db).StartMigration(200))
+	NewDatabase(db).WriteCode(h3, []byte{3})
+	waitRemoved(t, NewDatabase(db).FinishMigration(false))
+	assert.Equal(t, []byte{3}, NewDatabase(db).ReadCode(h3), "the state tables keep their data")
+	assert.Equal(t, []byte{2}, NewDatabase(db).ReadCode(h2))
+}
+
+func TestMigration_SingleDB(t *testing.T) {
+	db := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB, SingleDB: true})
+	defer db.Close()
+	assert.Error(t, NewDatabase(db).StartMigration(100), "a single DB does not migrate")
+	_, ok := NewDatabase(db).MigrationStatus()
+	assert.False(t, ok)
 }

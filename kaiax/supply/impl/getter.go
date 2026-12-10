@@ -108,14 +108,14 @@ func (s *SupplyModule) totalSupplyFromState(num uint64) (*big.Int, error) {
 // If the checkpoint is not found, it will re-accumulate from the nearest checkpoint.
 func (s *SupplyModule) getAccReward(num uint64) (*supply.AccReward, error) {
 	// Find from the database.
-	accReward := ReadAccReward(s.ChainKv, num)
+	accReward := ReadAccReward(s.checkpoints, num)
 	if accReward != nil {
 		return accReward, nil
 	}
 
 	// If not found, re-accumulate from the nearest checkpoint.
 	fromNum := nearestCheckpointNumber(num)
-	fromAccReward := ReadAccReward(s.ChainKv, fromNum)
+	fromAccReward := ReadAccReward(s.checkpoints, fromNum)
 	if fromAccReward == nil {
 		return nil, supply.ErrNoSupplyCheckpoint
 	}
@@ -219,8 +219,8 @@ func (s *SupplyModule) accumulateRewards(fromNum, toNum uint64, fromAccReward *s
 		accReward.BurntFee.Add(accReward.BurntFee, summary.BurntFee)
 
 		if write && (num%checkpointInterval) == 0 {
-			WriteAccReward(s.ChainKv, num, accReward)
-			WriteLastAccRewardNumber(s.ChainKv, num)
+			WriteAccReward(s.checkpoints, num, accReward)
+			WriteLastAccRewardNumber(s.lastNum, num)
 		}
 		if (num % accumulateLogInterval) == 0 {
 			logger.Info("Accumulated block rewards", "number", num, "minted", accReward.TotalMinted.String(), "burntFee", accReward.BurntFee.String())
