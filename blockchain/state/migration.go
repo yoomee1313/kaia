@@ -59,6 +59,7 @@ type migration struct {
 	prepared bool   // the migration starts at the next state written to disk
 	hook     func() // called as the migration starts, for tests
 
+	mu     sync.Mutex
 	stopCh chan struct{}
 
 	readCnt, committedCnt, pendingCnt int
@@ -110,7 +111,8 @@ func concurrentRead(db stateDatabase, quitCh chan struct{}, hashCh chan common.H
 //
 // Before this function is called, StateTrieMigrationDB should be set.
 // After the migration finish, the original StateTrieDB is removed and StateTrieMigrationDB becomes a new StateTrieDB.
-func (m *migration) migrate(rootHash common.Hash) (returnErr error) {
+func (m *migration) migrate(rootHash common.Hash, stop chan struct{}) (returnErr error) {
+	m.readCnt, m.committedCnt, m.pendingCnt, m.progress = 0, 0, 0, 0
 	m.err = nil
 	defer func() {
 		m.err = returnErr
@@ -203,7 +205,7 @@ func (m *migration) migrate(rootHash common.Hash) (returnErr error) {
 		stats.stateMigrationReport(false, trieSync.Pending(), trieSync.CalcProgressPercentage())
 
 		select {
-		case <-m.stopCh:
+		case <-stop:
 			logger.Info("State migration terminated by request")
 			return errors.New("stop state migration")
 		case <-m.quit:
@@ -294,9 +296,7 @@ func (m *migration) resume() {
 		root := header.Root
 		logger.Warn("State migration : Restarted", "blockNumber", number, "root", root.String())
 
-		m.wg.Go(func() {
-			m.migrate(root)
-		})
+		m.run(root)
 	} else {
 		m.db.RemoveLeftovers()
 	}
@@ -345,11 +345,28 @@ func (m *migration) start(number uint64, root common.Hash) error {
 		return err
 	}
 
-	m.wg.Go(func() {
-		m.migrate(root)
-	})
+	m.run(root)
 
 	return nil
+}
+
+// run runs the migration of root in the background, until it finishes or stop
+// stops it.
+func (m *migration) run(root common.Hash) {
+	stopCh := make(chan struct{})
+	m.mu.Lock()
+	m.stopCh = stopCh
+	m.mu.Unlock()
+
+	m.wg.Go(func() {
+		m.migrate(root, stopCh)
+
+		m.mu.Lock()
+		if m.stopCh == stopCh {
+			m.stopCh = nil
+		}
+		m.mu.Unlock()
+	})
 }
 
 // stop stops the running migration.
@@ -358,7 +375,13 @@ func (m *migration) stop() error {
 		return errors.New("not in migration")
 	}
 
-	m.stopCh <- struct{}{}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopCh == nil {
+		return errors.New("state migration is not running")
+	}
+	close(m.stopCh)
+	m.stopCh = nil
 
 	return nil
 }

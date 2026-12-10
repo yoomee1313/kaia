@@ -101,7 +101,6 @@ func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 		quit:    make(chan struct{}),
 	}
 	m.mig.Manager = m
-	m.mig.stopCh = make(chan struct{})
 	return m
 }
 
