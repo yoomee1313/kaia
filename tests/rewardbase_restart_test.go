@@ -24,6 +24,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,13 +66,13 @@ func TestRewardbaseAfterRestartWithoutHeadState(t *testing.T) {
 	require.Equal(t, registered, head.Header().Rewardbase, "PrepareHeader uses the registered reward address")
 
 	// Lose the head state, then stop and restart.
-	ctx.nodes[0].cn.BlockChain().StateCache().TrieDB().DeleteTrieNode(head.Root().ExtendZero())
+	statedb.NewDatabase(ctx.nodes[0].cn.ChainDB()).DeleteTrieNode(head.Root().ExtendZero())
 	require.NoError(t, ctx.Restart())
 
 	bc = ctx.nodes[0].cn.BlockChain().(*blockchain.BlockChain)
 	rewound := bc.CurrentBlock()
 	require.Less(t, rewound.NumberU64(), head.NumberU64(), "NewBlockChain rewinds the head to the newest block with state")
-	_, err = bc.StateAt(rewound.Root())
+	_, err = bc.StateAt(rewound.Header())
 	require.NoError(t, err, "the rewound head has a readable state")
 
 	// The node resumes on the rewound head; PrepareHeader resolves the registered address from that state.

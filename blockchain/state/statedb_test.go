@@ -91,7 +91,7 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	if err := sdb.TrieDB().Commit(root, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	sdb.DeleteCode(crypto.Keccak256Hash(code))
+	sdb.deleteCode(crypto.Keccak256Hash(code))
 
 	// A fresh database bypasses the code cache that served the commit.
 	state, err = New(root, NewDatabase(memDBManager), nil, nil)
@@ -357,7 +357,7 @@ func TestPruningOptions(t *testing.T) {
 func TestPruningRoot(t *testing.T) {
 	addr := common.HexToAddress("0xaaaa")
 
-	makeState := func(db Database) common.Hash {
+	makeState := func(db *Database) common.Hash {
 		stateDB, _ := New(common.Hash{}, db, nil, nil)
 		stateDB.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
 		stateDB.SetState(addr, common.HexToHash("1"), common.HexToHash("2"))
@@ -585,7 +585,7 @@ func (test *snapshotTest) run() bool {
 	// Revert all snapshots in reverse order. Each revert must yield a state
 	// that is equivalent to fresh state with all actions up the snapshot applied.
 	for sindex--; sindex >= 0; sindex-- {
-		checkstate, _ := New(common.Hash{}, state.Database(), nil, nil)
+		checkstate, _ := New(common.Hash{}, state.db, nil, nil)
 		for _, action := range test.actions[:test.snapshots[sindex]] {
 			action.fn(action, checkstate)
 		}
@@ -711,7 +711,7 @@ func TestMissingTrieNodes(t *testing.T) {
 		root, _ = state.Commit(false)
 		t.Logf("root: %x", root)
 		// force-flush
-		state.Database().TrieDB().Cap(0)
+		state.db.TrieDB().Cap(0)
 	}
 	// Create a new state on the old root
 	state, _ = New(root, db, nil, nil)

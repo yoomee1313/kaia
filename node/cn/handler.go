@@ -149,6 +149,13 @@ func validateInboundMessageSize(msg p2p.Msg) error {
 	return nil
 }
 
+// nodeDataReader reads the trie nodes and the contract codes the node data
+// requests ask for.
+type nodeDataReader interface {
+	TrieNode(hash common.Hash) ([]byte, error)
+	ContractCodeWithPrefix(hash common.Hash) ([]byte, error)
+}
+
 type ProtocolManager struct {
 	networkId uint64
 
@@ -158,6 +165,7 @@ type ProtocolManager struct {
 
 	txpool      work.TxPool
 	blockchain  work.BlockChain
+	nodeData    nodeDataReader // the node data source of the node data requests, the states of blockchain if nil
 	chainconfig *params.ChainConfig
 	maxPeers    int
 
@@ -583,7 +591,7 @@ func (pm *ProtocolManager) handleSnapPeer(peer *snap.Peer) error {
 		return err
 	}
 
-	return snap.Handle(pm.blockchain, pm.downloader, peer)
+	return snap.Handle(pm.blockchain.States(), pm.downloader, peer)
 }
 
 // handle is the callback invoked to manage the life cycle of a Kaia peer. When
@@ -1143,6 +1151,10 @@ func handleNodeDataRequestMsg(pm *ProtocolManager, p Peer, msg p2p.Msg) error {
 		data    [][]byte
 		lookups int
 	)
+	reader := pm.nodeData
+	if reader == nil {
+		reader = pm.blockchain.States()
+	}
 	for bytes < softResponseLimit && len(data) < downloader.MaxStateFetch &&
 		lookups < 2*downloader.MaxStateFetch {
 		// Retrieve the hash of the next state entry
@@ -1154,10 +1166,10 @@ func handleNodeDataRequestMsg(pm *ProtocolManager, p Peer, msg p2p.Msg) error {
 		lookups++
 		// Retrieve the requested state entry, stopping if enough was found
 		// TODO-Kaia-Snapsync now the code and trienode is mixed in the protocol level, separate these two types.
-		entry, err := pm.blockchain.TrieNode(hash)
+		entry, err := reader.TrieNode(hash)
 		if len(entry) == 0 || err != nil {
 			// Read the contract code with prefix only to save unnecessary lookups.
-			entry, err = pm.blockchain.ContractCodeWithPrefix(hash)
+			entry, err = reader.ContractCodeWithPrefix(hash)
 		}
 		if err == nil && len(entry) > 0 {
 			data = append(data, entry)

@@ -242,7 +242,7 @@ func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, isTestExecutio
 	if logs := rlpHash(st.Logs()); logs != common.Hash(post.Logs) {
 		return fmt.Errorf("post state logs hash mismatch: got %x, want %x", logs, post.Logs)
 	}
-	st, _ = state.New(root, st.Database(), nil, nil)
+	st, _ = st.Reopen(root)
 	return nil
 }
 

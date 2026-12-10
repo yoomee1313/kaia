@@ -434,7 +434,7 @@ func setupBlocks(t *testing.T, config *params.ChainConfig, genesisBlock *types.B
 
 		root, err := stateDB.Commit(true)
 		require.NoError(t, err)
-		require.NoError(t, stateDB.Database().TrieDB().Commit(root, false, block.NumberU64()))
+		require.NoError(t, stateDB.FlushTrie(root, false, block.NumberU64()))
 
 		blocks = append(blocks, block)
 		parent = block
@@ -567,7 +567,7 @@ func (s *SupplyTestSuite) testcases() []supplyTC {
 
 func (s *SupplyTestSuite) dumpState(num uint64) {
 	header := s.chain.GetHeaderByNumber(num)
-	stateDB, _ := s.chain.StateAt(header.Root)
+	stateDB, _ := s.chain.StateAt(header)
 	dump := stateDB.RawDump()
 
 	var out strings.Builder

@@ -228,7 +228,7 @@ func startMigration(t *testing.T, node *cn.CN) {
 	waitMigrationEnds(t, node)
 
 	t.Log("=========== migrate trie ==============")
-	err := node.BlockChain().PrepareStateMigration()
+	err := node.BlockChain().States().PrepareMigration(node.BlockChain().CurrentBlock().NumberU64())
 	assert.NoError(t, err)
 }
 

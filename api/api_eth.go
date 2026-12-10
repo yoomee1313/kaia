@@ -45,7 +45,6 @@ import (
 	"github.com/kaiachain/kaia/networks/rpc"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 const (
@@ -257,21 +256,14 @@ type EthStorageResult struct {
 	Proof []string     `json:"proof"`
 }
 
-// proofList implements KeyValueWriter and collects the proofs as
-// hex-strings for delivery to rpc-caller.
-type proofList []string
-
-func (n *proofList) Put(key []byte, value []byte) error {
-	*n = append(*n, hexutil.Encode(value))
-	return nil
-}
-
-func (n *proofList) Delete(key []byte) error {
-	panic("not supported")
-}
-
-func (n *proofList) WriteMerkleProof(key, value []byte) {
-	n.Put(key, value)
+// encodeProof encodes the nodes of a Merkle proof as hex-strings for delivery
+// to rpc-caller.
+func encodeProof(proof [][]byte) []string {
+	encoded := make([]string, len(proof))
+	for i, node := range proof {
+		encoded[i] = hexutil.Encode(node)
+	}
+	return encoded
 }
 
 // decodeHash parses a hex-encoded 32-byte hash. The input may optionally
@@ -319,50 +311,28 @@ func doGetProof(ctx context.Context, b Backend, address common.Address, storageK
 	}
 	contractStorageRoot := contractStorageRootExt.Unextend()
 
-	// if we have a storageTrie, (which means the account exists), we can update the storagehash
-	if len(keys) > 0 {
-		storageTrie, err := statedb.NewStorageTrie(contractStorageRootExt, state.Database().TrieDB(), nil)
-		if err != nil {
-			return nil, err
-		}
-		// Create the proofs for the storageKeys.
-		for i, key := range keys {
-			// Output key encoding is a bit special: if the input was a 32-byte hash, it is
-			// returned as such. Otherwise, we apply the QUANTITY encoding mandated by the
-			// JSON-RPC spec for getProof. This behavior exists to preserve backwards
-			// compatibility with older client versions.
-			var outputKey string
-			if keyLengths[i] != 32 {
-				outputKey = hexutil.EncodeBig(key.Big())
-			} else {
-				outputKey = hexutil.Encode(key[:])
-			}
-			if storageTrie == nil {
-				storageProof[i] = EthStorageResult{outputKey, &hexutil.Big{}, []string{}}
-				continue
-			}
-			var proof proofList
-			if err := storageTrie.Prove(crypto.Keccak256(key.Bytes()), 0, &proof); err != nil {
-				return nil, err
-			}
-			value := (*hexutil.Big)(state.GetState(address, key).Big())
-			storageProof[i] = EthStorageResult{outputKey, value, proof}
-		}
-	}
-
-	// Create the accountProof.
-	trie, err := statedb.NewTrie(header.Root, state.Database().TrieDB(), nil)
+	accountProof, storageProofs, err := state.GetProof(header.Root, address, keys)
 	if err != nil {
 		return nil, err
 	}
-	var accountProof proofList
-	if err := trie.Prove(crypto.Keccak256(address.Bytes()), 0, &accountProof); err != nil {
-		return nil, err
+	for i, key := range keys {
+		// Output key encoding is a bit special: if the input was a 32-byte hash, it is
+		// returned as such. Otherwise, we apply the QUANTITY encoding mandated by the
+		// JSON-RPC spec for getProof. This behavior exists to preserve backwards
+		// compatibility with older client versions.
+		var outputKey string
+		if keyLengths[i] != 32 {
+			outputKey = hexutil.EncodeBig(key.Big())
+		} else {
+			outputKey = hexutil.Encode(key[:])
+		}
+		value := (*hexutil.Big)(state.GetState(address, key).Big())
+		storageProof[i] = EthStorageResult{outputKey, value, encodeProof(storageProofs[i])}
 	}
 
 	return &EthAccountResult{
 		Address:      address,
-		AccountProof: accountProof,
+		AccountProof: encodeProof(accountProof),
 		Balance:      (*hexutil.Big)(state.GetBalance(address)),
 		CodeHash:     codeHash,
 		Nonce:        hexutil.Uint64(state.GetNonce(address)),

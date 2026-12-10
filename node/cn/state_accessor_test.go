@@ -70,14 +70,20 @@ func newStateAccessorTestCN(t *testing.T, key *ecdsa.PrivateKey) (*CN, *blockcha
 	return &CN{blockchain: chain, chainDB: db, chainConfig: config, config: &Config{}}, chain
 }
 
-// inMemory reports whether the state root is still held by the chain's trie database.
+// inMemory reports whether the state root is still held by the chain's trie
+// database. The test chain writes no state to disk, so a root node found is in
+// memory.
 func inMemory(chain *blockchain.BlockChain, root common.Hash) bool {
-	for _, h := range chain.StateCache().TrieDB().Nodes() {
-		if h == root.ExtendZero() {
-			return true
-		}
-	}
-	return false
+	_, err := chain.States().TrieNode(root)
+	return err == nil
+}
+
+// dropChainReference drops the chain's own reference to the state of root, as
+// its garbage collection would.
+func dropChainReference(t *testing.T, chain *blockchain.BlockChain, root common.Hash) {
+	sdb, err := chain.State()
+	assert.NoError(t, err)
+	chain.States().ReleaseState(sdb, root)
 }
 
 // TestStateAtTransactionReleasesOnError checks that stateAtTransaction drops its
@@ -89,8 +95,7 @@ func TestStateAtTransactionReleasesOnError(t *testing.T) {
 	// assertReleased checks that stateAtTransaction dropped exactly its own reference to root.
 	assertReleased := func(t *testing.T, chain *blockchain.BlockChain, root common.Hash) {
 		assert.True(t, inMemory(chain, root), "the chain's own reference was dropped too")
-		// Drop the chain's own reference, as its garbage collection would.
-		chain.StateCache().TrieDB().Dereference(root)
+		dropChainReference(t, chain, root)
 		assert.False(t, inMemory(chain, root), "the state is still referenced")
 	}
 
@@ -128,8 +133,7 @@ func TestStateAtTransactionHandsOverOnSuccess(t *testing.T) {
 	key, _ := crypto.GenerateKey()
 	// assertHandedOver checks that the caller's release drops the only reference left to root.
 	assertHandedOver := func(t *testing.T, chain *blockchain.BlockChain, root common.Hash, release func()) {
-		// Drop the chain's own reference, as its garbage collection would.
-		chain.StateCache().TrieDB().Dereference(root)
+		dropChainReference(t, chain, root)
 		assert.True(t, inMemory(chain, root), "the state was released before the caller was done")
 		release()
 		assert.False(t, inMemory(chain, root), "the caller's release did not drop the reference")

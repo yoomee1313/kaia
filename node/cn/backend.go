@@ -285,6 +285,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 			CacheSize:            config.TrieCacheSize,
 			BlockInterval:        config.TrieBlockInterval,
 			TriesInMemory:        config.TriesInMemory,
+			LivePruning:          config.LivePruning,
 			LivePruningRetention: config.LivePruningRetention,
 			TrieNodeCacheConfig:  &config.TrieNodeCacheConfig,
 			SenderTxHashIndexing: config.SenderTxHashIndexing,
@@ -298,27 +299,6 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 		return nil, err
 	}
 	bc.SetCanonicalBlock(config.StartBlockNumber)
-
-	// Write the live pruning flag to database if the node is started for the first time
-	trieDB := bc.StateCache().TrieDB()
-	if config.LivePruning && !trieDB.ReadPruningEnabled() {
-		if bc.CurrentBlock().NumberU64() > 0 {
-			return nil, errors.New("cannot enable live pruning after chain has advanced")
-		}
-		logger.Info("Writing live pruning flag to database")
-		trieDB.WritePruningEnabled()
-	}
-
-	// Live pruning is enabled according to the flag in database
-	// regardless of the command line flag --state.live-pruning
-	// But live pruning is disabled when --state.live-pruning-retention=0
-	if trieDB.ReadPruningEnabled() && config.LivePruningRetention != 0 {
-		logger.Info("Live pruning is enabled", "retention", config.LivePruningRetention)
-	} else if !trieDB.ReadPruningEnabled() {
-		logger.Info("Live pruning is disabled because flag not stored in database")
-	} else if config.LivePruningRetention == 0 {
-		logger.Info("Live pruning is disabled because retention is set to zero")
-	}
 
 	cn.blockchain = bc
 

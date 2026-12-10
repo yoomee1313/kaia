@@ -442,7 +442,7 @@ func (g *Genesis) ToBlock(baseStateRoot common.Hash, db database.DBManager) *typ
 	}
 
 	stateDB.Commit(false)
-	stateDB.Database().TrieDB().Commit(root, true, g.Number)
+	stateDB.FlushTrie(root, true, g.Number)
 
 	return types.NewBlock(head, nil, nil)
 }

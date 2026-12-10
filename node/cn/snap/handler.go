@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia/blockchain"
-	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
@@ -65,8 +64,12 @@ const (
 // exchanges have passed.
 type Handler func(peer *Peer) error
 
+// SnapshotReader is what serving the snap protocol needs of the states.
 type SnapshotReader interface {
-	StateCache() state.Database
+	OpenRawTrie(root common.Hash) (*statedb.Trie, error)
+	OpenRawStorageTrie(root common.ExtHash) (*statedb.Trie, error)
+	OpenSecureTrie(root common.Hash) (*statedb.SecureTrie, error)
+	OpenSecureStorageTrie(root common.ExtHash) (*statedb.SecureTrie, error)
 	Snapshots() *snapshot.Tree
 	ContractCode(hash common.Hash) ([]byte, error)
 	ContractCodeWithPrefix(hash common.Hash) ([]byte, error)
@@ -237,7 +240,7 @@ func ServiceGetAccountRangeQuery(chain SnapshotReader, req *GetAccountRangePacke
 	}
 	// TODO-Kaia-SnapSync investigate the cache pollution
 	// Retrieve the requested state and bail out if non existent
-	tr, err := statedb.NewTrie(req.Root, chain.StateCache().TrieDB(), nil)
+	tr, err := chain.OpenRawTrie(req.Root)
 	if err != nil {
 		return nil, nil
 	}
@@ -367,7 +370,7 @@ func ServiceGetStorageRangesQuery(chain SnapshotReader, req *GetStorageRangesPac
 		if origin != (common.Hash{}) || abort {
 			// Request started at a non-zero hash or was capped prematurely, add
 			// the endpoint Merkle proofs
-			accTrie, err := statedb.NewTrie(req.Root, chain.StateCache().TrieDB(), nil)
+			accTrie, err := chain.OpenRawTrie(req.Root)
 			if err != nil {
 				return nil, nil
 			}
@@ -381,7 +384,7 @@ func ServiceGetStorageRangesQuery(chain SnapshotReader, req *GetStorageRangesPac
 				// TODO-Kaia-SnapSync it would be better to continue rather than return. Do not waste the completed job until now.
 				return nil, nil
 			}
-			stTrie, err := statedb.NewStorageTrie(pacc.GetStorageRoot(), chain.StateCache().TrieDB(), nil)
+			stTrie, err := chain.OpenRawStorageTrie(pacc.GetStorageRoot())
 			if err != nil {
 				return nil, nil
 			}
@@ -445,9 +448,9 @@ func ServiceGetTrieNodesQuery(chain SnapshotReader, req *GetTrieNodesPacket, sta
 		req.Bytes = softResponseLimit
 	}
 	// Make sure we have the state associated with the request
-	triedb := chain.StateCache().TrieDB()
+	db := chain
 
-	accTrie, err := statedb.NewSecureTrie(req.Root, triedb, nil)
+	accTrie, err := db.OpenSecureTrie(req.Root)
 	if err != nil {
 		// We don't have the requested state available, bail out
 		return nil, nil
@@ -493,7 +496,7 @@ func ServiceGetTrieNodesQuery(chain SnapshotReader, req *GetTrieNodesPacket, sta
 			if pacc == nil {
 				break
 			}
-			stTrie, err := statedb.NewSecureStorageTrie(pacc.GetStorageRoot(), triedb, nil)
+			stTrie, err := db.OpenSecureStorageTrie(pacc.GetStorageRoot())
 			loads++ // always account database reads, even for failures
 			if err != nil {
 				break

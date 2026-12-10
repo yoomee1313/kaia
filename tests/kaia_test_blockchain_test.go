@@ -254,7 +254,7 @@ func (bcdata *BCData) MineABlock(transactions types.Transactions, signer types.S
 	}
 	prof.Profile("mine_prepareHeader", time.Now().Sub(start))
 
-	statedb, err := bcdata.bc.PrunableStateAt(bcdata.bc.CurrentBlock().Root(), bcdata.bc.CurrentBlock().NumberU64())
+	statedb, err := bcdata.bc.StateAt(bcdata.bc.CurrentBlock().Header())
 	if err != nil {
 		return nil, nil, nil, err
 	}

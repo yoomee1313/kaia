@@ -48,7 +48,7 @@ type testDownloader struct{}
 func (d *testDownloader) DeliverSnapPacket(peer *Peer, packet Packet) error { return nil }
 
 type testSnapshotReader struct {
-	db   state.Database
+	db   *state.Database
 	snap *snapshot.Tree
 }
 
@@ -60,12 +60,12 @@ type testKV struct {
 func NewTestSnapshotReader(items []*testKV) (*testSnapshotReader, common.Hash) {
 	memdb := database.NewMemoryDBManager()
 	db := state.NewDatabase(memdb)
-	trie, _ := statedb.NewTrie(common.Hash{}, db.TrieDB(), nil)
+	trie, _ := db.OpenRawTrie(common.Hash{})
 	for _, kv := range items {
 		trie.Update(kv.k, kv.v)
 	}
 	root, _ := trie.Commit(nil)
-	db.TrieDB().Commit(root, false, 0)
+	db.Commit(root, false, 0)
 
 	snap, _ := snapshot.New(memdb, db.TrieDB(), 256, root, false, true, false)
 
@@ -75,8 +75,20 @@ func NewTestSnapshotReader(items []*testKV) (*testSnapshotReader, common.Hash) {
 	}, root
 }
 
-func (r *testSnapshotReader) StateCache() state.Database {
-	return r.db
+func (r *testSnapshotReader) OpenRawTrie(root common.Hash) (*statedb.Trie, error) {
+	return r.db.OpenRawTrie(root)
+}
+
+func (r *testSnapshotReader) OpenRawStorageTrie(root common.ExtHash) (*statedb.Trie, error) {
+	return r.db.OpenRawStorageTrie(root)
+}
+
+func (r *testSnapshotReader) OpenSecureTrie(root common.Hash) (*statedb.SecureTrie, error) {
+	return r.db.OpenSecureTrie(root)
+}
+
+func (r *testSnapshotReader) OpenSecureStorageTrie(root common.ExtHash) (*statedb.SecureTrie, error) {
+	return r.db.OpenSecureStorageTrie(root)
 }
 
 func (r *testSnapshotReader) Snapshots() *snapshot.Tree {

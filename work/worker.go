@@ -232,7 +232,7 @@ func (self *worker) pending() (*types.Block, types.Receipts, *state.StateDB) {
 		return nil, nil, nil
 	}
 	receipts := self.chain.GetReceiptsByBlockHash(block.Hash())
-	state, err := self.chain.StateAt(block.Root())
+	state, err := self.chain.StateAt(block.Header())
 	if err != nil {
 		return nil, nil, nil
 	}
@@ -352,7 +352,7 @@ func (self *worker) update() {
 
 // makeCurrent creates a new environment for the current cycle.
 func (self *worker) makeCurrent(parent *types.Block, header *types.Header) error {
-	stateDB, err := self.chain.StateAt(parent.Root())
+	stateDB, err := self.chain.StateAt(parent.Header())
 	if err != nil {
 		return err
 	}

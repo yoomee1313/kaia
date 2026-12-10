@@ -33,7 +33,7 @@ StateDB caches stateObjects and mediates the operations to them.
 # Source Files
 
 Related functions and variables are defined in the files listed below
-  - database.go              : Defines Database and other interfaces used in the package
+  - database.go              : Defines Database, which wraps access to tries and contract code
   - dump.go                  : Functions to dump the contents of StateDB both in raw format and indented format
   - journal.go               : journal and state changes to track the list of state modifications since the last state commit
   - state_object.go          : Implementation of stateObject

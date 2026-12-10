@@ -24,13 +24,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus/faker"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 )
 
 func createLocalTestDB(t *testing.T) (string, database.DBManager) {
@@ -60,33 +60,34 @@ func TestBlockChain_migrateState(t *testing.T) {
 	}
 	defer chain.Stop()
 
-	chain.testMigrationHook = func() {
+	chain.states.SetMigrationHook(func() {
 		// sleep 2 seconds to write byte codes while migrating statedb
 		t.Log("taking 2 seconds for testing purpose...")
 		time.Sleep(2 * time.Second)
-	}
+	})
 
-	if err := chain.PrepareStateMigration(); err != nil {
+	if err := chain.States().PrepareMigration(chain.CurrentBlock().NumberU64()); err != nil {
 		t.Fatalf("failed to prepare state migration: %v", err)
 	}
 
 	b := chain.CurrentBlock()
-	if err := chain.StartStateMigration(b.NumberU64(), b.Root()); err != nil {
+	if err := chain.States().StartMigration(b.NumberU64(), b.Root()); err != nil {
 		t.Fatalf("failed to start state migration: %v", err)
 	}
 
 	// write code while statedb migration
 	expectedCode := []byte{0x60, 0x80, 0x60, 0x40}
 	codeHash := common.BytesToHash(expectedCode)
-	chain.stateCache.TrieDB().WriteCode(codeHash, expectedCode)
+	statedb.NewDatabase(chain.db).WriteCode(codeHash, expectedCode)
 
-	for chain.stateCache.TrieDB().InMigration() {
+	inMigration := func() bool { return statedb.NewDatabase(chain.db).InMigration() }
+	for inMigration() {
 		t.Log("It is in migration, sleeping 1 second")
 		time.Sleep(1 * time.Second)
 	}
 
 	// read code after deleting the original db
-	actualCode, _ := state.NewDatabase(chain.db).ContractCode(codeHash)
+	actualCode := statedb.NewDatabase(chain.db).ReadCode(codeHash)
 	if actualCode == nil || bytes.Compare(expectedCode, actualCode) != 0 {
 		t.Fatalf("mismatch bytecodes: (expected: %v, actual: %v)", common.Bytes2Hex(expectedCode), common.Bytes2Hex(actualCode))
 	}
@@ -110,12 +111,12 @@ func TestBlockChain_StopStateMigrationNotRunning(t *testing.T) {
 	}
 	defer chain.Stop()
 
-	if err := chain.stateCache.TrieDB().CreateMigrationDBAndSetStatus(100); err != nil {
+	if err := statedb.NewDatabase(chain.db).CreateMigrationDBAndSetStatus(100); err != nil {
 		t.Fatalf("failed to set the migration status: %v", err)
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- chain.StopStateMigration() }()
+	go func() { done <- chain.States().StopMigration() }()
 	select {
 	case err := <-done:
 		if err == nil {

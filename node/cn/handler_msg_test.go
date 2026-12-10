@@ -293,11 +293,11 @@ func TestNodeDataRequestMsg(t *testing.T) {
 		requestedHashes := []common.Hash{hashes[0], hashes[1]}
 		returnedData := [][]byte{hashes[1][:], hashes[0][:]}
 
-		mockCtrl, mockBlockChain, mockPeer, pm := prepareBlockChain(t)
+		mockCtrl, _, mockPeer, pm := prepareBlockChain(t)
 		msg := generateMsg(t, NodeDataRequestMsg, requestedHashes)
 
-		mockBlockChain.EXPECT().TrieNode(gomock.Eq(hashes[0])).Return(returnedData[0], nil).Times(1)
-		mockBlockChain.EXPECT().TrieNode(gomock.Eq(hashes[1])).Return(returnedData[1], nil).Times(1)
+		reader := &testNodeDataReader{nodes: map[common.Hash][]byte{hashes[0]: returnedData[0], hashes[1]: returnedData[1]}}
+		pm.nodeData = reader
 
 		mockPeer.EXPECT().SendNodeData(returnedData).Return(nil).Times(1)
 
@@ -1545,18 +1545,37 @@ func TestHandleNodeDataRequestMsg_PhantomFlood(t *testing.T) {
 	cap := downloader.MaxStateFetch
 	hashes := makePhantomHashes(4 * cap)
 
-	mockCtrl, mockBlockChain, mockPeer, pm := prepareBlockChain(t)
+	mockCtrl, _, mockPeer, pm := prepareBlockChain(t)
 	defer mockCtrl.Finish()
 
 	msg := generateMsg(t, NodeDataRequestMsg, hashes)
+	reader := &testNodeDataReader{}
+	pm.nodeData = reader
 
-	// lookups increments once per iteration, capped at 2*cap. Every miss falls
-	// through TrieNode to ContractCodeWithPrefix, so both fire 2*cap times.
-	mockBlockChain.EXPECT().TrieNode(gomock.Any()).Return(nil, nil).Times(2 * cap)
-	mockBlockChain.EXPECT().ContractCodeWithPrefix(gomock.Any()).Return(nil, nil).Times(2 * cap)
 	mockPeer.EXPECT().SendNodeData([][]byte(nil)).Return(nil).Times(1)
 
 	assert.NoError(t, handleNodeDataRequestMsg(pm, mockPeer, msg))
+	// lookups increments once per iteration, capped at 2*cap. Every miss falls
+	// through TrieNode to ContractCodeWithPrefix, so both fire 2*cap times.
+	assert.Equal(t, 2*cap, reader.trieNodeCalls)
+	assert.Equal(t, 2*cap, reader.codeCalls)
+}
+
+// testNodeDataReader serves the trie nodes in nodes and counts the lookups.
+type testNodeDataReader struct {
+	nodes         map[common.Hash][]byte
+	trieNodeCalls int
+	codeCalls     int
+}
+
+func (r *testNodeDataReader) TrieNode(hash common.Hash) ([]byte, error) {
+	r.trieNodeCalls++
+	return r.nodes[hash], nil
+}
+
+func (r *testNodeDataReader) ContractCodeWithPrefix(hash common.Hash) ([]byte, error) {
+	r.codeCalls++
+	return nil, nil
 }
 
 func TestHandleReceiptsRequestMsg_PhantomFlood(t *testing.T) {

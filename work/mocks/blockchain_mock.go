@@ -22,7 +22,6 @@ import (
 	valset "github.com/kaiachain/kaia/kaiax/valset"
 	params "github.com/kaiachain/kaia/params"
 	rlp "github.com/kaiachain/kaia/rlp"
-	snapshot "github.com/kaiachain/kaia/snapshot"
 )
 
 // MockBlockChain is a mock of BlockChain interface.
@@ -115,36 +114,6 @@ func (m *MockBlockChain) Config() *params.ChainConfig {
 func (mr *MockBlockChainMockRecorder) Config() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Config", reflect.TypeOf((*MockBlockChain)(nil).Config))
-}
-
-// ContractCode mocks base method.
-func (m *MockBlockChain) ContractCode(arg0 common.Hash) ([]byte, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ContractCode", arg0)
-	ret0, _ := ret[0].([]byte)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ContractCode indicates an expected call of ContractCode.
-func (mr *MockBlockChainMockRecorder) ContractCode(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContractCode", reflect.TypeOf((*MockBlockChain)(nil).ContractCode), arg0)
-}
-
-// ContractCodeWithPrefix mocks base method.
-func (m *MockBlockChain) ContractCodeWithPrefix(arg0 common.Hash) ([]byte, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ContractCodeWithPrefix", arg0)
-	ret0, _ := ret[0].([]byte)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ContractCodeWithPrefix indicates an expected call of ContractCodeWithPrefix.
-func (mr *MockBlockChainMockRecorder) ContractCodeWithPrefix(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContractCodeWithPrefix", reflect.TypeOf((*MockBlockChain)(nil).ContractCodeWithPrefix), arg0)
 }
 
 // CurrentBlock mocks base method.
@@ -340,21 +309,6 @@ func (m *MockBlockChain) GetBodyRLP(arg0 common.Hash) rlp.RawValue {
 func (mr *MockBlockChainMockRecorder) GetBodyRLP(arg0 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBodyRLP", reflect.TypeOf((*MockBlockChain)(nil).GetBodyRLP), arg0)
-}
-
-// GetContractStorageRoot mocks base method.
-func (m *MockBlockChain) GetContractStorageRoot(arg0 *types.Block, arg1 state.Database, arg2 common.Address) (common.ExtHash, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetContractStorageRoot", arg0, arg1, arg2)
-	ret0, _ := ret[0].(common.ExtHash)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetContractStorageRoot indicates an expected call of GetContractStorageRoot.
-func (mr *MockBlockChainMockRecorder) GetContractStorageRoot(arg0, arg1, arg2 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetContractStorageRoot", reflect.TypeOf((*MockBlockChain)(nil).GetContractStorageRoot), arg0, arg1, arg2)
 }
 
 // GetHeader mocks base method.
@@ -680,20 +634,6 @@ func (mr *MockBlockChainMockRecorder) PrepareHeader(arg0 interface{}) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareHeader", reflect.TypeOf((*MockBlockChain)(nil).PrepareHeader), arg0)
 }
 
-// PrepareStateMigration mocks base method.
-func (m *MockBlockChain) PrepareStateMigration() error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PrepareStateMigration")
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// PrepareStateMigration indicates an expected call of PrepareStateMigration.
-func (mr *MockBlockChainMockRecorder) PrepareStateMigration() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareStateMigration", reflect.TypeOf((*MockBlockChain)(nil).PrepareStateMigration))
-}
-
 // Processor mocks base method.
 func (m *MockBlockChain) Processor() blockchain.Processor {
 	m.ctrl.T.Helper()
@@ -706,21 +646,6 @@ func (m *MockBlockChain) Processor() blockchain.Processor {
 func (mr *MockBlockChainMockRecorder) Processor() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Processor", reflect.TypeOf((*MockBlockChain)(nil).Processor))
-}
-
-// PrunableStateAt mocks base method.
-func (m *MockBlockChain) PrunableStateAt(arg0 common.Hash, arg1 uint64) (*state.StateDB, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PrunableStateAt", arg0, arg1)
-	ret0, _ := ret[0].(*state.StateDB)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// PrunableStateAt indicates an expected call of PrunableStateAt.
-func (mr *MockBlockChainMockRecorder) PrunableStateAt(arg0, arg1 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrunableStateAt", reflect.TypeOf((*MockBlockChain)(nil).PrunableStateAt), arg0, arg1)
 }
 
 // RegisterKaiaxModules mocks base method.
@@ -761,20 +686,6 @@ func (mr *MockBlockChainMockRecorder) Rollback(arg0 interface{}) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rollback", reflect.TypeOf((*MockBlockChain)(nil).Rollback), arg0)
 }
 
-// SaveTrieNodeCacheToDisk mocks base method.
-func (m *MockBlockChain) SaveTrieNodeCacheToDisk() error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SaveTrieNodeCacheToDisk")
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// SaveTrieNodeCacheToDisk indicates an expected call of SaveTrieNodeCacheToDisk.
-func (mr *MockBlockChainMockRecorder) SaveTrieNodeCacheToDisk() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveTrieNodeCacheToDisk", reflect.TypeOf((*MockBlockChain)(nil).SaveTrieNodeCacheToDisk))
-}
-
 // Sealer mocks base method.
 func (m *MockBlockChain) Sealer() consensus.Sealer {
 	m.ctrl.T.Helper()
@@ -803,76 +714,6 @@ func (mr *MockBlockChainMockRecorder) SetHead(arg0 interface{}) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetHead", reflect.TypeOf((*MockBlockChain)(nil).SetHead), arg0)
 }
 
-// Snapshots mocks base method.
-func (m *MockBlockChain) Snapshots() *snapshot.Tree {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Snapshots")
-	ret0, _ := ret[0].(*snapshot.Tree)
-	return ret0
-}
-
-// Snapshots indicates an expected call of Snapshots.
-func (mr *MockBlockChainMockRecorder) Snapshots() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Snapshots", reflect.TypeOf((*MockBlockChain)(nil).Snapshots))
-}
-
-// StartCollectingTrieStats mocks base method.
-func (m *MockBlockChain) StartCollectingTrieStats(arg0 common.Address) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StartCollectingTrieStats", arg0)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// StartCollectingTrieStats indicates an expected call of StartCollectingTrieStats.
-func (mr *MockBlockChainMockRecorder) StartCollectingTrieStats(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartCollectingTrieStats", reflect.TypeOf((*MockBlockChain)(nil).StartCollectingTrieStats), arg0)
-}
-
-// StartContractWarmUp mocks base method.
-func (m *MockBlockChain) StartContractWarmUp(arg0 common.Address, arg1 uint) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StartContractWarmUp", arg0, arg1)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// StartContractWarmUp indicates an expected call of StartContractWarmUp.
-func (mr *MockBlockChainMockRecorder) StartContractWarmUp(arg0, arg1 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartContractWarmUp", reflect.TypeOf((*MockBlockChain)(nil).StartContractWarmUp), arg0, arg1)
-}
-
-// StartStateMigration mocks base method.
-func (m *MockBlockChain) StartStateMigration(arg0 uint64, arg1 common.Hash) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StartStateMigration", arg0, arg1)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// StartStateMigration indicates an expected call of StartStateMigration.
-func (mr *MockBlockChainMockRecorder) StartStateMigration(arg0, arg1 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartStateMigration", reflect.TypeOf((*MockBlockChain)(nil).StartStateMigration), arg0, arg1)
-}
-
-// StartWarmUp mocks base method.
-func (m *MockBlockChain) StartWarmUp(arg0 uint) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StartWarmUp", arg0)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// StartWarmUp indicates an expected call of StartWarmUp.
-func (mr *MockBlockChainMockRecorder) StartWarmUp(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartWarmUp", reflect.TypeOf((*MockBlockChain)(nil).StartWarmUp), arg0)
-}
-
 // State mocks base method.
 func (m *MockBlockChain) State() (*state.StateDB, error) {
 	m.ctrl.T.Helper()
@@ -888,8 +729,22 @@ func (mr *MockBlockChainMockRecorder) State() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "State", reflect.TypeOf((*MockBlockChain)(nil).State))
 }
 
+// States mocks base method.
+func (m *MockBlockChain) States() *state.Manager {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "States")
+	ret0, _ := ret[0].(*state.Manager)
+	return ret0
+}
+
+// States indicates an expected call of States.
+func (mr *MockBlockChainMockRecorder) States() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "States", reflect.TypeOf((*MockBlockChain)(nil).States))
+}
+
 // StateAt mocks base method.
-func (m *MockBlockChain) StateAt(arg0 common.Hash) (*state.StateDB, error) {
+func (m *MockBlockChain) StateAt(arg0 *types.Header) (*state.StateDB, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "StateAt", arg0)
 	ret0, _ := ret[0].(*state.StateDB)
@@ -903,55 +758,6 @@ func (mr *MockBlockChainMockRecorder) StateAt(arg0 interface{}) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StateAt", reflect.TypeOf((*MockBlockChain)(nil).StateAt), arg0)
 }
 
-// StateAtWithPersistent mocks base method.
-func (m *MockBlockChain) StateAtWithPersistent(arg0 common.Hash) (*state.StateDB, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StateAtWithPersistent", arg0)
-	ret0, _ := ret[0].(*state.StateDB)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// StateAtWithPersistent indicates an expected call of StateAtWithPersistent.
-func (mr *MockBlockChainMockRecorder) StateAtWithPersistent(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StateAtWithPersistent", reflect.TypeOf((*MockBlockChain)(nil).StateAtWithPersistent), arg0)
-}
-
-// StateCache mocks base method.
-func (m *MockBlockChain) StateCache() state.Database {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StateCache")
-	ret0, _ := ret[0].(state.Database)
-	return ret0
-}
-
-// StateCache indicates an expected call of StateCache.
-func (mr *MockBlockChainMockRecorder) StateCache() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StateCache", reflect.TypeOf((*MockBlockChain)(nil).StateCache))
-}
-
-// StateMigrationStatus mocks base method.
-func (m *MockBlockChain) StateMigrationStatus() (bool, uint64, int, int, int, float64, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StateMigrationStatus")
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(uint64)
-	ret2, _ := ret[2].(int)
-	ret3, _ := ret[3].(int)
-	ret4, _ := ret[4].(int)
-	ret5, _ := ret[5].(float64)
-	ret6, _ := ret[6].(error)
-	return ret0, ret1, ret2, ret3, ret4, ret5, ret6
-}
-
-// StateMigrationStatus indicates an expected call of StateMigrationStatus.
-func (mr *MockBlockChainMockRecorder) StateMigrationStatus() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StateMigrationStatus", reflect.TypeOf((*MockBlockChain)(nil).StateMigrationStatus))
-}
-
 // Stop mocks base method.
 func (m *MockBlockChain) Stop() {
 	m.ctrl.T.Helper()
@@ -962,34 +768,6 @@ func (m *MockBlockChain) Stop() {
 func (mr *MockBlockChainMockRecorder) Stop() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stop", reflect.TypeOf((*MockBlockChain)(nil).Stop))
-}
-
-// StopStateMigration mocks base method.
-func (m *MockBlockChain) StopStateMigration() error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StopStateMigration")
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// StopStateMigration indicates an expected call of StopStateMigration.
-func (mr *MockBlockChainMockRecorder) StopStateMigration() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StopStateMigration", reflect.TypeOf((*MockBlockChain)(nil).StopStateMigration))
-}
-
-// StopWarmUp mocks base method.
-func (m *MockBlockChain) StopWarmUp() error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StopWarmUp")
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// StopWarmUp indicates an expected call of StopWarmUp.
-func (mr *MockBlockChainMockRecorder) StopWarmUp() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StopWarmUp", reflect.TypeOf((*MockBlockChain)(nil).StopWarmUp))
 }
 
 // SubscribeChainEvent mocks base method.
@@ -1060,21 +838,6 @@ func (m *MockBlockChain) SubscribeRemovedLogsEvent(arg0 chan<- blockchain.Remove
 func (mr *MockBlockChainMockRecorder) SubscribeRemovedLogsEvent(arg0 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeRemovedLogsEvent", reflect.TypeOf((*MockBlockChain)(nil).SubscribeRemovedLogsEvent), arg0)
-}
-
-// TrieNode mocks base method.
-func (m *MockBlockChain) TrieNode(arg0 common.Hash) ([]byte, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TrieNode", arg0)
-	ret0, _ := ret[0].([]byte)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// TrieNode indicates an expected call of TrieNode.
-func (mr *MockBlockChainMockRecorder) TrieNode(arg0 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TrieNode", reflect.TypeOf((*MockBlockChain)(nil).TrieNode), arg0)
 }
 
 // ValidateHeader mocks base method.

@@ -15,6 +15,7 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -145,7 +146,7 @@ func testStateReexec_prune(t *testing.T, node *blockchainTestNode, nums []uint64
 	for _, num := range nums {
 		block := node.cn.BlockChain().GetBlockByNumber(num)
 		root := block.Header().Root
-		node.cn.BlockChain().StateCache().TrieDB().DeleteTrieNode(root.ExtendZero())
+		statedb.NewDatabase(node.cn.ChainDB()).DeleteTrieNode(root.ExtendZero())
 	}
 }
 

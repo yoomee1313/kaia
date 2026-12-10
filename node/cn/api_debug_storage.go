@@ -38,26 +38,26 @@ import (
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StartWarmUp retrieves all state/storage tries of the latest committed state root and caches the tries.
 func (api *DebugStorageCNAPI) StartWarmUp(minLoad uint) error {
-	return api.cn.blockchain.StartWarmUp(minLoad)
+	return api.cn.blockchain.States().StartWarmUp(minLoad)
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StartContractWarmUp retrieves a storage trie of the latest state root and caches the trie
 // corresponding to the given contract address.
 func (api *DebugStorageCNAPI) StartContractWarmUp(contractAddr common.Address, minLoad uint) error {
-	return api.cn.blockchain.StartContractWarmUp(contractAddr, minLoad)
+	return api.cn.blockchain.States().StartContractWarmUp(contractAddr, minLoad)
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StopWarmUp stops the warming up process.
 func (api *DebugStorageCNAPI) StopWarmUp() error {
-	return api.cn.blockchain.StopWarmUp()
+	return api.cn.blockchain.States().StopWarmUp()
 }
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 // StartCollectingTrieStats  collects state/storage trie statistics and print in the log.
 func (api *DebugStorageCNAPI) StartCollectingTrieStats(contractAddr common.Address) error {
-	return api.cn.blockchain.StartCollectingTrieStats(contractAddr)
+	return api.cn.blockchain.States().StartCollectingTrieStats(contractAddr)
 }
 
 // DebugStorageCNAPI is the collection of CN full node APIs exposed over
@@ -75,7 +75,7 @@ func NewDebugStorageCNAPI(config *params.ChainConfig, cn *CN) *DebugStorageCNAPI
 
 // Preimage is a debug API function that returns the preimage for a sha3 hash, if known.
 func (api *DebugStorageCNAPI) Preimage(ctx context.Context, hash common.Hash) (hexutil.Bytes, error) {
-	if preimage := api.cn.BlockChain().StateCache().TrieDB().ReadPreimage(hash); preimage != nil {
+	if preimage := statedb.NewDatabase(api.cn.ChainDB()).ReadPreimage(hash); preimage != nil {
 		return preimage, nil
 	}
 	return nil, errors.New("unknown preimage")

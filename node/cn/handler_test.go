@@ -1353,9 +1353,6 @@ func newTestBackendWithGenerator(blocks int, generator func(int, *blockchain.Blo
 	if _, err := chain.InsertChain(bs); err != nil {
 		panic(err)
 	}
-	for i, block := range bs {
-		chain.StateCache().TrieDB().Commit(block.Root(), false, uint64(i))
-	}
 
 	return db, chain
 }

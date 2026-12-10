@@ -1128,7 +1128,7 @@ func TestEthAPI_GetProofStorage(t *testing.T) {
 			stateDB.SetState(addr, slot, value)
 			root, err := stateDB.Commit(false)
 			require.NoError(t, err)
-			require.NoError(t, db.TrieDB().Commit(root, false, 0))
+			require.NoError(t, db.Commit(root, false, 0))
 
 			header := &types.Header{Number: big.NewInt(1), Root: root}
 			mockBackend.EXPECT().StateAndHeaderByNumberOrHash(gomock.Any(), gomock.Any()).DoAndReturn(

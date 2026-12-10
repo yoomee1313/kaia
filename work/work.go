@@ -43,7 +43,6 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/work/builder"
 )
@@ -252,16 +251,12 @@ type BlockChain interface {
 	GetReceiptsByBlockHash(blockHash common.Hash) types.Receipts
 
 	InsertChain(chain types.Blocks) (int, error)
-	TrieNode(hash common.Hash) ([]byte, error)
-	ContractCode(hash common.Hash) ([]byte, error)
-	ContractCodeWithPrefix(hash common.Hash) ([]byte, error)
 	Config() *params.ChainConfig
 	State() (*state.StateDB, error)
 	Rollback(chain []common.Hash)
 	InsertReceiptChain(blockChain types.Blocks, receiptChain []types.Receipts) (int, error)
 	InsertHeaderChain(chain []*types.Header, checkFreq int) (int, error)
 	FastSyncCommitHead(hash common.Hash) error
-	StateCache() state.Database
 
 	SubscribeChainEvent(ch chan<- blockchain.ChainEvent) event.Subscription
 	SetHead(head uint64) error
@@ -277,9 +272,8 @@ type BlockChain interface {
 	Processor() blockchain.Processor
 	BadBlocks() ([]blockchain.BadBlockArgs, error)
 	GetCanonicalHash(number uint64) common.Hash
-	StateAt(root common.Hash) (*state.StateDB, error)
-	PrunableStateAt(root common.Hash, num uint64) (*state.StateDB, error)
-	StateAtWithPersistent(root common.Hash) (*state.StateDB, error)
+	StateAt(header *types.Header) (*state.StateDB, error)
+	States() *state.Manager
 	Export(w io.Writer) error
 	ExportN(w io.Writer, first, last uint64) error
 	ValidateHeader(header *types.Header) error
@@ -302,22 +296,12 @@ type BlockChain interface {
 	ApplyTransaction(config *params.ChainConfig, author *common.Address, statedb *state.StateDB, header *types.Header, tx *types.Transaction, usedGas *uint64, cfg *vm.Config) (*types.Receipt, *vm.InternalTxTrace, error)
 
 	// State Migration
-	PrepareStateMigration() error
-	StartStateMigration(uint64, common.Hash) error
-	StopStateMigration() error
-	StateMigrationStatus() (bool, uint64, int, int, int, float64, error)
 
 	// Warm up
-	StartWarmUp(minLoad uint) error
-	StartContractWarmUp(contractAddr common.Address, minLoad uint) error
-	StopWarmUp() error
 
 	// Collect state/storage trie statistics
-	StartCollectingTrieStats(contractAddr common.Address) error
-	GetContractStorageRoot(block *types.Block, db state.Database, contractAddr common.Address) (common.ExtHash, error)
 
 	// Save trie node cache to this
-	SaveTrieNodeCacheToDisk() error
 
 	// KES
 	BlockSubscriptionLoop(pool *blockchain.TxPool)
@@ -327,5 +311,4 @@ type BlockChain interface {
 	CurrentBlockUpdateLoop(pool *blockchain.TxPool)
 
 	// Snapshot
-	Snapshots() *snapshot.Tree
 }

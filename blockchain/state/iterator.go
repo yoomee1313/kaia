@@ -127,7 +127,7 @@ func (it *NodeIterator) step() error {
 
 	if pa := account.GetProgramAccount(obj); pa != nil {
 		// TODO-FlatTrie: Determine the account's address from the LeafKey.
-		dataTrie, err := it.state.db.OpenStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
+		dataTrie, err := it.state.db.openStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
 		if err != nil {
 			return err
 		}
@@ -188,13 +188,13 @@ func (it *NodeIterator) retrieve() bool {
 }
 
 // CheckStateConsistencyParallel checks the consistency of all state/storage trie of given two state databases in parallel.
-func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.Hash, quitCh chan struct{}) error {
+func CheckStateConsistencyParallel(oldDB *Database, newDB *Database, root common.Hash, quitCh chan struct{}) error {
 	// Check if the tries can be called
-	_, err := oldDB.OpenTrie(root, nil)
+	_, err := oldDB.openTrie(root, nil)
 	if err != nil {
 		return errors.WithMessage(err, "can not open oldDB trie")
 	}
-	_, err = newDB.OpenTrie(root, nil)
+	_, err = newDB.openTrie(root, nil)
 	if err != nil {
 		return errors.WithMessage(err, "can not open newDB trie")
 	}
@@ -249,7 +249,7 @@ func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.H
 // concurrentIterator checks the consistency of all state/storage trie of given two state database
 // and pass the result via the channel. The 'root' here can be a subtrie root.
 // Does not work with Live Pruning.
-func concurrentIterator(oldDB Database, newDB Database, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
+func concurrentIterator(oldDB *Database, newDB *Database, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
 	defer func() {
 		finishCh <- resultErr
 	}()
@@ -326,7 +326,7 @@ func concurrentIterator(oldDB Database, newDB Database, root common.ExtHash, qui
 }
 
 // CheckStateConsistency checks the consistency of all state/storage trie of given two state database.
-func CheckStateConsistency(oldDB Database, newDB Database, root common.Hash, mapSize int, quit chan struct{}) error {
+func CheckStateConsistency(oldDB *Database, newDB *Database, root common.Hash, mapSize int, quit chan struct{}) error {
 	// Create and iterate a state trie rooted in a sub-node
 	oldState, err := New(root, oldDB, nil, nil)
 	if err != nil {

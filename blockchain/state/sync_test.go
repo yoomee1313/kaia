@@ -47,7 +47,7 @@ type testAccount struct {
 }
 
 // makeTestState create a sample test state to test node-wise reconstruction.
-func makeTestState(t *testing.T) (Database, common.Hash, []*testAccount) {
+func makeTestState(t *testing.T) (*Database, common.Hash, []*testAccount) {
 	// Create an empty state
 	db := NewDatabase(database.NewMemoryDBManager())
 	statedb, err := New(common.Hash{}, db, nil, nil)
@@ -383,8 +383,8 @@ func TestCheckStateConsistencyMissNode(t *testing.T) {
 			// Delete trie nodes or codes
 			if code {
 				data, _ = srcState.ContractCode(codehash)
-				srcState.DeleteCode(codehash)
-				newState.DeleteCode(codehash)
+				srcState.deleteCode(codehash)
+				newState.deleteCode(codehash)
 			} else {
 				data, _ = srcState.TrieDB().ReadTrieNode(nodehash)
 				srcState.TrieDB().DeleteTrieNode(nodehash)
@@ -674,7 +674,7 @@ func TestIncompleteStateSync(t *testing.T) {
 		)
 		if code {
 			val, _ = dstState.ContractCode(codehash)
-			dstState.DeleteCode(codehash)
+			dstState.deleteCode(codehash)
 		} else {
 			val, _ = dstState.TrieDB().ReadTrieNode(nodehash)
 			dstState.TrieDB().DeleteTrieNode(nodehash)

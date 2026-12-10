@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia"
+	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/event"
@@ -38,7 +39,6 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/node/cn/snap"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/rcrowley/go-metrics"
@@ -227,7 +227,7 @@ type BlockChain interface {
 	InsertReceiptChain(types.Blocks, []types.Receipts) (int, error)
 
 	// Snapshots returns the blockchain snapshot tree.
-	Snapshots() *snapshot.Tree
+	States() *state.Manager
 
 	// Config retrieves the blockchain configuration.
 	Config() *params.ChainConfig
@@ -419,8 +419,8 @@ func (d *Downloader) synchronise(id string, hash common.Hash, td *big.Int, mode 
 			// Snap sync uses the snapshot namespace to store potentially flakey data until
 			// sync completely heals and finishes. Pause snapshot maintenance in the mean
 			// time to prevent access.
-			if snapshots := d.blockchain.Snapshots(); snapshots != nil { // Only nil in tests
-				snapshots.Disable()
+			if states := d.blockchain.States(); states != nil && states.Snapshots() != nil { // Only nil in tests
+				states.Snapshots().Disable()
 				logger.Warn("State snapshot is disabled")
 			}
 			logger.Warn("Enabling snapshot sync prototype")

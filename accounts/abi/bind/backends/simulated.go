@@ -136,7 +136,7 @@ func (b *SimulatedBackend) rollback() {
 	stateDB, _ := b.blockchain.State()
 
 	b.pendingBlock = blocks[0]
-	b.pendingState, _ = state.New(b.pendingBlock.Root(), stateDB.Database(), nil, nil)
+	b.pendingState, _ = stateDB.Reopen(b.pendingBlock.Root())
 	b.pendingReceipts = receipts[0]
 }
 
@@ -149,7 +149,7 @@ func (b *SimulatedBackend) stateByBlockNumber(ctx context.Context, blockNumber *
 	if err != nil {
 		return nil, err
 	}
-	return b.blockchain.StateAt(block.Root())
+	return b.blockchain.StateAt(block.Header())
 }
 
 // CodeAt returns the code associated with a certain account in the blockchain.
@@ -541,7 +541,7 @@ func (b *SimulatedBackend) SendTransaction(_ context.Context, tx *types.Transact
 	stateDB, _ := b.blockchain.State()
 
 	b.pendingBlock = blocks[0]
-	b.pendingState, _ = state.New(b.pendingBlock.Root(), stateDB.Database(), nil, nil)
+	b.pendingState, _ = stateDB.Reopen(b.pendingBlock.Root())
 	b.pendingReceipts = receipts[0]
 	return nil
 }
@@ -662,7 +662,7 @@ func (b *SimulatedBackend) AdjustTime(adjustment time.Duration) error {
 	stateDB, _ := b.blockchain.State()
 
 	b.pendingBlock = blocks[0]
-	b.pendingState, _ = state.New(b.pendingBlock.Root(), stateDB.Database(), nil, nil)
+	b.pendingState, _ = stateDB.Reopen(b.pendingBlock.Root())
 	b.pendingReceipts = receipts[0]
 
 	return nil

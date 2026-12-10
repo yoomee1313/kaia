@@ -72,7 +72,7 @@ func (api *DebugCNAPI) DumpBlock(ctx context.Context, blockNrOrHash rpc.BlockNum
 			return state.Dump{}, fmt.Errorf("block %v not found", blockNrOrHashString)
 		}
 	}
-	stateDb, err := api.cn.BlockChain().StateAtWithPersistent(block.Root())
+	stateDb, err := api.cn.BlockChain().StateAt(block.Header())
 	if err != nil {
 		return state.Dump{}, err
 	}
@@ -104,8 +104,7 @@ func (api *DebugCNAPI) DumpStateTrie(ctx context.Context, blockNrOrHash rpc.Bloc
 		Tries: make([]Trie, 0),
 	}
 
-	db := state.NewDatabaseWithExistingCache(api.cn.chainDB, api.cn.blockchain.StateCache().TrieDB().TrieNodeCache())
-	stateDB, err := state.New(block.Root(), db, nil, nil)
+	stateDB, err := api.cn.blockchain.States().IsolatedStateAt(block.Root())
 	if err != nil {
 		return DumpStateTrieResult{}, err
 	}
@@ -174,13 +173,13 @@ func (api *DebugCNAPI) GetModifiedAccountsByHash(startHash common.Hash, endHash 
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 func (api *DebugCNAPI) getModifiedAccounts(startBlock, endBlock *types.Block) ([]common.Address, error) {
-	trieDB := api.cn.blockchain.StateCache().TrieDB()
+	db := api.cn.blockchain.States()
 
-	oldTrie, err := statedb.NewSecureTrie(startBlock.Root(), trieDB, nil)
+	oldTrie, err := db.OpenSecureTrie(startBlock.Root())
 	if err != nil {
 		return nil, err
 	}
-	newTrie, err := statedb.NewSecureTrie(endBlock.Root(), trieDB, nil)
+	newTrie, err := db.OpenSecureTrie(endBlock.Root())
 	if err != nil {
 		return nil, err
 	}
@@ -244,21 +243,21 @@ func (api *DebugCNAPI) GetModifiedStorageNodesByNumber(ctx context.Context, cont
 
 // TODO-Kaia: Rearrange DebugCNAPI and DebugStorageCNAPI receivers
 func (api *DebugCNAPI) getModifiedStorageNodes(contractAddr common.Address, startBlock, endBlock *types.Block, printDetail *bool) (int, error) {
-	startBlockRoot, err := api.cn.blockchain.GetContractStorageRoot(startBlock, api.cn.blockchain.StateCache(), contractAddr)
+	startBlockRoot, err := api.cn.blockchain.States().ContractStorageRoot(startBlock.Root(), contractAddr)
 	if err != nil {
 		return 0, err
 	}
-	endBlockRoot, err := api.cn.blockchain.GetContractStorageRoot(endBlock, api.cn.blockchain.StateCache(), contractAddr)
+	endBlockRoot, err := api.cn.blockchain.States().ContractStorageRoot(endBlock.Root(), contractAddr)
 	if err != nil {
 		return 0, err
 	}
 
-	trieDB := api.cn.blockchain.StateCache().TrieDB()
-	oldTrie, err := statedb.NewSecureStorageTrie(startBlockRoot, trieDB, nil)
+	db := api.cn.blockchain.States()
+	oldTrie, err := db.OpenSecureStorageTrie(startBlockRoot)
 	if err != nil {
 		return 0, err
 	}
-	newTrie, err := statedb.NewSecureStorageTrie(endBlockRoot, trieDB, nil)
+	newTrie, err := db.OpenSecureStorageTrie(endBlockRoot)
 	if err != nil {
 		return 0, err
 	}

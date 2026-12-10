@@ -65,7 +65,7 @@ var (
 // StateDBs within the Kaia protocol are used to cache stateObjects from Merkle Patricia Trie
 // and mediate the operations to them.
 type StateDB struct {
-	db       Database
+	db       *Database
 	trie     Trie
 	trieOpts *statedb.TrieOpts
 
@@ -126,7 +126,7 @@ type StateDB struct {
 }
 
 // Create a new state from a given trie.
-func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
+func New(root common.Hash, db *Database, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
 	// For FlatTrie, find the canonical block number from the state root. FlatTrie database is addressed by the block numbers, not state roots.
 	if opts == nil {
 		opts = &statedb.TrieOpts{}
@@ -138,7 +138,7 @@ func New(root common.Hash, db Database, snaps *snapshot.Tree, opts *statedb.Trie
 	}
 
 	// Open the account trie.
-	tr, err := db.OpenTrie(root, opts)
+	tr, err := db.openTrie(root, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -201,12 +201,12 @@ func blockNumberFromRoot(db *statedb.Database, root common.Hash) (uint64, error)
 
 // RLockGCCachedNode locks the GC lock of CachedNode.
 func (s *StateDB) LockGCCachedNode() {
-	s.db.RLockGCCachedNode()
+	s.db.rLockGCCachedNode()
 }
 
 // RUnlockGCCachedNode unlocks the GC lock of CachedNode.
 func (s *StateDB) UnlockGCCachedNode() {
-	s.db.RUnlockGCCachedNode()
+	s.db.rUnlockGCCachedNode()
 }
 
 // setError remembers the first non-nil error it is called with.
@@ -229,7 +229,7 @@ func (s *StateDB) Reset(root common.Hash) error {
 	}
 	s.trieOpts.BaseBlockNumber = blockNum
 
-	tr, err := s.db.OpenTrie(root, s.trieOpts)
+	tr, err := s.db.openTrie(root, s.trieOpts)
 	if err != nil {
 		return err
 	}
@@ -459,9 +459,23 @@ func (s *StateDB) GetKey(addr common.Address) accountkey.AccountKey {
 	return accountkey.NewAccountKeyLegacy()
 }
 
-// Database retrieves the low level database supporting the lower level trie ops.
-func (s *StateDB) Database() Database {
-	return s.db
+// Reopen opens the state of root on the state database of s, without the
+// snapshots.
+func (s *StateDB) Reopen(root common.Hash) (*StateDB, error) {
+	return New(root, s.db, nil, nil)
+}
+
+// FlushTrie writes the trie of the state of root, committed to the memory of
+// the state database of s, and the preimages collected so far to disk.
+// blockNum is the block of the state.
+func (s *StateDB) FlushTrie(root common.Hash, report bool, blockNum uint64) error {
+	return s.db.Commit(root, report, blockNum)
+}
+
+// MemorySize returns the sizes of the trie nodes in the memory of the state
+// database of s, with and without their flush list, and of its preimages.
+func (s *StateDB) MemorySize() (common.StorageSize, common.StorageSize, common.StorageSize) {
+	return s.db.Size()
 }
 
 // StorageTrie returns the storage trie of an account.
@@ -947,7 +961,7 @@ func (s *StateDB) Set(src *StateDB) {
 func copyStateDB(dst, src *StateDB) {
 	// Copy all the basic fields, initialize the memory ones
 	dst.db = src.db
-	dst.trie = src.db.CopyTrie(src.trie)
+	dst.trie = src.db.copyTrie(src.trie)
 	dst.trieOpts = src.trieOpts
 
 	dst.stateObjects = make(map[common.Address]*stateObject, len(src.stateObjects))
@@ -1247,6 +1261,48 @@ func (s *StateDB) GetContractStorageRoot(contractAddr common.Address) (common.Ex
 		return common.ExtHash{}, errNotProgramAccount
 	}
 	return pa.GetStorageRoot(), nil
+}
+
+// proofList collects the nodes of a Merkle proof.
+type proofList [][]byte
+
+func (n *proofList) WriteMerkleProof(key, value []byte) {
+	*n = append(*n, common.CopyBytes(value))
+}
+
+// GetProof returns the Merkle proof of the account of addr in the state of
+// root, and the Merkle proofs of the storage slots of keys of the contract at
+// addr. It opens each trie once, from the trie nodes on disk or in memory.
+func (s *StateDB) GetProof(root common.Hash, addr common.Address, keys []common.Hash) ([][]byte, [][][]byte, error) {
+	var storageProofs [][][]byte
+	if len(keys) > 0 {
+		storageRoot, err := s.GetContractStorageRoot(addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		storageTrie, err := s.db.OpenRawStorageTrie(storageRoot)
+		if err != nil {
+			return nil, nil, err
+		}
+		storageProofs = make([][][]byte, len(keys))
+		for i, key := range keys {
+			var proof proofList
+			if err := storageTrie.Prove(crypto.Keccak256(key.Bytes()), 0, &proof); err != nil {
+				return nil, nil, err
+			}
+			storageProofs[i] = proof
+		}
+	}
+
+	trie, err := s.db.OpenRawTrie(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	var accountProof proofList
+	if err := trie.Prove(crypto.Keccak256(addr.Bytes()), 0, &accountProof); err != nil {
+		return nil, nil, err
+	}
+	return accountProof, storageProofs, nil
 }
 
 // Prepare handles the preparatory steps for executing a state transition with.

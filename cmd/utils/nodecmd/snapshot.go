@@ -215,11 +215,11 @@ func traceTrie(ctx *cli.Context) error {
 
 	logger.Info("Trace Start", "BlockNum", blockNumber)
 
-	sdb, err := state.New(root, state.NewDatabase(dbm), nil, nil)
-	if err != nil {
+	stateDB := state.NewDatabase(dbm)
+	if _, err := state.New(root, stateDB, nil, nil); err != nil {
 		return fmt.Errorf("Failed to open newDB trie : %v", err)
 	}
-	trieDB := sdb.Database().TrieDB()
+	trieDB := statedb.NewDatabase(dbm)
 
 	// Get root-node childrens to create goroutine by number of childrens
 	children, err := trieDB.NodeChildren(root.ExtendZero())
@@ -244,7 +244,7 @@ func traceTrie(ctx *cli.Context) error {
 	for _, child := range children {
 		go func(child common.Hash) {
 			defer childWait.Done()
-			doTraceTrie(sdb.Database(), child)
+			doTraceTrie(stateDB, child)
 		}(child.Unextend())
 	}
 
@@ -254,7 +254,7 @@ func traceTrie(ctx *cli.Context) error {
 	return nil
 }
 
-func doTraceTrie(db state.Database, root common.Hash) (resultErr error) {
+func doTraceTrie(db *state.Database, root common.Hash) (resultErr error) {
 	logger.Info("Trie Tracer Start", "Hash Root", root)
 	// Create and iterate a state trie rooted in a sub-node
 	oldState, err := state.New(root, db, nil, nil)
@@ -293,10 +293,6 @@ func doTraceTrie(db state.Database, root common.Hash) (resultErr error) {
 func iterateTrie(ctx *cli.Context) error {
 	stack := MakeFullNode(ctx)
 	dbm := stack.OpenDatabase(getConfig(ctx))
-	sdb, err := state.New(common.Hash{}, state.NewDatabase(dbm), nil, nil)
-	if err != nil {
-		return fmt.Errorf("Failed to open newDB trie : %v", err)
-	}
 
 	logger.Info("TrieDB Iterator Start", "node count : all node count, nil node count : key or value is nil node count")
 	cnt, nilCnt := uint64(0), uint64(0)
@@ -307,7 +303,7 @@ func iterateTrie(ctx *cli.Context) error {
 		}
 	}()
 
-	it := sdb.Database().TrieDB().DiskDB().Table(database.StateTrieDB).NewIterator(nil, nil)
+	it := dbm.Table(database.StateTrieDB).NewIterator(nil, nil)
 	defer it.Release()
 	for it.Next() {
 		cnt++

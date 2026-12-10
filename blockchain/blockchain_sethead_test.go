@@ -24,6 +24,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/consensus/faker"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -142,18 +143,23 @@ func testSetHead(t *testing.T, tt *rewindTest) {
 	if _, err := chain.InsertChain(canonblocks[:tt.commitBlock]); err != nil {
 		t.Fatalf("Failed to import canonical chain start: %v", err)
 	}
+	// Any state of the chain reaches the trie nodes of the chain in memory
+	sdb, err := chain.State()
+	if err != nil {
+		t.Fatalf("Failed to open the state of the chain: %v", err)
+	}
 	if tt.commitBlock > 0 {
-		chain.stateCache.TrieDB().Commit(canonblocks[tt.commitBlock-1].Root(), true, tt.commitBlock)
+		sdb.FlushTrie(canonblocks[tt.commitBlock-1].Root(), true, tt.commitBlock)
 	}
 	if _, err := chain.InsertChain(canonblocks[tt.commitBlock:]); err != nil {
 		t.Fatalf("Failed to import canonical chain tail: %v", err)
 	}
 	// Manually dereference anything not committed to not have to work with 128+ tries
 	for _, block := range sideblocks {
-		chain.stateCache.TrieDB().Dereference(block.Root())
+		chain.states.ReleaseState(sdb, block.Root())
 	}
 	for _, block := range canonblocks {
-		chain.stateCache.TrieDB().Dereference(block.Root())
+		chain.states.ReleaseState(sdb, block.Root())
 	}
 
 	// Set the head of the chain back to the requested number
@@ -302,12 +308,12 @@ func testSetHeadEarlyExit(t *testing.T, tt *rewindTest) {
 		t.Fatalf("Failed to import canonical chain start: %v", err)
 	}
 
-	chain.stateCache.TrieDB().WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
+	statedb.NewDatabase(chain.db).WriteLastPrunedBlockNumber(tt.setheadBlock + 1)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	chain.stateCache.TrieDB().WriteLastPrunedBlockNumber(tt.setheadBlock)
+	statedb.NewDatabase(chain.db).WriteLastPrunedBlockNumber(tt.setheadBlock)
 	assert.Error(t, chain.SetHead(tt.setheadBlock))
 
-	chain.stateCache.TrieDB().WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
+	statedb.NewDatabase(chain.db).WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
 	assert.Nil(t, chain.SetHead(tt.setheadBlock))
 }

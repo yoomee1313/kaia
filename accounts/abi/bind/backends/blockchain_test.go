@@ -68,11 +68,22 @@ func (d *dummyGovModule) GetParamSet(blockNum uint64) gov.ParamSet {
 }
 
 func newTestBlockchain() *blockchain.BlockChain {
+	bc, _ := newTestBlockchainAndDB()
+	return bc
+}
+
+// newTestBlockchainAndDB returns a test chain and its database.
+func newTestBlockchainAndDB() (*blockchain.BlockChain, database.DBManager) {
 	config := params.TestChainConfig.Copy()
-	return newTestBlockchainWithConfig(config)
+	return newTestBlockchainWithConfigAndDB(config)
 }
 
 func newTestBlockchainWithConfig(config *params.ChainConfig) *blockchain.BlockChain {
+	bc, _ := newTestBlockchainWithConfigAndDB(config)
+	return bc
+}
+
+func newTestBlockchainWithConfigAndDB(config *params.ChainConfig) (*blockchain.BlockChain, database.DBManager) {
 	alloc := blockchain.GenesisAlloc{
 		testAddr:  {Balance: big.NewInt(10000000000)},
 		code1Addr: {Balance: big.NewInt(0), Code: code1Bytes},
@@ -90,7 +101,7 @@ func newTestBlockchainWithConfig(config *params.ChainConfig) *blockchain.BlockCh
 	blocks, _ := blockchain.GenerateChain(config, block, faker.NewFaker(), db, 10, func(i int, b *blockchain.BlockGen) {})
 	bc.InsertChain(blocks)
 
-	return bc
+	return bc, db
 }
 
 func TestBlockchainCodeAt(t *testing.T) {
@@ -269,7 +280,7 @@ func TestBlockChainEstimateGas(t *testing.T) {
 func TestBlockChainSendTransaction(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlError)
 
-	bc := newTestBlockchain()
+	bc, db := newTestBlockchainAndDB()
 	block := bc.CurrentBlock()
 	state, err := bc.State()
 	txPoolConfig := blockchain.DefaultTxPoolConfig
@@ -297,7 +308,7 @@ func TestBlockChainSendTransaction(t *testing.T) {
 		t.Errorf("could not add tx to pending block: %v", err)
 	}
 
-	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), state.Database().TrieDB().DiskDB(), 1, func(i int, b *blockchain.BlockGen) {
+	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), db, 1, func(i int, b *blockchain.BlockGen) {
 		txs, err := txPool.Pending()
 		if err != nil {
 			t.Errorf("could not get pending txs: %v", err)
@@ -332,9 +343,8 @@ func TestBlockChainChainID(t *testing.T) {
 	assert.Equal(t, params.TestChainConfig.ChainID, chainId)
 }
 
-func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain) *BlockchainContractBackend {
+func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain, db database.DBManager) *BlockchainContractBackend {
 	block := bc.CurrentBlock()
-	state, _ := bc.State()
 
 	// Add one block with contract execution to generate logs
 	data_receive, _ := parsedAbi1.Pack("receive", []byte("X"))
@@ -346,7 +356,7 @@ func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain) *Block
 		t.Errorf("could not sign tx: %v", err)
 	}
 
-	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), state.Database().TrieDB().DiskDB(), 1, func(i int, b *blockchain.BlockGen) {
+	blocks, _ := blockchain.GenerateChain(bc.Config(), block, faker.NewFaker(), db, 1, func(i int, b *blockchain.BlockGen) {
 		b.AddTx(signedTx)
 	})
 	bc.InsertChain(blocks)
@@ -383,8 +393,8 @@ func initBackendForFiltererTests(t *testing.T, bc *blockchain.BlockChain) *Block
 }
 
 func TestBlockChainFilterLogs(t *testing.T) {
-	bc := newTestBlockchain()
-	c := initBackendForFiltererTests(t, bc)
+	bc, db := newTestBlockchainAndDB()
+	c := initBackendForFiltererTests(t, bc, db)
 
 	// Normal case
 	logs, err := c.FilterLogs(context.Background(), kaia.FilterQuery{
@@ -406,8 +416,8 @@ func TestBlockChainFilterLogs(t *testing.T) {
 }
 
 func TestBlockChainSubscribeFilterLogs(t *testing.T) {
-	bc := newTestBlockchain()
-	c := initBackendForFiltererTests(t, bc)
+	bc, db := newTestBlockchainAndDB()
+	c := initBackendForFiltererTests(t, bc, db)
 
 	logs := make(chan types.Log)
 	sub, err := c.SubscribeFilterLogs(context.Background(), kaia.FilterQuery{
@@ -433,7 +443,7 @@ func TestBlockChainSubscribeFilterLogs(t *testing.T) {
 
 		block := bc.CurrentBlock()
 
-		blocks, _ := blockchain.GenerateChain(c.bc.Config(), block, faker.NewFaker(), state.Database().TrieDB().DiskDB(), 1, func(i int, b *blockchain.BlockGen) {
+		blocks, _ := blockchain.GenerateChain(c.bc.Config(), block, faker.NewFaker(), db, 1, func(i int, b *blockchain.BlockGen) {
 			b.AddTx(signedTx)
 		})
 		bc.InsertChain(blocks)

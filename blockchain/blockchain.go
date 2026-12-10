@@ -29,7 +29,6 @@ import (
 	"math/big"
 	mrand "math/rand"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +43,6 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/kaiachain/kaia/common/mclock"
-	"github.com/kaiachain/kaia/common/prque"
 	"github.com/kaiachain/kaia/consensus"
 	"github.com/kaiachain/kaia/consensus/istanbul"
 	"github.com/kaiachain/kaia/crypto"
@@ -57,7 +55,6 @@ import (
 	kaiametrics "github.com/kaiachain/kaia/metrics"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
-	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/rcrowley/go-metrics"
@@ -94,9 +91,6 @@ var (
 	blockPrefetchInterruptMeter = metrics.NewRegisteredMeter("chain/prefetch/interrupts", nil)
 
 	ErrNoGenesis            = errors.New("genesis not found in chain")
-	ErrNotExistNode         = errors.New("the node does not exist in cached node")
-	ErrQuitBySignal         = errors.New("quit by signal")
-	ErrNotInWarmUp          = errors.New("not in warm up")
 	logger                  = log.NewModuleLogger(log.Blockchain)
 	kesCachePrefixBlockLogs = []byte("blockLogs")
 )
@@ -134,6 +128,7 @@ type CacheConfig struct {
 	CacheSize            int                          // Size of in-memory cache of a trie (MiB) to flush matured singleton trie nodes to disk
 	BlockInterval        uint                         // Block interval to flush the trie. Each interval state trie will be flushed into disk
 	TriesInMemory        uint64                       // Maximum number of recent state tries according to its block number
+	LivePruning          bool                         // Enables the live pruning on a new database; once enabled, it stays enabled
 	LivePruningRetention uint64                       // Number of blocks before trie nodes in pruning marks to be deleted. If zero, obsolete nodes are not deleted.
 	SenderTxHashIndexing bool                         // Enables saving senderTxHash to txHash mapping information to database and cache
 	TrieNodeCacheConfig  *statedb.TrieNodeCacheConfig // Configures trie node cache
@@ -142,11 +137,6 @@ type CacheConfig struct {
 }
 
 // gcBlock is used for priority queue for GC.
-type gcBlock struct {
-	root     common.Hash
-	blockNum uint64
-}
-
 // BlockChain represents the canonical chain given a database with a genesis
 // block. The Blockchain manages chain imports, reverts, chain reorganisations.
 //
@@ -165,12 +155,9 @@ type BlockChain struct {
 	chainConfig *params.ChainConfig // Chain & network configuration
 	cacheConfig *CacheConfig        // stateDB caching and trie caching/pruning configuration
 
-	db      database.DBManager // Low level persistent database to store final content in
-	cdb     *ChainDB           // The chain data in db
-	snaps   *snapshot.Tree     // Snapshot tree for fast trie leaf access
-	triegc  *prque.Prque       // Priority queue mapping block numbers to tries to gc
-	chBlock chan gcBlock       // chPushBlockGCPrque is a channel for delivering the gc item to gc loop.
-	chPrune chan uint64        // chPrune is a channel for delivering the current block number for pruning loop.
+	db     database.DBManager // Low level persistent database to store final content in
+	cdb    *ChainDB           // The chain data in db
+	states *state.Manager     // the states of the chain
 
 	hc            *HeaderChain
 	rmLogsFeed    event.Feed
@@ -189,8 +176,6 @@ type BlockChain struct {
 	currentBlock     atomic.Value // Current head of the block chain
 	currentFastBlock atomic.Value // Current head of the fast-sync chain (may be above the block chain!)
 
-	stateCache state.Database // State database to reuse between imports (contains state cache)
-
 	// future blocks are blocks added for later processing
 	futureBlocks *lru.Cache
 
@@ -207,21 +192,6 @@ type BlockChain struct {
 	vmConfig   vm.Config
 
 	parallelDBWrite bool // TODO-Kaia-Storage parallelDBWrite will be replaced by number of goroutines when worker pool pattern is introduced.
-
-	// State migration
-	prepareStateMigration bool
-	migrationMu           sync.Mutex
-	stopStateMigration    chan struct{} // closed to stop the running migration, nil if none runs
-	readCnt               int
-	committedCnt          int
-	pendingCnt            int
-	progress              float64
-	migrationErr          error
-	testMigrationHook     func()
-
-	// Warm up
-	lastCommittedBlock uint64
-	quitWarmUp         chan struct{}
 
 	prefetchTxCh chan prefetchTx
 
@@ -268,14 +238,21 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 	}
 
 	bc := &BlockChain{
-		chainConfig:     chainConfig,
-		cacheConfig:     cacheConfig,
-		db:              db,
-		cdb:             NewChainDB(db),
-		triegc:          prque.New(),
-		chBlock:         make(chan gcBlock, 2048), // downloader.maxResultsProcess
-		chPrune:         make(chan uint64, 2048),  // downloader.maxResultsProcess
-		stateCache:      state.NewDatabaseWithNewCache(db, cacheConfig.TrieNodeCacheConfig),
+		chainConfig: chainConfig,
+		cacheConfig: cacheConfig,
+		db:          db,
+		cdb:         NewChainDB(db),
+		states: state.NewManager(db, state.ManagerConfig{
+			ArchiveMode:          cacheConfig.ArchiveMode,
+			CacheSize:            cacheConfig.CacheSize,
+			BlockInterval:        cacheConfig.BlockInterval,
+			TriesInMemory:        cacheConfig.TriesInMemory,
+			LivePruning:          cacheConfig.LivePruning,
+			LivePruningRetention: cacheConfig.LivePruningRetention,
+			TrieNodeCacheConfig:  cacheConfig.TrieNodeCacheConfig,
+			SnapshotCacheSize:    cacheConfig.SnapshotCacheSize,
+			SnapshotAsyncGen:     cacheConfig.SnapshotAsyncGen,
+		}),
 		quit:            make(chan struct{}),
 		futureBlocks:    futureBlocks,
 		sealer:          sealer,
@@ -309,19 +286,13 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 	if err := bc.loadLastState(); err != nil {
 		return nil, err
 	}
-	snapDB := snapshot.NewDB(db)
-
 	// Make sure the state associated with the block is available
 	head := bc.CurrentBlock()
-	if _, err := state.New(head.Root(), bc.stateCache, bc.snaps, nil); err != nil {
+	if _, err := bc.states.StateAt(head.Header()); err != nil {
 		// Head state is missing, before the state recovery, find out the
 		// disk layer point of snapshot(if it's enabled). Make sure the
 		// rewound point is lower than disk layer.
-		var diskRoot common.Hash
-		if bc.cacheConfig.SnapshotCacheSize > 0 {
-			diskRoot = snapDB.ReadRoot()
-		}
-		if diskRoot != (common.Hash{}) {
+		if diskRoot := bc.states.SnapshotDiskRoot(); diskRoot != (common.Hash{}) {
 			logger.Warn("Head state missing, repairing", "number", head.Number(), "hash", head.Hash(), "snaproot", diskRoot)
 
 			snapDisk, err := bc.setHeadBeyondRoot(head.NumberU64(), diskRoot, true)
@@ -330,9 +301,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 			}
 
 			// Chain rewound, persist old snapshot number to indicate recovery procedure
-			if snapDisk != 0 {
-				snapDB.WriteRecoveryNumber(snapDisk)
-			}
+			bc.states.SetSnapshotRecovery(snapDisk)
 		} else {
 			// Dangling block without a state associated, init from scratch
 			logger.Warn("Head state missing, repairing chain",
@@ -356,21 +325,12 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		}
 	}
 
-	// Load any existing snapshot, regenerating it if loading failed
-	if bc.cacheConfig.SnapshotCacheSize > 0 {
-		// If the chain was rewound past the snapshot persistent layer (causing
-		// a recovery block number to be persisted to disk), check if we're still
-		// in recovery mode and in that case, don't invalidate the snapshot on a
-		// head mismatch.
-		var recover bool
-
-		head := bc.CurrentBlock()
-		if layer := snapDB.ReadRecoveryNumber(); layer != nil && *layer > head.NumberU64() {
-			logger.Warn("Enabling snapshot recovery", "chainhead", head.NumberU64(), "diskbase", *layer)
-			recover = true
-		}
-		bc.snaps, _ = snapshot.New(bc.db, bc.stateCache.TrieDB(), bc.cacheConfig.SnapshotCacheSize, head.Root(), bc.cacheConfig.SnapshotAsyncGen, true, recover)
+	if err := bc.states.SetUpPruning(bc.CurrentBlock().NumberU64()); err != nil {
+		return nil, err
 	}
+
+	// Load any existing snapshot, regenerating it if loading failed
+	bc.states.OpenSnapshots(bc.CurrentBlock().Header())
 
 	for i := 1; i <= bc.cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker; i++ {
 		bc.wg.Add(1)
@@ -380,19 +340,8 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 
 	// Take ownership of this particular state
 	go bc.update()
-	bc.gcCachedNodeLoop()
-	bc.pruneTrieNodeLoop()
-	bc.restartStateMigration()
-
-	if cacheConfig.TrieNodeCacheConfig.DumpPeriodically() {
-		logger.Info("LocalCache is used for trie node cache, start saving cache to file periodically",
-			"dir", bc.cacheConfig.TrieNodeCacheConfig.FastCacheFileDir,
-			"period", bc.cacheConfig.TrieNodeCacheConfig.FastCacheSavePeriod)
-		trieDB := bc.stateCache.TrieDB()
-		bc.wg.Go(func() {
-			trieDB.SaveCachePeriodically(bc.cacheConfig.TrieNodeCacheConfig, bc.quit)
-		})
-	}
+	bc.states.Start(bc.GetHeaderByNumber, &bc.mu)
+	bc.states.ResumeMigration()
 
 	return bc, nil
 }
@@ -403,13 +352,8 @@ func (bc *BlockChain) prefetchTxWorker(index int) {
 	defer bc.wg.Done()
 
 	logger.Debug("prefetchTxWorker is started", "index", index)
-	var snaps *snapshot.Tree
-	if bc.cacheConfig.TrieNodeCacheConfig.UseSnapshotForPrefetch {
-		snaps = bc.snaps
-	}
 	for followup := range bc.prefetchTxCh {
-		stateDB, err := state.New(bc.CurrentBlock().Root(), bc.stateCache, snaps,
-			&statedb.TrieOpts{Prefetching: true})
+		stateDB, err := bc.states.PrefetchStateAt(bc.CurrentBlock().Header())
 		if err != nil {
 			logger.Debug("failed to retrieve stateDB for prefetchTxWorker", "err", err)
 			continue
@@ -441,7 +385,7 @@ func (bc *BlockChain) SetCanonicalBlock(blockNum uint64) {
 	}
 	// Make sure the state associated with the block is available
 	head := bc.CurrentBlock()
-	if _, err := state.New(head.Root(), bc.stateCache, bc.snaps, nil); err != nil {
+	if _, err := bc.states.StateAt(head.Header()); err != nil {
 		// Dangling block without a state associated, init from scratch
 		logger.Warn("Head state missing, repairing chain",
 			"number", head.NumberU64(), "hash", head.Hash().String())
@@ -486,7 +430,7 @@ func (bc *BlockChain) loadLastState() error {
 	}
 	// Everything seems to be fine, set as the head block
 	bc.currentBlock.Store(currentBlock)
-	bc.lastCommittedBlock = currentBlock.NumberU64()
+	bc.states.SetLastCommitted(currentBlock.NumberU64())
 
 	// Restore the last known head header
 	currentHeader := currentBlock.Header()
@@ -527,14 +471,8 @@ func (bc *BlockChain) loadLastState() error {
 // that the rewind must pass the specified state root. The method will try to
 // delete minimal data from disk whilst retaining chain consistency.
 func (bc *BlockChain) SetHead(head uint64) error {
-	// With the live pruning enabled, an attempt to SetHead into a state-pruned block number
-	// may result in an infinite loop, trying to find the existing block (probably the genesis block).
-	// If the target `head` is below the surviving block numbers, SetHead early exits with an error.
-	if lastPruned, err := bc.stateCache.TrieDB().ReadLastPrunedBlockNumber(); err == nil {
-		if head <= lastPruned {
-			return fmt.Errorf("[SetHead] Cannot rewind to a state-pruned block number. lastPrunedBlock=%d targetHead=%d",
-				lastPruned, head)
-		}
+	if err := bc.states.CheckRewind(head); err != nil {
+		return err
 	}
 	_, err := bc.setHeadBeyondRoot(head, common.Hash{}, false)
 	return err
@@ -564,41 +502,18 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 			if newHeadBlock == nil {
 				logger.Error("Gap in the chain, rewinding to genesis", "number", header.Number, "hash", header.Hash())
 				newHeadBlock = bc.genesisBlock
-			} else {
-				// Block exists, keep rewinding until we find one with state,
-				// keeping rewinding until we exceed the optional threshold
-				// root hash
-				beyondRoot := (root == common.Hash{}) // Flag whether we're beyond the requested root (no root, always true)
-
-				for {
-					// If a root threshold was requested but not yet crossed, check
-					if root != (common.Hash{}) && !beyondRoot && newHeadBlock.Root() == root {
-						beyondRoot, rootNumber = true, newHeadBlock.NumberU64()
-					}
-					if _, err := state.New(newHeadBlock.Root(), bc.stateCache, bc.snaps, nil); err != nil {
-						// Rewound state missing, rolled back to the parent block, reset to genesis
-						logger.Trace("Block state missing, rewinding further", "number", newHeadBlock.NumberU64(), "hash", newHeadBlock.Hash())
-						parent := bc.GetBlock(newHeadBlock.ParentHash(), newHeadBlock.NumberU64()-1)
-						if parent != nil {
-							newHeadBlock = parent
-							continue
-						}
-						logger.Error("Missing block in the middle, aiming genesis", "number", newHeadBlock.NumberU64()-1, "hash", newHeadBlock.ParentHash())
-						newHeadBlock = bc.genesisBlock
-					}
-					if beyondRoot || newHeadBlock.NumberU64() == 0 {
-						logger.Debug("Rewound to block with state", "number", newHeadBlock.NumberU64(), "hash", newHeadBlock.Hash().String())
-						break
-					}
-					// if newHeadBlock has state, then rewind first
-					logger.Debug("Skipping block with threshold state", "number", newHeadBlock.NumberU64(), "hash", newHeadBlock.Hash().String(), "root", newHeadBlock.Root().String())
-					newHeadBlock = bc.GetBlock(newHeadBlock.ParentHash(), newHeadBlock.NumberU64()-1) // Keep rewinding
-				}
 			}
-			if newHeadBlock.NumberU64() == 0 {
-				if _, err := state.New(newHeadBlock.Root(), bc.stateCache, bc.snaps, nil); err != nil {
-					return 0, errors.New("rewound to block number 0, but repair failed")
-				}
+			// Keep rewinding until a block with state is found, past the
+			// optional threshold root.
+			stateHead, beyondNumber, err := bc.states.Rewind(newHeadBlock.Header(), root, bc.blockHeader, bc.genesisBlock.Header())
+			if err != nil {
+				return 0, err
+			}
+			if beyondNumber != 0 {
+				rootNumber = beyondNumber
+			}
+			if stateHead.Hash() != newHeadBlock.Hash() {
+				newHeadBlock = bc.GetBlock(stateHead.Hash(), stateHead.Number.Uint64())
 			}
 			bc.cdb.writeHeadBlockHash(newHeadBlock.Hash())
 
@@ -711,20 +626,18 @@ func (bc *BlockChain) FastSyncCommitHead(hash common.Hash) error {
 	if block == nil {
 		return fmt.Errorf("non existent block [%x…]", hash[:4])
 	}
-	if _, err := statedb.NewSecureTrie(block.Root(), bc.stateCache.TrieDB(), nil); err != nil {
+	if _, err := bc.states.OpenSecureTrie(block.Root()); err != nil {
 		return err
 	}
 	// If all checks out, manually set the head block
 	bc.mu.Lock()
 	bc.currentBlock.Store(block)
-	bc.lastCommittedBlock = block.NumberU64()
+	bc.states.SetLastCommitted(block.NumberU64())
 	bc.mu.Unlock()
 
 	// Destroy any existing state snapshot and regenerate it in the background,
 	// also resuming the normal maintenance of any previously paused snapshot.
-	if bc.snaps != nil {
-		bc.snaps.Rebuild(block.Root())
-	}
+	bc.states.RebuildSnapshots(block.Root())
 	logger.Info("Committed new head block", "number", block.Number(), "hash", hash)
 	return nil
 }
@@ -805,38 +718,17 @@ func (bc *BlockChain) PrepareHeader(header *types.Header) error {
 
 // State returns a new mutable state based on the current HEAD block.
 func (bc *BlockChain) State() (*state.StateDB, error) {
-	return bc.StateAt(bc.CurrentBlock().Root())
+	return bc.StateAt(bc.CurrentBlock().Header())
 }
 
-// StateAt returns a new mutable state based on a particular point in time.
-func (bc *BlockChain) StateAt(root common.Hash) (*state.StateDB, error) {
-	return state.New(root, bc.stateCache, bc.snaps, nil)
+// StateAt returns the state of header.
+func (bc *BlockChain) StateAt(header *types.Header) (*state.StateDB, error) {
+	return bc.states.StateAt(header)
 }
 
-// PrunableStateAt returns a new mutable state based on a particular point in time.
-// If live pruning is enabled on the databse, and num is nonzero, then trie will mark obsolete nodes for pruning.
-func (bc *BlockChain) PrunableStateAt(root common.Hash, num uint64) (*state.StateDB, error) {
-	if bc.IsLivePruningRequired() {
-		return state.New(root, bc.stateCache, bc.snaps, &statedb.TrieOpts{
-			PruningBlockNumber: num,
-		})
-	} else {
-		return bc.StateAt(root)
-	}
-}
-
-// StateAtWithPersistent returns a new mutable state based on a particular point in time with persistent trie nodes.
-func (bc *BlockChain) StateAtWithPersistent(root common.Hash) (*state.StateDB, error) {
-	exist := bc.stateCache.TrieDB().DoesExistNodeInPersistent(root.ExtendZero())
-	if !exist {
-		return nil, ErrNotExistNode
-	}
-	return state.New(root, bc.stateCache, bc.snaps, nil)
-}
-
-// StateCache returns the caching database underpinning the blockchain instance.
-func (bc *BlockChain) StateCache() state.Database {
-	return bc.stateCache
+// States returns the states of the chain.
+func (bc *BlockChain) States() *state.Manager {
+	return bc.states
 }
 
 // ChainDB returns the chain data of the chain.
@@ -883,7 +775,7 @@ func (bc *BlockChain) ResetWithGenesisBlock(genesis *types.Block) error {
 func (bc *BlockChain) repair(head **types.Block) error {
 	for {
 		// Abort if we've rewound to a head block that does have associated state
-		if _, err := state.New((*head).Root(), bc.stateCache, bc.snaps, nil); err == nil {
+		if _, err := bc.states.StateAt((*head).Header()); err == nil {
 			logger.Info("Rewound blockchain to past state", "number", (*head).Number(), "hash", (*head).Hash())
 			return nil
 		} else {
@@ -976,12 +868,6 @@ func (bc *BlockChain) HasBlock(hash common.Hash, number uint64) bool {
 	return bc.cdb.hasBlock(hash, number)
 }
 
-// HasState checks if state trie is fully present in the database or not.
-func (bc *BlockChain) HasState(hash common.Hash) bool {
-	_, err := bc.stateCache.OpenTrie(hash, nil)
-	return err == nil
-}
-
 // HasBlockAndState checks if a block and associated state trie is fully present
 // in the database or not, caching it if present.
 func (bc *BlockChain) HasBlockAndState(hash common.Hash, number uint64) bool {
@@ -990,7 +876,7 @@ func (bc *BlockChain) HasBlockAndState(hash common.Hash, number uint64) bool {
 	if block == nil {
 		return false
 	}
-	return bc.HasState(block.Root())
+	return bc.states.HasState(block.Root())
 }
 
 // ShouldTryInserting returns the state whether the block should be inserted.
@@ -1099,31 +985,6 @@ func (bc *BlockChain) GetLogsByHash(hash common.Hash) [][]*types.Log {
 	return logs
 }
 
-// TrieNode retrieves a blob of data associated with a trie node
-// either from ephemeral in-memory cache, or from persistent storage.
-// Cannot retrieve nodes keyed with ExtHash
-func (bc *BlockChain) TrieNode(hash common.Hash) ([]byte, error) {
-	return bc.stateCache.TrieDB().Node(hash.ExtendZero())
-}
-
-// ContractCode retrieves a blob of data associated with a contract hash
-// either from ephemeral in-memory cache, or from persistent storage.
-func (bc *BlockChain) ContractCode(hash common.Hash) ([]byte, error) {
-	return bc.stateCache.ContractCode(hash)
-}
-
-// ContractCodeWithPrefix retrieves a blob of data associated with a contract
-// hash either from ephemeral in-memory cache, or from persistent storage.
-//
-// If the code doesn't exist in the in-memory cache, check the storage with
-// new code scheme.
-func (bc *BlockChain) ContractCodeWithPrefix(hash common.Hash) ([]byte, error) {
-	type codeReader interface {
-		ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error)
-	}
-	return bc.stateCache.(codeReader).ContractCodeWithPrefix(hash)
-}
-
 // Stop stops the blockchain service. If any imports are currently in progress
 // it will abort them using the procInterrupt.
 func (bc *BlockChain) Stop() {
@@ -1142,43 +1003,14 @@ func (bc *BlockChain) Stop() {
 
 	bc.wg.Wait()
 
-	// Ensure that the entirety of the state snapshot is journalled to disk.
-	var snapBase common.Hash
-	if bc.snaps != nil {
-		var err error
-		if snapBase, err = bc.snaps.Journal(bc.CurrentBlock().Root()); err != nil {
-			logger.Error("Failed to journal state snapshot", "err", err)
-		}
-		bc.snaps.Release()
+	head := bc.CurrentBlock()
+	var recent *types.Header
+	if block := bc.GetBlockByNumber(head.NumberU64()); block != nil {
+		recent = block.Header()
 	}
-	triedb := bc.stateCache.TrieDB()
-	if !bc.isArchiveMode() {
-		number := bc.CurrentBlock().NumberU64()
-		recent := bc.GetBlockByNumber(number)
-		if recent == nil {
-			logger.Error("Failed to find recent block from persistent", "blockNumber", number)
-			return
-		}
-
-		logger.Info("Writing cached state to disk", "block", recent.Number(), "hash", recent.Hash(), "root", recent.Root())
-		if err := triedb.Commit(recent.Root(), true, number); err != nil {
-			logger.Error("Failed to commit recent state trie", "err", err)
-		}
-		if snapBase != (common.Hash{}) {
-			logger.Info("Writing snapshot state to disk", "root", snapBase)
-			if err := triedb.Commit(snapBase, true, number); err != nil {
-				logger.Error("Failed to commit recent state trie", "err", err)
-			}
-		}
-		for !bc.triegc.Empty() {
-			triedb.Dereference(bc.triegc.PopItem().(common.Hash))
-		}
-		if size, _, _ := triedb.Size(); size != 0 {
-			logger.Error("Dangling trie nodes after full cleanup")
-		}
-	}
-	if triedb.TrieNodeCache() != nil {
-		_ = triedb.TrieNodeCache().Close()
+	if err := bc.states.Stop(head.Header(), recent); err != nil {
+		logger.Error("Failed to find recent block from persistent", "blockNumber", head.NumberU64())
+		return
 	}
 
 	if bc.vmConfig.EnableOpDebug {
@@ -1407,181 +1239,17 @@ func (bc *BlockChain) writeReceipts(hash common.Hash, number uint64, receipts ty
 	bc.cdb.writeReceipts(hash, number, receipts)
 }
 
-// writeStateTrie writes state trie to database if possible.
-// If an archiving node is running, it always flushes state trie to DB.
-// If not, it flushes state trie to DB periodically. (period = bc.cacheConfig.BlockInterval)
-func (bc *BlockChain) writeStateTrie(block *types.Block, state *state.StateDB) error {
-	state.LockGCCachedNode()
-	defer state.UnlockGCCachedNode()
-
-	root, err := state.Commit(true)
-	if err != nil {
-		return err
-	}
-	trieDB := bc.stateCache.TrieDB()
-	trieDB.UpdateMetricNodes()
-
-	// If we're running an archive node, always flush
-	if bc.isArchiveMode() {
-		if err := trieDB.Commit(root, false, block.NumberU64()); err != nil {
-			return err
-		}
-
-		bc.checkStartStateMigration(block.NumberU64(), root)
-		bc.lastCommittedBlock = block.NumberU64()
-
-		if bc.IsLivePruningRequired() {
-			bc.chPrune <- block.NumberU64()
-		}
-	} else {
-		// Full but not archive node, do proper garbage collection
-		trieDB.ReferenceRoot(root) // metadata reference to keep trie alive
-
-		// If we exceeded our memory allowance, flush matured singleton nodes to disk
-		var (
-			nodesSize, _, preimagesSize = trieDB.Size()
-			nodesSizeLimit              = common.StorageSize(bc.cacheConfig.CacheSize) * 1024 * 1024
-		)
-
-		trieDBNodesSizeBytesGauge.Update(int64(nodesSize))
-		trieDBPreimagesSizeGauge.Update(int64(preimagesSize))
-
-		if nodesSize > nodesSizeLimit || preimagesSize > 4*1024*1024 {
-			// NOTE-Kaia Not to change the original behavior, error is not returned.
-			// Error should be returned if it is thought to be safe in the future.
-			if err := trieDB.Cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
-				logger.Error("Error from trieDB.Cap", "err", err, "limit", nodesSizeLimit-database.IdealBatchSize)
-			}
-		}
-
-		if isCommitTrieRequired(bc, block.NumberU64()) {
-			if err := trieDB.Commit(block.Header().Root, true, block.NumberU64()); err != nil {
-				return err
-			}
-			logger.Trace("Committed the state trie into the disk", "blocknum", block.NumberU64())
-
-			if bc.checkStartStateMigration(block.NumberU64(), root) {
-				// flush referenced trie nodes out to new stateTrieDB
-				if err := trieDB.Cap(0); err != nil {
-					logger.Error("Error from trieDB.Cap by state migration", "err", err)
-				}
-			}
-			bc.lastCommittedBlock = block.NumberU64()
-
-			if bc.IsLivePruningRequired() {
-				bc.chPrune <- block.NumberU64()
-			}
-
-			if dm := trieDB.FlatTrie(); dm != nil {
-				if err := dm.CommitWrites(); err != nil {
-					return err
-				}
-				logger.Info("Committed domains manager changes into the disk", "blocknum", block.NumberU64())
-			}
-		}
-
-		bc.chBlock <- gcBlock{root, block.NumberU64()}
+// blockHeader returns the header of the stored block of hash and number, or nil.
+func (bc *BlockChain) blockHeader(hash common.Hash, number uint64) *types.Header {
+	if block := bc.GetBlock(hash, number); block != nil {
+		return block.Header()
 	}
 	return nil
 }
 
-// RLockGCCachedNode locks the GC lock of CachedNode.
-func (bc *BlockChain) RLockGCCachedNode() {
-	bc.stateCache.RLockGCCachedNode()
-}
-
-// RUnlockGCCachedNode unlocks the GC lock of CachedNode.
-func (bc *BlockChain) RUnlockGCCachedNode() {
-	bc.stateCache.RUnlockGCCachedNode()
-}
-
-// DefaultTriesInMemory returns the number of tries residing in the memory.
-func (bc *BlockChain) triesInMemory() uint64 {
-	return bc.cacheConfig.TriesInMemory
-}
-
-// gcCachedNodeLoop runs a loop to gc.
-func (bc *BlockChain) gcCachedNodeLoop() {
-	trieDB := bc.stateCache.TrieDB()
-
-	bc.wg.Go(func() {
-		for {
-			select {
-			case block := <-bc.chBlock:
-				bc.triegc.Push(block.root, -int64(block.blockNum))
-				logger.Trace("Push GC block", "blkNum", block.blockNum, "hash", block.root.String())
-
-				blkNum := block.blockNum
-				if blkNum <= bc.triesInMemory() {
-					continue
-				}
-
-				// Garbage collect anything below our required write retention
-				chosen := blkNum - bc.triesInMemory()
-				cnt := 0
-				for !bc.triegc.Empty() {
-					root, number := bc.triegc.Pop()
-					if uint64(-number) > chosen {
-						bc.triegc.Push(root, number)
-						break
-					}
-					trieDB.Dereference(root.(common.Hash))
-					cnt++
-				}
-				logger.Debug("GC cached node", "currentBlk", blkNum, "chosenBlk", chosen, "deferenceCnt", cnt)
-			case <-bc.quit:
-				return
-			}
-		}
-	})
-}
-
-func (bc *BlockChain) pruneTrieNodeLoop() {
-	// ReadPruningMarks(1, limit) is very slow because it iterates over the most of MiscDB.
-	// ReadPruningMarks(start, limit) is much faster because it only iterates a small range.
-	startNum := uint64(1)
-
-	bc.wg.Go(func() {
-		for {
-			select {
-			case num := <-bc.chPrune:
-				if num <= bc.cacheConfig.LivePruningRetention {
-					continue
-				}
-				limit := num - bc.cacheConfig.LivePruningRetention // Prune [1, latest - retention]
-
-				startTime := time.Now()
-				trieDB := bc.stateCache.TrieDB()
-				marks := trieDB.ReadPruningMarks(startNum, limit+1)
-				trieDB.PruneTrieNodes(marks)
-				trieDB.DeletePruningMarks(marks)
-				trieDB.WriteLastPrunedBlockNumber(limit)
-
-				logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
-					"count", len(marks), "elapsed", time.Since(startTime))
-
-				startNum = limit + 1
-			case <-bc.quit:
-				return
-			}
-		}
-	})
-}
-
-func (bc *BlockChain) IsLivePruningRequired() bool {
-	return bc.stateCache.TrieDB().ReadPruningEnabled() && bc.cacheConfig.LivePruningRetention != 0
-}
-
-func isCommitTrieRequired(bc *BlockChain, blockNum uint64) bool {
-	if bc.prepareStateMigration {
-		return true
-	}
-
-	// TODO-Klaytn-Issue1602 Introduce a simple and more concise way to determine commit trie requirements from governance
-	if blockNum%uint64(bc.cacheConfig.BlockInterval) == 0 {
-		return true
-	}
-
+// isStakingUpdateBlock reports whether blockNum updates the staking info under
+// WeightedRandom, whose state must be on disk.
+func (bc *BlockChain) isStakingUpdateBlock(blockNum uint64) bool {
 	if bc.chainConfig.Istanbul != nil {
 		return bc.chainConfig.Istanbul.ProposerPolicy == params.WeightedRandom &&
 			blockNum%bc.chainConfig.Governance.Reward.StakingUpdateInterval == 0
@@ -1635,7 +1303,7 @@ func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.
 			logger.Error("failed to encode lastCommittedBlock", "blockNumber", block.NumberU64(), "err", err)
 		}
 
-		pubSub, ok := bc.stateCache.TrieDB().TrieNodeCache().(statedb.BlockPubSub)
+		pubSub, ok := bc.states.TrieNodeCache().(statedb.BlockPubSub)
 		if ok {
 			if err := pubSub.PublishBlock(hexutil.Encode(blockRlp)); err != nil {
 				logger.Error("failed to publish block to redis", "blockNumber", block.NumberU64(), "err", err)
@@ -1665,10 +1333,10 @@ func (bc *BlockChain) writeBlockLogsToRemoteCache(blockLogsKey []byte, receipts 
 		return
 	}
 	// TODO-Kaia-KES: refine this not to use trieNodeCache
-	cache, ok := bc.stateCache.TrieDB().TrieNodeCache().(*statedb.HybridCache)
+	cache, ok := bc.states.TrieNodeCache().(*statedb.HybridCache)
 	if !ok {
 		logger.Error("only HybridCache supports block logs writing",
-			"TrieNodeCacheType", reflect.TypeOf(bc.stateCache.TrieDB().TrieNodeCache()))
+			"TrieNodeCacheType", reflect.TypeOf(bc.states.TrieNodeCache()))
 	} else {
 		cache.Remote().Set(blockLogsKey, encodedBlockLogs)
 	}
@@ -1704,7 +1372,7 @@ func (bc *BlockChain) writeBlockWithStateSerial(block *types.Block, receipts []*
 	bc.writeBlock(block)
 
 	trieWriteStart := time.Now()
-	if err := bc.writeStateTrie(block, state); err != nil {
+	if err := bc.states.Commit(block.Header(), state, bc.isStakingUpdateBlock(block.NumberU64())); err != nil {
 		return WriteResult{Status: NonStatTy}, err
 	}
 	trieWriteTime := time.Since(trieWriteStart)
@@ -1730,7 +1398,7 @@ func (bc *BlockChain) writeBlockWithStateSerial(block *types.Block, receipts []*
 		if err := bc.writeTxLookupEntries(block); err != nil {
 			return WriteResult{Status: NonStatTy}, err
 		}
-		bc.stateCache.TrieDB().WritePreimages(block.NumberU64(), state.Preimages())
+		bc.states.WritePreimages(block.Header(), state)
 		status = CanonStatTy
 	} else {
 		status = SideStatTy
@@ -1782,7 +1450,7 @@ func (bc *BlockChain) writeBlockWithStateParallel(block *types.Block, receipts [
 	trieWriteStart := time.Now()
 	go func() {
 		defer parallelDBWriteWG.Done()
-		if err := bc.writeStateTrie(block, state); err != nil {
+		if err := bc.states.Commit(block.Header(), state, bc.isStakingUpdateBlock(block.NumberU64())); err != nil {
 			parallelDBWriteErrCh <- err
 		}
 		trieWriteTime = time.Since(trieWriteStart)
@@ -1829,7 +1497,7 @@ func (bc *BlockChain) writeBlockWithStateParallel(block *types.Block, receipts [
 
 		go func() {
 			defer parallelDBWriteWG.Done()
-			bc.stateCache.TrieDB().WritePreimages(block.NumberU64(), state.Preimages())
+			bc.states.WritePreimages(block.Header(), state)
 		}()
 
 		// Wait until all writing goroutines are terminated.
@@ -1969,11 +1637,6 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 		var followupInterrupt uint32
 
 		if bc.cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker > 0 && parent != nil {
-			var snaps *snapshot.Tree
-			if bc.cacheConfig.TrieNodeCacheConfig.UseSnapshotForPrefetch {
-				snaps = bc.snaps
-			}
-
 			// Tx prefetcher is enabled for all cases (both single and multiple block insertion).
 			for ti := range block.Transactions() {
 				select {
@@ -1991,8 +1654,7 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 						}
 					}()
 
-					throwaway, err := state.New(parent.Root(), bc.stateCache, snaps,
-						&statedb.TrieOpts{Prefetching: true})
+					throwaway, err := bc.states.PrefetchStateAt(parent.Header())
 					if throwaway == nil || err != nil {
 						logger.Warn("failed to get StateDB for prefetcher", "err", err,
 							"parentBlockNum", parent.NumberU64(), "currBlockNum", bc.CurrentBlock().NumberU64())
@@ -2066,7 +1728,7 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 			var winner []*types.Block
 
 			parent := bc.GetBlock(block.ParentHash(), block.NumberU64()-1)
-			for !bc.HasState(parent.Root()) {
+			for !bc.states.HasState(parent.Root()) {
 				winner = append(winner, parent)
 				parent = bc.GetBlock(parent.ParentHash(), parent.NumberU64()-1)
 			}
@@ -2089,7 +1751,7 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 			return i, events, coalescedLogs, err
 		}
 
-		stateDB, err := bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+		stateDB, err := bc.StateAt(parent.Header())
 		if err != nil {
 			return i, events, coalescedLogs, err
 		}
@@ -2188,8 +1850,7 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 		stats.processed++
 		stats.usedGas += usedGas
 
-		cache, _, _ := bc.stateCache.TrieDB().Size()
-		stats.report(chain, i, cache)
+		stats.report(chain, i, bc.states.MemoryNodesSize())
 
 		// Invoke ExecutionModules after inserting a block.
 		for _, module := range bc.executionModules {
@@ -2211,10 +1872,10 @@ func (bc *BlockChain) BlockSubscriptionLoop(pool *TxPool) {
 	var ch <-chan *redis.Message
 	logger.Info("subscribe blocks from redis cache")
 
-	pubSub, ok := bc.stateCache.TrieDB().TrieNodeCache().(statedb.BlockPubSub)
+	pubSub, ok := bc.states.TrieNodeCache().(statedb.BlockPubSub)
 	if !ok || pubSub == nil {
 		logger.Crit("invalid block pub/sub configure", "trieNodeCacheConfig",
-			bc.stateCache.TrieDB().GetTrieNodeCacheConfig())
+			bc.cacheConfig.TrieNodeCacheConfig)
 	}
 
 	ch = pubSub.SubscribeBlockCh()
@@ -2270,7 +1931,7 @@ func (bc *BlockChain) sendKESSubscriptionData(block *types.Block) {
 
 	// TODO-Kaia-KES: refine this not to use trieNodeCache
 	logKey := append(kesCachePrefixBlockLogs, block.Number().Bytes()...)
-	encodedLogs := bc.stateCache.TrieDB().TrieNodeCache().Get(logKey)
+	encodedLogs := bc.states.TrieNodeCache().Get(logKey)
 	if encodedLogs == nil {
 		logger.Warn("cannot get a block log from the remote cache", "blockNum", block.NumberU64())
 
@@ -2308,11 +1969,11 @@ func (bc *BlockChain) sendKESSubscriptionData(block *types.Block) {
 
 // CloseBlockSubscriptionLoop closes BlockSubscriptionLoop.
 func (bc *BlockChain) CloseBlockSubscriptionLoop() {
-	pubSub, ok := bc.stateCache.TrieDB().TrieNodeCache().(statedb.BlockPubSub)
+	pubSub, ok := bc.states.TrieNodeCache().(statedb.BlockPubSub)
 	if ok {
 		if err := pubSub.UnsubscribeBlock(); err != nil {
 			logger.Error("failed to unsubscribe blocks", "err", err, "trieNodeCacheConfig",
-				bc.stateCache.TrieDB().GetTrieNodeCacheConfig())
+				bc.cacheConfig.TrieNodeCacheConfig)
 		}
 	}
 }
@@ -2392,7 +2053,7 @@ func (bc *BlockChain) replaceCurrentBlock(latestBlock *types.Block) {
 	headBlockNumberGauge.Update(latestBlock.Number().Int64())
 	blockTxCountsGauge.Update(int64(latestBlock.Transactions().Len()))
 	blockTxCountsCounter.Inc(int64(latestBlock.Transactions().Len()))
-	bc.stateCache.TrieDB().UpdateMetricNodes()
+	bc.states.UpdateMetricNodes()
 
 	logger.Info("Replaced the current block",
 		"blkNum", latestBlock.NumberU64(), "blkHash", latestBlock.Hash().String())
@@ -2631,7 +2292,7 @@ func (bc *BlockChain) ValidateProposalExecution(block *types.Block) error {
 	if parent == nil {
 		return consensus.ErrUnknownAncestor
 	}
-	stateDB, err := bc.PrunableStateAt(parent.Root(), parent.NumberU64())
+	stateDB, err := bc.StateAt(parent.Header())
 	if err != nil {
 		return err
 	}
@@ -2791,11 +2452,6 @@ func (bc *BlockChain) ValidateProposalHeader(header *types.Header) error {
 	return bc.validator.ValidateProposalHeader(header)
 }
 
-// Snapshots returns the blockchain snapshot tree.
-func (bc *BlockChain) Snapshots() *snapshot.Tree {
-	return bc.snaps
-}
-
 // SubscribeRemovedLogsEvent registers a subscription of RemovedLogsEvent.
 func (bc *BlockChain) SubscribeRemovedLogsEvent(ch chan<- RemovedLogsEvent) event.Subscription {
 	return bc.scope.Track(bc.rmLogsFeed.Subscribe(ch))
@@ -2821,12 +2477,6 @@ func (bc *BlockChain) SubscribeLogsEvent(ch chan<- []*types.Log) event.Subscript
 	return bc.scope.Track(bc.logsFeed.Subscribe(ch))
 }
 
-// isArchiveMode returns whether current blockchain is in archiving mode or not.
-// cacheConfig.ArchiveMode means trie caching is disabled.
-func (bc *BlockChain) isArchiveMode() bool {
-	return bc.cacheConfig.ArchiveMode
-}
-
 // IsParallelDBWrite returns if parallel write is enabled or not.
 // If enabled, data written in WriteBlockWithState is being written in parallel manner.
 func (bc *BlockChain) IsParallelDBWrite() bool {
@@ -2837,14 +2487,6 @@ func (bc *BlockChain) IsParallelDBWrite() bool {
 // is enabled or not.
 func (bc *BlockChain) IsSenderTxHashIndexingEnabled() bool {
 	return bc.cacheConfig.SenderTxHashIndexing
-}
-
-func (bc *BlockChain) SaveTrieNodeCacheToDisk() error {
-	if err := bc.stateCache.TrieDB().CanSaveTrieNodeCacheToFile(); err != nil {
-		return err
-	}
-	go bc.stateCache.TrieDB().SaveTrieNodeCacheToFile(bc.cacheConfig.TrieNodeCacheConfig.FastCacheFileDir, runtime.NumCPU()/2)
-	return nil
 }
 
 // ApplyTransaction attempts to apply a transaction to the given state database

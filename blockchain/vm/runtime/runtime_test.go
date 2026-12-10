@@ -275,8 +275,8 @@ func (d *dummyChain) State() (*state.StateDB, error) {
 	return nil, nil
 }
 
-// StateAt retrieves statedb on a particular point in time
-func (d *dummyChain) StateAt(root common.Hash) (*state.StateDB, error) {
+// StateAt returns the state of header.
+func (d *dummyChain) StateAt(header *types.Header) (*state.StateDB, error) {
 	return nil, nil
 }
 
