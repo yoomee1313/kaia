@@ -311,3 +311,35 @@ func testSetHeadEarlyExit(t *testing.T, tt *rewindTest) {
 	db.WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
 	assert.Nil(t, chain.SetHead(tt.setheadBlock))
 }
+
+// Tests that SetHead deletes the istanbul snapshots of the blocks it removes but
+// keeps those of the remaining blocks, which are no longer written and so cannot
+// be regenerated.
+func TestSetHeadIstanbulSnapshots(t *testing.T) {
+	db, chain, err := newCanonical(faker.NewFullFaker(), 0, true)
+	if err != nil {
+		t.Fatalf("failed to create pristine chain: %v", err)
+	}
+	defer chain.Stop()
+	chain.Config().Istanbul = params.GetDefaultIstanbulConfig()
+
+	blocks, _ := GenerateChain(params.TestChainConfig, chain.CurrentBlock(), faker.NewFaker(), db, 2*params.CheckpointInterval+10, func(i int, b *BlockGen) {})
+	if _, err := chain.InsertChain(blocks); err != nil {
+		t.Fatalf("failed to import canonical chain: %v", err)
+	}
+	kept := blocks[params.CheckpointInterval-1].Hash()
+	removed := blocks[2*params.CheckpointInterval-1].Hash()
+	db.WriteIstanbulSnapshot(kept, []byte("{}"))
+	db.WriteIstanbulSnapshot(removed, []byte("{}"))
+
+	head := uint64(2*params.CheckpointInterval - 10)
+	assert.NoError(t, chain.SetHead(head))
+	assert.Equal(t, head, chain.CurrentBlock().NumberU64())
+
+	if blob, _ := db.ReadIstanbulSnapshot(kept); len(blob) == 0 {
+		t.Error("the snapshot of a remaining block was deleted")
+	}
+	if blob, _ := db.ReadIstanbulSnapshot(removed); len(blob) != 0 {
+		t.Error("the snapshot of a removed block was kept")
+	}
+}
