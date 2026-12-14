@@ -152,7 +152,7 @@ func GetDefaultDynamoDBConfig() *DynamoDBConfig {
 }
 
 // NewDynamoDB creates either dynamoDB or dynamoDBReadOnly depending on config.ReadOnly.
-func NewDynamoDB(config *DynamoDBConfig) (Database, error) {
+func NewDynamoDB(config *DynamoDBConfig) (kvStore, error) {
 	if config.ReadOnly {
 		return newDynamoDBReadOnly(config)
 	}

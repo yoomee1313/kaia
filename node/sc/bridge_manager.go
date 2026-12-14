@@ -88,7 +88,7 @@ type BridgeJournal struct {
 
 type BridgeInfo struct {
 	subBridge *SubBridge
-	bridgeDB  database.DBManager
+	bridgeDB  database.Tables
 
 	counterpartBackend Backend
 	address            common.Address
@@ -355,7 +355,7 @@ func (bi *BridgeInfo) handleRequestValueTransferEvent(ev IRequestValueTransferEv
 
 	bridgeAcc.IncNonce()
 
-	bi.bridgeDB.WriteHandleTxHashFromRequestTxHash(txHash, handleTx.Hash())
+	writeHash(bi.bridgeDB, database.HandleTxHashes, txHash.Bytes(), handleTx.Hash())
 	return nil
 }
 

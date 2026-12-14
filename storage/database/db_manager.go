@@ -32,7 +32,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dgraph-io/badger"
 	"github.com/erigontech/erigon-lib/kaiatrie"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
@@ -40,7 +39,6 @@ import (
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/pkg/errors"
-	"github.com/syndtr/goleveldb/leveldb"
 )
 
 var (
@@ -53,6 +51,8 @@ var (
 )
 
 type DBManager interface {
+	Tables
+
 	IsParallelDBWrite() bool
 	IsSingle() bool
 	InMigration() bool
@@ -70,16 +70,12 @@ type DBManager interface {
 	setStateTrieMigrationStatus(uint64)
 	GetMemDB() *MemDB
 	GetDBConfig() *DBConfig
-	getDatabase(DBEntryType) Database
+	getDatabase(DBEntryType) kvStore
 	CreateMigrationDBAndSetStatus(blockNum uint64) error
 	FinishStateMigration(succeed bool) chan struct{}
 	GetMiscDB() Database
-	GetHeaderDB() Database
-	GetBodyDB() Database
-	GetReceiptsDB() Database
 	GetStateTrieDB() Database
 	GetStateTrieMigrationDB() Database
-	GetTxLookupEntryDB() Database
 	GetSnapshotDB() Database
 	GetDomainsManager() *kaiatrie.DomainsManager
 
@@ -98,9 +94,6 @@ type DBManager interface {
 	ReadHeadFastBlockHash() common.Hash
 	ReadHeadFastBlockBackupHash() common.Hash
 	WriteHeadFastBlockHash(hash common.Hash)
-
-	ReadFastTrieProgress() uint64
-	WriteFastTrieProgress(count uint64)
 
 	HasHeader(hash common.Hash, number uint64) bool
 	ReadHeader(hash common.Hash, number uint64) *types.Header
@@ -207,9 +200,6 @@ type DBManager interface {
 	PutSenderTxHashToTxHashToBatch(batch Batch, senderTxHash, txHash common.Hash)
 	ReadTxHashFromSenderTxHash(senderTxHash common.Hash) common.Hash
 
-	ReadBloomBits(bloomBitsKey []byte) ([]byte, error)
-	WriteBloomBits(bloomBitsKey []byte, bits []byte)
-
 	ReadValidSections() ([]byte, error)
 	WriteValidSections(encodedSections []byte)
 
@@ -261,28 +251,6 @@ type DBManager interface {
 
 	NewSnapshotDBBatch() SnapshotDBBatch
 
-	// below operations are used in parent chain side, not child chain side.
-	WriteChildChainTxHash(ccBlockHash common.Hash, ccTxHash common.Hash)
-	ConvertChildChainBlockHashToParentChainTxHash(scBlockHash common.Hash) common.Hash
-
-	WriteLastIndexedBlockNumber(blockNum uint64)
-	GetLastIndexedBlockNumber() uint64
-
-	// below operations are used in child chain side, not parent chain side.
-	WriteAnchoredBlockNumber(blockNum uint64)
-	ReadAnchoredBlockNumber() uint64
-
-	WriteReceiptFromParentChain(blockHash common.Hash, receipt *types.Receipt)
-	ReadReceiptFromParentChain(blockHash common.Hash) *types.Receipt
-
-	WriteHandleTxHashFromRequestTxHash(rTx, hTx common.Hash)
-	ReadHandleTxHashFromRequestTxHash(rTx common.Hash) common.Hash
-
-	WriteParentOperatorFeePayer(feePayer common.Address)
-	WriteChildOperatorFeePayer(feePayer common.Address)
-	ReadParentOperatorFeePayer() common.Address
-	ReadChildOperatorFeePayer() common.Address
-
 	// cacheManager related functions.
 	ClearHeaderChainCache()
 	ClearBlockChainCache()
@@ -304,14 +272,11 @@ type DBManager interface {
 	// DB migration related function
 	StartDBMigration(DBManager) error
 
-	// ChainDataFetcher checkpoint function
-	WriteChainDataFetcherCheckpoint(checkpoint uint64)
-	ReadChainDataFetcherCheckpoint() (uint64, error)
-
 	TryCatchUpWithPrimary() error
 
 	Stat(string) (string, error)
 	Compact([]byte, []byte) error
+	CompactDir(dir string, start, limit []byte) error
 }
 
 type DBEntryType uint8
@@ -427,7 +392,7 @@ func getDBEntryConfig(originalDBC *DBConfig, i DBEntryType, dbDir string) *DBCon
 
 type databaseManager struct {
 	config *DBConfig
-	dbs    []Database
+	dbs    []kvStore
 	cm     *cacheManager
 	dm     *kaiatrie.DomainsManager
 
@@ -448,7 +413,7 @@ func NewMemoryDBManager() DBManager {
 
 	dbm := databaseManager{
 		config: dbc,
-		dbs:    make([]Database, 1, 1),
+		dbs:    make([]kvStore, 1, 1),
 		cm:     newCacheManager(),
 	}
 	dbm.dbs[0] = NewMemDB()
@@ -504,7 +469,7 @@ func singleDatabaseDBManager(dbc *DBConfig) (DBManager, error) {
 }
 
 // newMiscDB returns misc DBManager. If not exist, the function create DB before returning.
-func newMiscDB(dbc *DBConfig) Database {
+func newMiscDB(dbc *DBConfig) kvStore {
 	newDBC := getDBEntryConfig(dbc, MiscDB, dbBaseDirs[MiscDB])
 	db, err := newDatabase(newDBC, MiscDB)
 	if err != nil {
@@ -519,7 +484,7 @@ func newMiscDB(dbc *DBConfig) Database {
 // Each Database will have its own separated Database.
 func databaseDBManager(dbc *DBConfig) (*databaseManager, error) {
 	dbm := newDatabaseManager(dbc)
-	var db Database
+	var db kvStore
 	var err error
 
 	// Create Misc DB first to get the DB directory of stateTrieDB.
@@ -572,7 +537,7 @@ func databaseDBManager(dbc *DBConfig) (*databaseManager, error) {
 }
 
 // newDatabase returns Database interface with given DBConfig.
-func newDatabase(dbc *DBConfig, entryType DBEntryType) (Database, error) {
+func newDatabase(dbc *DBConfig, entryType DBEntryType) (kvStore, error) {
 	switch dbc.DBType {
 	case LevelDB:
 		return NewLevelDB(dbc, entryType)
@@ -596,7 +561,7 @@ func newDatabase(dbc *DBConfig, entryType DBEntryType) (Database, error) {
 func newDatabaseManager(dbc *DBConfig) *databaseManager {
 	return &databaseManager{
 		config: dbc,
-		dbs:    make([]Database, databaseEntryTypeSize),
+		dbs:    make([]kvStore, databaseEntryTypeSize),
 		cm:     newCacheManager(),
 	}
 }
@@ -735,34 +700,26 @@ func (stdBatch *stateTrieDBBatch) Release() {
 }
 
 func (dbm *databaseManager) getDBDir(dbEntry DBEntryType) string {
-	miscDB := dbm.getDatabase(MiscDB)
-
-	enc, _ := miscDB.Get(databaseDirKey(uint64(dbEntry)))
-	if len(enc) == 0 {
+	dir, err := dbm.Table(databaseDirs).Get(common.Int64ToByteBigEndian(uint64(dbEntry)))
+	if err != nil {
 		return dbBaseDirs[dbEntry]
 	}
-	return string(enc)
+	return string(dir)
 }
 
 func (dbm *databaseManager) setDBDir(dbEntry DBEntryType, newDBDir string) {
-	miscDB := dbm.getDatabase(MiscDB)
-	if err := miscDB.Put(databaseDirKey(uint64(dbEntry)), []byte(newDBDir)); err != nil {
+	if err := dbm.Table(databaseDirs).Put(common.Int64ToByteBigEndian(uint64(dbEntry)), []byte(newDBDir)); err != nil {
 		logger.Crit("Failed to put DB dir", "err", err)
 	}
 }
 
 func (dbm *databaseManager) getMigrationOldDBPath() string {
-	miscDB := dbm.getDatabase(MiscDB)
-	enc, _ := miscDB.Get(migrationOldDBPathKey)
-	if len(enc) == 0 {
-		return ""
-	}
-	return string(enc)
+	path, _ := dbm.Table(migrationOldDBPath).Get(nil)
+	return string(path)
 }
 
 func (dbm *databaseManager) setMigrationOldDBPath(dbDir string) {
-	miscDB := dbm.getDatabase(MiscDB)
-	if err := miscDB.Put(migrationOldDBPathKey, []byte(dbDir)); err != nil {
+	if err := dbm.Table(migrationOldDBPath).Put(nil, []byte(dbDir)); err != nil {
 		logger.Crit("Failed to put migration cleanup dir", "err", err)
 	}
 }
@@ -793,10 +750,10 @@ func (dbm *databaseManager) setStateTrieMigrationStatus(blockNum uint64) {
 	dbm.inMigration, dbm.migrationBlockNumber = true, blockNum
 }
 
-func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (Database, string) {
+func newStateTrieMigrationDB(dbc *DBConfig, blockNum uint64) (kvStore, string) {
 	dbDir := dbBaseDirs[StateTrieMigrationDB] + "_" + strconv.FormatUint(blockNum, 10)
 	newDBConfig := getDBEntryConfig(dbc, StateTrieMigrationDB, dbDir)
-	var newDB Database
+	var newDB kvStore
 	var err error
 	if newDBConfig.NumStateTrieShards > 1 {
 		newDB, err = newShardedDB(newDBConfig, StateTrieMigrationDB, newDBConfig.NumStateTrieShards)
@@ -926,28 +883,12 @@ func (dbm *databaseManager) GetMiscDB() Database {
 	return dbm.dbs[MiscDB]
 }
 
-func (dbm *databaseManager) GetHeaderDB() Database {
-	return dbm.dbs[headerDB]
-}
-
-func (dbm *databaseManager) GetBodyDB() Database {
-	return dbm.dbs[BodyDB]
-}
-
-func (dbm *databaseManager) GetReceiptsDB() Database {
-	return dbm.dbs[ReceiptsDB]
-}
-
 func (dbm *databaseManager) GetStateTrieDB() Database {
 	return dbm.dbs[StateTrieDB]
 }
 
 func (dbm *databaseManager) GetStateTrieMigrationDB() Database {
 	return dbm.dbs[StateTrieMigrationDB]
-}
-
-func (dbm *databaseManager) GetTxLookupEntryDB() Database {
-	return dbm.dbs[TxLookUpEntryDB]
 }
 
 func (dbm *databaseManager) GetSnapshotDB() Database {
@@ -1007,6 +948,22 @@ func (dbm *databaseManager) Compact(start []byte, limit []byte) error {
 	}
 }
 
+// CompactDir compacts the given key range of one directory, named as in
+// dbBaseDirs (e.g. "misc", "header").
+func (dbm *databaseManager) CompactDir(dir string, start, limit []byte) error {
+	for et, name := range dbBaseDirs {
+		if name != dir {
+			continue
+		}
+		db := dbm.getDatabase(DBEntryType(et))
+		if db == nil {
+			return fmt.Errorf("cannot get database: %s", dir)
+		}
+		return db.Compact(start, limit)
+	}
+	return fmt.Errorf("unknown database name: %s", dir)
+}
+
 func (dbm *databaseManager) GetMemDB() *MemDB {
 	if dbm.config.DBType == MemoryDB {
 		if memDB, ok := dbm.dbs[0].(*MemDB); ok {
@@ -1025,7 +982,7 @@ func (dbm *databaseManager) GetDBConfig() *DBConfig {
 	return dbm.config
 }
 
-func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) Database {
+func (dbm *databaseManager) getDatabase(dbEntryType DBEntryType) kvStore {
 	if dbm.config.DBType == MemoryDB {
 		return dbm.dbs[0]
 	} else {
@@ -1188,27 +1145,6 @@ func (dbm *databaseManager) WriteHeadFastBlockHash(hash common.Hash) {
 	}
 	if err := db.Put(headFastBlockBackupKey, backupHash.Bytes()); err != nil {
 		logger.Crit("Failed to store last fast block's backup hash", "err", err)
-	}
-}
-
-// Fast Trie Progress operations.
-// ReadFastTrieProgress retrieves the number of tries nodes fast synced to allow
-// reporting correct numbers across restarts.
-func (dbm *databaseManager) ReadFastTrieProgress() uint64 {
-	db := dbm.getDatabase(MiscDB)
-	data, _ := db.Get(fastTrieProgressKey)
-	if len(data) == 0 {
-		return 0
-	}
-	return new(big.Int).SetBytes(data).Uint64()
-}
-
-// WriteFastTrieProgress stores the fast sync trie process counter to support
-// retrieving it across restarts.
-func (dbm *databaseManager) WriteFastTrieProgress(count uint64) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(fastTrieProgressKey, new(big.Int).SetUint64(count).Bytes()); err != nil {
-		logger.Crit("Failed to store fast sync trie progress", "err", err)
 	}
 }
 
@@ -2306,23 +2242,6 @@ func (dbm *databaseManager) ReadTxHashFromSenderTxHash(senderTxHash common.Hash)
 	return txHash
 }
 
-// BloomBits operations.
-// ReadBloomBits retrieves the compressed bloom bit vector belonging to the given
-// section and bit index from the.
-func (dbm *databaseManager) ReadBloomBits(bloomBitsKey []byte) ([]byte, error) {
-	db := dbm.getDatabase(MiscDB)
-	return db.Get(bloomBitsKey)
-}
-
-// WriteBloomBits stores the compressed bloom bits vector belonging to the given
-// section and bit index.
-func (dbm *databaseManager) WriteBloomBits(bloomBitsKey, bits []byte) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(bloomBitsKey, bits); err != nil {
-		logger.Crit("Failed to write bloom bits", "err", err)
-	}
-}
-
 // ValidSections operation.
 func (dbm *databaseManager) ReadValidSections() ([]byte, error) {
 	db := dbm.getDatabase(MiscDB)
@@ -2622,164 +2541,6 @@ func (dbm *databaseManager) NewSnapshotDBIterator(prefix []byte, start []byte) I
 	return db.NewIterator(prefix, start)
 }
 
-// WriteChildChainTxHash writes stores a transaction hash of a transaction which contains
-// AnchoringData, with the key made with given child chain block hash.
-func (dbm *databaseManager) WriteChildChainTxHash(ccBlockHash common.Hash, ccTxHash common.Hash) {
-	key := childChainTxHashKey(ccBlockHash)
-	db := dbm.getDatabase(bridgeServiceDB)
-	if err := db.Put(key, ccTxHash.Bytes()); err != nil {
-		logger.Crit("Failed to store ChildChainTxHash", "ccBlockHash", ccBlockHash.String(), "ccTxHash", ccTxHash.String(), "err", err)
-	}
-}
-
-// ConvertChildChainBlockHashToParentChainTxHash returns a transaction hash of a transaction which contains
-// AnchoringData, with the key made with given child chain block hash.
-func (dbm *databaseManager) ConvertChildChainBlockHashToParentChainTxHash(scBlockHash common.Hash) common.Hash {
-	key := childChainTxHashKey(scBlockHash)
-	db := dbm.getDatabase(bridgeServiceDB)
-	data, _ := db.Get(key)
-	if len(data) == 0 {
-		return common.Hash{}
-	}
-	return common.BytesToHash(data)
-}
-
-// WriteLastIndexedBlockNumber writes the block number which is indexed lastly.
-func (dbm *databaseManager) WriteLastIndexedBlockNumber(blockNum uint64) {
-	key := lastIndexedBlockKey
-	db := dbm.getDatabase(bridgeServiceDB)
-	if err := db.Put(key, common.Int64ToByteBigEndian(blockNum)); err != nil {
-		logger.Crit("Failed to store LastIndexedBlockNumber", "blockNumber", blockNum, "err", err)
-	}
-}
-
-// GetLastIndexedBlockNumber returns the last block number which is indexed.
-func (dbm *databaseManager) GetLastIndexedBlockNumber() uint64 {
-	key := lastIndexedBlockKey
-	db := dbm.getDatabase(bridgeServiceDB)
-	data, _ := db.Get(key)
-	if len(data) != 8 {
-		return 0
-	}
-	return binary.BigEndian.Uint64(data)
-}
-
-// WriteAnchoredBlockNumber writes the block number whose data has been anchored to the parent chain.
-func (dbm *databaseManager) WriteAnchoredBlockNumber(blockNum uint64) {
-	key := lastServiceChainTxReceiptKey
-	db := dbm.getDatabase(bridgeServiceDB)
-	if err := db.Put(key, common.Int64ToByteBigEndian(blockNum)); err != nil {
-		logger.Crit("Failed to store LatestServiceChainBlockNum", "blockNumber", blockNum, "err", err)
-	}
-}
-
-// ReadAnchoredBlockNumber returns the latest block number whose data has been anchored to the parent chain.
-func (dbm *databaseManager) ReadAnchoredBlockNumber() uint64 {
-	key := lastServiceChainTxReceiptKey
-	db := dbm.getDatabase(bridgeServiceDB)
-	data, _ := db.Get(key)
-	if len(data) != 8 {
-		return 0
-	}
-	return binary.BigEndian.Uint64(data)
-}
-
-// WriteHandleTxHashFromRequestTxHash writes handle value transfer tx hash
-// with corresponding request value transfer tx hash.
-func (dbm *databaseManager) WriteHandleTxHashFromRequestTxHash(rTx, hTx common.Hash) {
-	db := dbm.getDatabase(bridgeServiceDB)
-	key := valueTransferTxHashKey(rTx)
-	if err := db.Put(key, hTx.Bytes()); err != nil {
-		logger.Crit("Failed to store handle value transfer tx hash", "request tx hash", rTx.String(), "handle tx hash", hTx.String(), "err", err)
-	}
-}
-
-// ReadHandleTxHashFromRequestTxHash returns handle value transfer tx hash
-// with corresponding the given request value transfer tx hash.
-func (dbm *databaseManager) ReadHandleTxHashFromRequestTxHash(rTx common.Hash) common.Hash {
-	key := valueTransferTxHashKey(rTx)
-	db := dbm.getDatabase(bridgeServiceDB)
-	data, _ := db.Get(key)
-	if len(data) == 0 {
-		return common.Hash{}
-	}
-	return common.BytesToHash(data)
-}
-
-// WriteReceiptFromParentChain writes a receipt received from parent chain to child chain
-// with corresponding block hash. It assumes that a child chain has only one parent chain.
-func (dbm *databaseManager) WriteReceiptFromParentChain(blockHash common.Hash, receipt *types.Receipt) {
-	receiptForStorage := (*types.ReceiptForStorage)(receipt)
-	db := dbm.getDatabase(bridgeServiceDB)
-	byte, err := rlp.EncodeToBytes(receiptForStorage)
-	if err != nil {
-		logger.Crit("Failed to RLP encode receipt received from parent chain", "receipt.TxHash", receipt.TxHash, "err", err)
-	}
-	key := receiptFromParentChainKey(blockHash)
-	if err = db.Put(key, byte); err != nil {
-		logger.Crit("Failed to store receipt received from parent chain", "receipt.TxHash", receipt.TxHash, "err", err)
-	}
-}
-
-// ReadReceiptFromParentChain returns a receipt received from parent chain to child chain
-// with corresponding block hash. It assumes that a child chain has only one parent chain.
-func (dbm *databaseManager) ReadReceiptFromParentChain(blockHash common.Hash) *types.Receipt {
-	db := dbm.getDatabase(bridgeServiceDB)
-	key := receiptFromParentChainKey(blockHash)
-	data, _ := db.Get(key)
-	if data == nil || len(data) == 0 {
-		return nil
-	}
-	serviceChainTxReceipt := new(types.ReceiptForStorage)
-	if err := rlp.Decode(bytes.NewReader(data), serviceChainTxReceipt); err != nil {
-		logger.Error("Invalid Receipt RLP received from parent chain", "err", err)
-		return nil
-	}
-	return (*types.Receipt)(serviceChainTxReceipt)
-}
-
-// WriteParentOperatorFeePayer writes a fee payer of parent operator.
-func (dbm *databaseManager) WriteParentOperatorFeePayer(feePayer common.Address) {
-	key := parentOperatorFeePayerPrefix
-	db := dbm.getDatabase(bridgeServiceDB)
-
-	if err := db.Put(key, feePayer.Bytes()); err != nil {
-		logger.Crit("Failed to store parent operator fee payer", "feePayer", feePayer.String(), "err", err)
-	}
-}
-
-// ReadParentOperatorFeePayer returns a fee payer of parent operator.
-func (dbm *databaseManager) ReadParentOperatorFeePayer() common.Address {
-	key := parentOperatorFeePayerPrefix
-	db := dbm.getDatabase(bridgeServiceDB)
-	data, _ := db.Get(key)
-	if data == nil || len(data) == 0 {
-		return common.Address{}
-	}
-	return common.BytesToAddress(data)
-}
-
-// WriteChildOperatorFeePayer writes a fee payer of child operator.
-func (dbm *databaseManager) WriteChildOperatorFeePayer(feePayer common.Address) {
-	key := childOperatorFeePayerPrefix
-	db := dbm.getDatabase(bridgeServiceDB)
-
-	if err := db.Put(key, feePayer.Bytes()); err != nil {
-		logger.Crit("Failed to store parent operator fee payer", "feePayer", feePayer.String(), "err", err)
-	}
-}
-
-// ReadChildOperatorFeePayer returns a fee payer of child operator.
-func (dbm *databaseManager) ReadChildOperatorFeePayer() common.Address {
-	key := childOperatorFeePayerPrefix
-	db := dbm.getDatabase(bridgeServiceDB)
-	data, _ := db.Get(key)
-	if data == nil || len(data) == 0 {
-		return common.Address{}
-	}
-	return common.BytesToAddress(data)
-}
-
 // ClearHeaderChainCache calls cacheManager.clearHeaderChainCache to flush out caches of HeaderChain.
 func (dbm *databaseManager) ClearHeaderChainCache() {
 	dbm.cm.clearHeaderChainCache()
@@ -2940,32 +2701,6 @@ func (dbm *databaseManager) WriteGovernanceState(b []byte) {
 func (dbm *databaseManager) ReadGovernanceState() ([]byte, error) {
 	db := dbm.getDatabase(MiscDB)
 	return db.Get(governanceStateKey)
-}
-
-func (dbm *databaseManager) WriteChainDataFetcherCheckpoint(checkpoint uint64) {
-	db := dbm.getDatabase(MiscDB)
-	if err := db.Put(chaindatafetcherCheckpointKey, common.Int64ToByteBigEndian(checkpoint)); err != nil {
-		logger.Crit("Failed to wrtie chaindata fetcher checkpoint", "err", err)
-	}
-}
-
-func (dbm *databaseManager) ReadChainDataFetcherCheckpoint() (uint64, error) {
-	db := dbm.getDatabase(MiscDB)
-	data, err := db.Get(chaindatafetcherCheckpointKey)
-	if err != nil {
-		// if the key is not in the database, 0 is returned as the checkpoint
-		if err == leveldb.ErrNotFound || err == badger.ErrKeyNotFound ||
-			strings.Contains(err.Error(), "not found") { // memoryDB
-			return 0, nil
-		}
-		return 0, err
-	}
-	// in case that error is nil, but the data does not exist
-	if len(data) != 8 {
-		logger.Warn("the returned error is nil, but the data is wrong", "len(data)", len(data))
-		return 0, nil
-	}
-	return binary.BigEndian.Uint64(data), nil
 }
 
 func (dbm *databaseManager) NewSnapshotDBBatch() SnapshotDBBatch {

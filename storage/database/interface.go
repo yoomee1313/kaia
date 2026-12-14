@@ -89,20 +89,27 @@ type Compacter interface {
 	Compact(start []byte, limit []byte) error
 }
 
-// Database wraps all database operations. All methods are safe for concurrent use.
+// Database reads and writes key-value data. A database engine and a table
+// handle given by DBManager.Table are both a Database. All methods are safe for
+// concurrent use.
 type Database interface {
 	KeyValueWriter
-	KeyValueStater
-	Compacter
 
 	Get(key []byte) ([]byte, error)
 	Has(key []byte) (bool, error)
-	Close()
 	NewBatch() Batch
+	Iteratee
+}
+
+// kvStore is a database engine, opened and managed by DBManager.
+type kvStore interface {
+	Database
+	KeyValueStater
+	Compacter
+
+	Close()
 	Type() DBType
 	Meter(prefix string)
-	Iteratee
-
 	TryCatchUpWithPrimary() error
 }
 

@@ -32,7 +32,7 @@ var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
-	db.WriteBloomBits(database.BloomBitsKey(3, 5, common.HexToHash("0x1341655")), []byte{0x01, 0x02})
+	require.NoError(t, db.Table(database.BloomBits).Put(bloomBitsKey(3, 5, common.HexToHash("0x1341655")), []byte{0x01, 0x02}))
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)
