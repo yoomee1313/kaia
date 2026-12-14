@@ -121,7 +121,63 @@ func TestCheckTables(t *testing.T) {
 	assert.NoError(t, checkTables([]table{c, a, b}, [][2]TableID{{2, 1}}), "a known overlap")
 }
 
+type testCloser struct{ closed bool }
+
+func (c *testCloser) Close() { c.closed = true }
+
+func TestAttach(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	type key struct{}
+	made := 0
+	c := dbm.Attach(key{}, func() any { made++; return &testCloser{} }).(*testCloser)
+	assert.Same(t, c, dbm.Attach(key{}, func() any { made++; return &testCloser{} }))
+	assert.Equal(t, 1, made)
+
+	dbm.Close()
+	assert.True(t, c.closed, "closed with the database")
+}
+
 // testHash is a hash ending with b.
 func testHash(b byte) []byte {
 	return common.BytesToHash([]byte{b}).Bytes()
+}
+
+func TestTableSuffix(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	require.NoError(t, dbm.Table(CanonicalHashes).Put(common.Int64ToByteBigEndian(1), []byte{7}))
+
+	// stored under prefix || key || suffix, in the directory of the table
+	raw, err := dbm.(*databaseManager).getDatabase(headerDB).Get([]byte("h\x00\x00\x00\x00\x00\x00\x00\x01n"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte{7}, raw)
+}
+
+func TestTableIteratorSharedPrefix(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	var hash common.Hash
+
+	// Headers, canonical hashes and total block scores share the prefix "h"
+	for i := uint64(1); i <= 3; i++ {
+		require.NoError(t, dbm.Table(CanonicalHashes).Put(common.Int64ToByteBigEndian(i), []byte{byte(i)}))
+		require.NoError(t, dbm.Table(Headers).Put(testNumHashKey(i, hash), []byte{0xff}))
+		require.NoError(t, dbm.Table(TotalBlockScores).Put(testNumHashKey(i, hash), []byte{0xfe}))
+	}
+
+	it := dbm.Table(CanonicalHashes).NewIterator(nil, common.Int64ToByteBigEndian(2))
+	defer it.Release()
+	var keys [][]byte
+	var values []byte
+	for it.Next() {
+		keys = append(keys, append([]byte{}, it.Key()...))
+		values = append(values, it.Value()...)
+	}
+	require.NoError(t, it.Error())
+	assert.Equal(t, [][]byte{common.Int64ToByteBigEndian(2), common.Int64ToByteBigEndian(3)}, keys)
+	assert.Equal(t, []byte{2, 3}, values)
+}
+
+// testNumHashKey is the key of the data of one block: number (uint64 big
+// endian) + hash.
+func testNumHashKey(number uint64, hash common.Hash) []byte {
+	return append(common.Int64ToByteBigEndian(number), hash.Bytes()...)
 }

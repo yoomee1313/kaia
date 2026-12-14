@@ -98,13 +98,14 @@ func testChainIndexer(t *testing.T, count int) {
 		}
 	}
 	// inject inserts a new random canonical header into the database directly
+	cdb := NewChainDB(db)
 	inject := func(number uint64) {
 		header := &types.Header{Number: big.NewInt(int64(number)), Extra: big.NewInt(rand.Int63()).Bytes()}
 		if number > 0 {
-			header.ParentHash = db.ReadCanonicalHash(number - 1)
+			header.ParentHash = cdb.ReadCanonicalHash(number - 1)
 		}
-		db.WriteHeader(header)
-		db.WriteCanonicalHash(header.Hash(), number)
+		cdb.writeHeader(header)
+		cdb.writeCanonicalHash(header.Hash(), number)
 	}
 	// Start indexer with an already existing chain
 	for i := uint64(0); i <= 100; i++ {

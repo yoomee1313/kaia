@@ -276,6 +276,7 @@ type BlockChain interface {
 
 	Processor() blockchain.Processor
 	BadBlocks() ([]blockchain.BadBlockArgs, error)
+	GetCanonicalHash(number uint64) common.Hash
 	StateAt(root common.Hash) (*state.StateDB, error)
 	PrunableStateAt(root common.Hash, num uint64) (*state.StateDB, error)
 	StateAtWithPersistent(root common.Hash) (*state.StateDB, error)
@@ -292,6 +293,7 @@ type BlockChain interface {
 	GetBlockReceiptsInCache(blockHash common.Hash) types.Receipts
 	GetTxLookupInfoAndReceiptInCache(txHash common.Hash) (*types.Transaction, common.Hash, uint64, uint64, *types.Receipt)
 	GetTxAndLookupInfo(txHash common.Hash) (*types.Transaction, common.Hash, uint64, uint64)
+	GetTxHashFromSenderTxHash(senderTxHash common.Hash) common.Hash
 	GetLogsByHash(hash common.Hash) [][]*types.Log
 	ResetWithGenesisBlock(gb *types.Block) error
 	Validator() blockchain.Validator
