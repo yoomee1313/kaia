@@ -72,6 +72,15 @@ const (
 	GovernanceIdxHistory
 	GovernanceState
 
+	AccountSnapshots
+	StorageSnapshots
+	SnapshotRoot
+	SnapshotJournal
+	SnapshotGenerator
+	SnapshotDisabled
+	SnapshotRecovery
+	SnapshotSyncStatus
+
 	Headers
 	CanonicalHashes
 	TotalBlockScores
@@ -138,6 +147,15 @@ var tables = [tableIDSize]table{
 	Governances:                   {"governance (legacy)", "kaiax/gov/headergov", MiscDB, "governance", ""},
 	GovernanceIdxHistory:          {"governance index (legacy)", "kaiax/gov/headergov", MiscDB, "governanceIdxHistory", ""},
 	GovernanceState:               {"governance state (legacy)", "kaiax/gov/headergov", MiscDB, "governanceState", ""},
+
+	AccountSnapshots:   {"account snapshot", "snapshot", SnapshotDB, "a", ""},
+	StorageSnapshots:   {"storage snapshot", "snapshot", SnapshotDB, "o", ""},
+	SnapshotRoot:       {"snapshot root", "snapshot", SnapshotDB, "SnapshotRoot", ""},
+	SnapshotJournal:    {"snapshot journal", "snapshot", SnapshotDB, "SnapshotJournal", ""},
+	SnapshotGenerator:  {"snapshot generator", "snapshot", SnapshotDB, "SnapshotGenerator", ""},
+	SnapshotDisabled:   {"snapshot disabled", "snapshot", SnapshotDB, "SnapshotDisabled", ""},
+	SnapshotRecovery:   {"snapshot recovery", "snapshot", SnapshotDB, "SnapshotRecovery", ""},
+	SnapshotSyncStatus: {"snapshot sync status", "node/cn/snap", SnapshotDB, "SnapshotSyncStatus", ""},
 
 	Headers:                 {"header", "blockchain", headerDB, "h", ""},
 	CanonicalHashes:         {"canonical hash", "blockchain", headerDB, "h", "n"},
@@ -237,28 +255,7 @@ func (id TableID) strip(key []byte) ([]byte, bool) {
 
 // The fields below define the low level database schema prefixing.
 var (
-	// snapshotJournalKey tracks the in-memory diff layers across restarts.
-	snapshotJournalKey = []byte("SnapshotJournal")
-
-	// SnapshotGeneratorKey tracks the snapshot generation marker across restarts.
-	SnapshotGeneratorKey = []byte("SnapshotGenerator")
-
-	// snapshotDisabledKey flags that the snapshot should not be maintained due to initial sync.
-	snapshotDisabledKey = []byte("SnapshotDisabled")
-
-	// snapshotRecoveryKey tracks the snapshot recovery marker across restarts.
-	snapshotRecoveryKey = []byte("SnapshotRecovery")
-
-	// snapshotSyncStatusKey tracks the snapshot sync status across restarts.
-	snapshotSyncStatusKey = []byte("SnapshotSyncStatus")
-
-	// snapshotRootKey tracks the hash of the last snapshot.
-	snapshotRootKey = []byte("SnapshotRoot")
-
-	// Data item prefixes (use single byte to avoid mixing data types, avoid `i`, used for indexes).
-	SnapshotAccountPrefix = []byte("a") // SnapshotAccountPrefix + account hash -> account trie value
-	SnapshotStoragePrefix = []byte("o") // SnapshotStoragePrefix + account hash + storage hash -> storage trie value
-	codePrefix            = []byte("c") // codePrefix + code hash -> contract code
+	codePrefix = []byte("c") // codePrefix + code hash -> contract code
 
 	preimagePrefix = []byte("secure-key-") // preimagePrefix + hash -> preimage
 
@@ -274,21 +271,6 @@ var (
 	databaseDirPrefix  = []byte("databaseDirectory")
 	migrationStatusKey = []byte("migrationStatus")
 )
-
-// AccountSnapshotKey = SnapshotAccountPrefix + hash
-func AccountSnapshotKey(hash common.Hash) []byte {
-	return append(SnapshotAccountPrefix, hash.Bytes()...)
-}
-
-// StorageSnapshotKey = SnapshotStoragePrefix + account hash + storage hash
-func StorageSnapshotKey(accountHash, storageHash common.Hash) []byte {
-	return append(append(SnapshotStoragePrefix, accountHash.Bytes()...), storageHash.Bytes()...)
-}
-
-// StorageSnapshotsKey = SnapshotStoragePrefix + account hash + storage hash
-func StorageSnapshotsKey(accountHash common.Hash) []byte {
-	return append(SnapshotStoragePrefix, accountHash.Bytes()...)
-}
 
 // preimageKey = preimagePrefix + hash
 func preimageKey(hash common.Hash) []byte {
