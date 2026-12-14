@@ -35,12 +35,8 @@ var logger = log.NewModuleLogger(log.StorageDatabase)
 type DBManager interface {
 	Tables
 
-	IsParallelDBWrite() bool
-
 	Close()
-	GetMemDB() *MemDB
 	GetDBConfig() *DBConfig
-	GetMiscDB() Database
 
 	// DB migration related function
 	StartDBMigration(DBManager) error
@@ -319,10 +315,6 @@ func NewDBManager(dbc *DBConfig) DBManager {
 	return nil
 }
 
-func (dbm *databaseManager) IsParallelDBWrite() bool {
-	return dbm.config.ParallelDBWrite
-}
-
 func (dbm *databaseManager) getDBDir(dbEntry DBEntryType) string {
 	dir, err := dbm.Table(databaseDirs).Get(common.Int64ToByteBigEndian(uint64(dbEntry)))
 	if err != nil {
@@ -402,10 +394,6 @@ func (dbm *databaseManager) removeOldDB(dbPath string) {
 	logger.Info("Successfully removed database", "path", dbPath)
 }
 
-func (dbm *databaseManager) GetMiscDB() Database {
-	return dbm.dbs[MiscDB]
-}
-
 func (dbm *databaseManager) TryCatchUpWithPrimary() error {
 	for _, db := range dbm.dbs {
 		if db != nil {
@@ -469,19 +457,6 @@ func (dbm *databaseManager) CompactDir(dir string, start, limit []byte) error {
 		return db.Compact(start, limit)
 	}
 	return fmt.Errorf("unknown database name: %s", dir)
-}
-
-func (dbm *databaseManager) GetMemDB() *MemDB {
-	if dbm.config.DBType == MemoryDB {
-		if memDB, ok := dbm.dbs[0].(*MemDB); ok {
-			return memDB
-		} else {
-			logger.Error("DBManager is set as memory DBManager, but actual value is not set as memory DBManager.")
-			return nil
-		}
-	}
-	logger.Error("GetMemDB() call to non memory DBManager object.")
-	return nil
 }
 
 // GetDBConfig returns DBConfig of the DB manager.
