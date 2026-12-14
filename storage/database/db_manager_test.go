@@ -113,15 +113,6 @@ func createDBManagers(configs []*DBConfig) []DBManager {
 	return dbManagers
 }
 
-// TestDBManager_IsParallelDBWrite compares the return value of IsParallelDBWrite with the value in the config.
-func TestDBManager_IsParallelDBWrite(t *testing.T) {
-	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
-	for i, dbm := range dbManagers {
-		c := dbConfigs[i]
-		assert.Equal(t, c.ParallelDBWrite, dbm.IsParallelDBWrite())
-	}
-}
-
 // TestDBManager_TrieNodesTable tests read and write operations of the trie nodes table.
 func TestDBManager_TrieNodesTable(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)

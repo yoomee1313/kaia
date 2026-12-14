@@ -953,8 +953,5 @@ func genCustomGenesisBlock(customChainId uint64) *Genesis {
 
 // because db.WriteChainConfig(hash, nil) is rejected
 func writeNilChainConfig(db database.DBManager, hash common.Hash) {
-	miscdb := db.GetMiscDB()
-	configPrefix := []byte("klay-config-")
-	key := append(configPrefix, hash.Bytes()...)
-	miscdb.Delete(key)
+	db.Table(database.ChainConfigs).Delete(hash.Bytes())
 }

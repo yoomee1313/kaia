@@ -336,7 +336,7 @@ func TestIteratorContinueAfterErrorMemonly(t *testing.T) { testIteratorContinueA
 
 func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 	dbm := database.NewMemoryDBManager()
-	diskdb := dbm.GetMemDB()
+	diskdb := dbm.Table(database.TrieNodes)
 	triedb := NewDatabase(dbm)
 
 	tr, _ := NewTrie(common.Hash{}, triedb, nil)
@@ -356,7 +356,7 @@ func testIteratorContinueAfterError(t *testing.T, memonly bool) {
 	if memonly {
 		memKeys = triedb.Nodes()
 	} else {
-		diskKeys = diskdb.Keys()
+		diskKeys = keysOf(diskdb)
 	}
 	for range 20 {
 		// Create trie that will load all nodes from DB.

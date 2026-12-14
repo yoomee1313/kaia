@@ -50,7 +50,7 @@ import (
 func TestUpdateLeaks(t *testing.T) {
 	// Create an empty state database
 	memDBManager := database.NewMemoryDBManager()
-	db := memDBManager.GetMemDB()
+	db := memDBManager.Table(database.TrieNodes)
 	state, _ := openState(common.Hash{}, newDatabase(memDBManager), nil, nil)
 
 	// Update it with some accounts
@@ -68,10 +68,11 @@ func TestUpdateLeaks(t *testing.T) {
 	}
 	// Ensure that no data was leaked into the database.
 	// DB should be empty.
-	for _, key := range db.Keys() {
-		value, _ := db.Get(key)
-		t.Errorf("State leaked into database: %x -> %x", key, value)
+	it := db.NewIterator(nil, nil)
+	for it.Next() {
+		t.Errorf("State leaked into database: %x -> %x", it.Key(), it.Value())
 	}
+	it.Release()
 }
 
 // TestObjectReadErrorSurfaces checks that a read failure met while loading an
@@ -113,8 +114,8 @@ func TestIntermediateLeaks(t *testing.T) {
 	transDBManager := database.NewMemoryDBManager()
 	finalDBManager := database.NewMemoryDBManager()
 
-	transDb := transDBManager.GetMemDB()
-	finalDb := finalDBManager.GetMemDB()
+	transDb := transDBManager.Table(database.TrieNodes)
+	finalDb := finalDBManager.Table(database.TrieNodes)
 
 	transState, _ := openState(common.Hash{}, newDatabase(transDBManager), nil, nil)
 	finalState, _ := openState(common.Hash{}, newDatabase(finalDBManager), nil, nil)
@@ -151,16 +152,18 @@ func TestIntermediateLeaks(t *testing.T) {
 	if _, err := finalState.Commit(false); err != nil {
 		t.Fatalf("failed to commit final state: %v", err)
 	}
-	for _, key := range finalDb.Keys() {
-		if _, err := transDb.Get(key); err != nil {
-			val, _ := finalDb.Get(key)
-			t.Errorf("entry missing from the transition database: %x -> %x", key, val)
+	it := finalDb.NewIterator(nil, nil)
+	for it.Next() {
+		if _, err := transDb.Get(it.Key()); err != nil {
+			t.Errorf("entry missing from the transition database: %x -> %x", it.Key(), it.Value())
 		}
 	}
-	for _, key := range transDb.Keys() {
-		if _, err := finalDb.Get(key); err != nil {
-			val, _ := transDb.Get(key)
-			t.Errorf("extra entry in the transition database: %x -> %x", key, val)
+	it.Release()
+	it = transDb.NewIterator(nil, nil)
+	defer it.Release()
+	for it.Next() {
+		if _, err := finalDb.Get(it.Key()); err != nil {
+			t.Errorf("extra entry in the transition database: %x -> %x", it.Key(), it.Value())
 		}
 	}
 }
@@ -717,13 +720,14 @@ func TestMissingTrieNodes(t *testing.T) {
 	// Create a new state on the old root
 	state, _ = openState(root, db, nil, nil)
 	// Now we clear out the memdb
-	it := memDb.GetMemDB().NewIterator(nil, nil)
+	nodes := memDb.Table(database.TrieNodes)
+	it := nodes.NewIterator(nil, nil)
 	for it.Next() {
 		k := it.Key()
 		// Leave the root intact
 		if !bytes.Equal(k, root[:]) {
 			t.Logf("key: %x", k)
-			memDb.GetMemDB().Delete(k)
+			nodes.Delete(k)
 		}
 	}
 	balance := state.GetBalance(addr)

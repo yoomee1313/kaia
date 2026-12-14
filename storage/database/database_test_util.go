@@ -62,6 +62,11 @@ func NewLevelDBManagerForTest(dbc *DBConfig, levelDBOption *opt.Options) (DBMana
 	return dbm, nil
 }
 
+// MiscDBForTest returns the misc database of dbm.
+func MiscDBForTest(dbm DBManager) Database {
+	return dbm.(*databaseManager).dbs[MiscDB]
+}
+
 // getLevelDBOptionByDBType returns scaled LevelDB option from the given LevelDB option.
 // Some settings are not changed since they are not globally shared resources.
 // e.g., NoSync or CompactionTableSizeMultiplier
