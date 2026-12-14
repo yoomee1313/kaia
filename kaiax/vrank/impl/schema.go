@@ -28,11 +28,6 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var (
-	vrankCheckpointPrefix = []byte("vrankCheckpoint")
-	lastCheckpointKey     = []byte("vrankLastCheckpoint") // latest checkpoint block number
-)
-
 type pfsStorage struct {
 	Addrs  []common.Address
 	Scores []uint64
@@ -50,11 +45,11 @@ type vrankCheckpointStorage struct {
 }
 
 func scoreCheckpointKey(blockNum uint64) []byte {
-	return append(vrankCheckpointPrefix, common.Int64ToByteBigEndian(blockNum)...)
+	return common.Int64ToByteBigEndian(blockNum)
 }
 
-func readCheckpointStorage(db database.Database, blockNum uint64) *vrankCheckpointStorage {
-	b, err := db.Get(scoreCheckpointKey(blockNum))
+func readCheckpointStorage(db database.Tables, blockNum uint64) *vrankCheckpointStorage {
+	b, err := db.Table(database.VrankCheckpoints).Get(scoreCheckpointKey(blockNum))
 	if err != nil || len(b) == 0 {
 		return nil
 	}
@@ -66,7 +61,7 @@ func readCheckpointStorage(db database.Database, blockNum uint64) *vrankCheckpoi
 }
 
 // ReadCheckpointPFS returns the PFS map stored at blockNum, or nil if not found.
-func ReadCheckpointPFS(db database.Database, blockNum uint64) map[common.Address]uint64 {
+func ReadCheckpointPFS(db database.Tables, blockNum uint64) map[common.Address]uint64 {
 	stored := readCheckpointStorage(db, blockNum)
 	if stored == nil {
 		return nil
@@ -75,7 +70,7 @@ func ReadCheckpointPFS(db database.Database, blockNum uint64) map[common.Address
 }
 
 // ReadCheckpointCPMatrix returns the CPMatrix stored at blockNum, or nil if not found.
-func ReadCheckpointCPMatrix(db database.Database, blockNum uint64) vrank.CPMatrix {
+func ReadCheckpointCPMatrix(db database.Tables, blockNum uint64) vrank.CPMatrix {
 	stored := readCheckpointStorage(db, blockNum)
 	if stored == nil {
 		return nil
@@ -84,7 +79,7 @@ func ReadCheckpointCPMatrix(db database.Database, blockNum uint64) vrank.CPMatri
 }
 
 // WriteCheckpoint persists the PFS map and cpMatrix together at blockNum.
-func WriteCheckpoint(db database.Database, blockNum uint64, pfs map[common.Address]uint64, cpMatrix vrank.CPMatrix) {
+func WriteCheckpoint(db database.Tables, blockNum uint64, pfs map[common.Address]uint64, cpMatrix vrank.CPMatrix) {
 	b, err := rlp.EncodeToBytes(vrankCheckpointStorage{
 		PFS:      serializePFS(pfs),
 		CPMatrix: serializeCFS(cpMatrix),
@@ -92,14 +87,14 @@ func WriteCheckpoint(db database.Database, blockNum uint64, pfs map[common.Addre
 	if err != nil {
 		logger.Crit("Failed to serialize checkpoint", "blockNum", blockNum, "err", err)
 	}
-	if err := db.Put(scoreCheckpointKey(blockNum), b); err != nil {
+	if err := db.Table(database.VrankCheckpoints).Put(scoreCheckpointKey(blockNum), b); err != nil {
 		logger.Crit("Failed to write checkpoint", "blockNum", blockNum, "err", err)
 	}
 }
 
 // DeleteCheckpoint removes the checkpoint stored at blockNum.
-func DeleteCheckpoint(db database.Database, blockNum uint64) {
-	if err := db.Delete(scoreCheckpointKey(blockNum)); err != nil {
+func DeleteCheckpoint(db database.Tables, blockNum uint64) {
+	if err := db.Table(database.VrankCheckpoints).Delete(scoreCheckpointKey(blockNum)); err != nil {
 		logger.Crit("Failed to delete checkpoint", "blockNum", blockNum, "err", err)
 	}
 }
@@ -111,8 +106,8 @@ func calcCheckpointBlock(blockNum, checkpointInterval uint64) uint64 {
 // ReadLastCheckpoint returns the block number of the most recently written checkpoint and true,
 // or (0, false) if no checkpoint pointer has been written.
 // Note: 0 is a valid checkpoint block number, so callers must check the bool.
-func ReadLastCheckpoint(db database.Database) (uint64, bool) {
-	b, err := db.Get(lastCheckpointKey)
+func ReadLastCheckpoint(db database.Tables) (uint64, bool) {
+	b, err := db.Table(database.VrankLastCheckpoint).Get(nil)
 	if err != nil || len(b) == 0 {
 		return 0, false
 	}
@@ -120,15 +115,15 @@ func ReadLastCheckpoint(db database.Database) (uint64, bool) {
 }
 
 // WriteLastCheckpoint records blockNum as the most recently written checkpoint.
-func WriteLastCheckpoint(db database.Database, blockNum uint64) {
-	if err := db.Put(lastCheckpointKey, common.Int64ToByteBigEndian(blockNum)); err != nil {
+func WriteLastCheckpoint(db database.Tables, blockNum uint64) {
+	if err := db.Table(database.VrankLastCheckpoint).Put(nil, common.Int64ToByteBigEndian(blockNum)); err != nil {
 		logger.Crit("Failed to write last checkpoint", "blockNum", blockNum, "err", err)
 	}
 }
 
 // DeleteLastCheckpoint removes the last-checkpoint pointer from the DB.
-func DeleteLastCheckpoint(db database.Database) {
-	if err := db.Delete(lastCheckpointKey); err != nil {
+func DeleteLastCheckpoint(db database.Tables) {
+	if err := db.Table(database.VrankLastCheckpoint).Delete(nil); err != nil {
 		logger.Crit("Failed to delete last checkpoint", "err", err)
 	}
 }

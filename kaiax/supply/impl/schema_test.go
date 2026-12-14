@@ -27,7 +27,7 @@ import (
 )
 
 func TestSchema(t *testing.T) {
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	// When data is empty
 	assert.Equal(t, uint64(0), ReadLastAccRewardNumber(db))
@@ -57,7 +57,7 @@ func TestSchema(t *testing.T) {
 		assert.Equal(t, accReward, ReadAccReward(db, 200))
 
 		// Check encoding
-		b, err := db.Get(accRewardKey(200))
+		b, err := db.Table(database.SupplyCheckpoints).Get(accRewardKey(200))
 		assert.NoError(t, err)
 		assert.Equal(t, tc.expectedEncoding, hexutil.Encode(b))
 	}

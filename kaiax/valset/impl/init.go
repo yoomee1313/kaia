@@ -48,7 +48,7 @@ var (
 )
 
 type InitOpts struct {
-	ChainKv       database.Database
+	ChainKv       database.Tables
 	Chain         consensus.ChainReaderWithSealer
 	GovModule     gov.GovModule
 	StakingModule staking.StakingModule

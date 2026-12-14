@@ -39,7 +39,7 @@ type ValsetModule interface {
 }
 
 type InitOpts struct {
-	ChainKv     database.Database
+	ChainKv     database.Tables
 	ChainConfig *params.ChainConfig
 	Chain       chain
 	ValSet      ValsetModule
@@ -47,7 +47,7 @@ type InitOpts struct {
 }
 
 type headerGovModule struct {
-	ChainKv     database.Database
+	ChainKv     database.Tables
 	ChainConfig *params.ChainConfig
 	Chain       chain
 	ValSet      ValsetModule
@@ -296,7 +296,7 @@ func forEachIndexedHeader(chain chain, blockNums StoredUint64Array, kind string,
 	}
 }
 
-func readVoteDataFromDB(chain chain, db database.Database) map[uint64]headergov.VoteData {
+func readVoteDataFromDB(chain chain, db database.Tables) map[uint64]headergov.VoteData {
 	votes := make(map[uint64]headergov.VoteData)
 	forEachIndexedHeader(chain, ReadVoteDataBlockNums(db), "vote",
 		func(blockNum uint64, header *types.Header) {
@@ -310,7 +310,7 @@ func readVoteDataFromDB(chain chain, db database.Database) map[uint64]headergov.
 	return votes
 }
 
-func readGovDataFromDB(chain chain, db database.Database) map[uint64]headergov.GovData {
+func readGovDataFromDB(chain chain, db database.Tables) map[uint64]headergov.GovData {
 	govs := make(map[uint64]headergov.GovData)
 	forEachIndexedHeader(chain, ReadGovDataBlockNums(db), "gov",
 		func(blockNum uint64, header *types.Header) {

@@ -47,7 +47,7 @@ func TestStartStop(t *testing.T) {
 
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl) // not used in GetCouncil() stage.
@@ -63,7 +63,7 @@ func TestStartStop(t *testing.T) {
 		header := &types.Header{Number: big.NewInt(int64(i))}
 		mockChain.EXPECT().GetHeaderByNumber(i).Return(header).AnyTimes()
 		if i%1024 == 0 {
-			db.Put(istanbulSnapshotKey(header.Hash()), snap)
+			db.Table(database.IstanbulSnapshots).Put(istanbulSnapshotKey(header.Hash()), snap)
 		}
 	}
 
@@ -143,7 +143,7 @@ func TestMigration(t *testing.T) {
 	// 1. Setup DB and Headers
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl) // not used in GetCouncil() stage.
@@ -159,9 +159,9 @@ func TestMigration(t *testing.T) {
 		mockChain.EXPECT().GetHeaderByNumber(i).Return(header).AnyTimes()
 	}
 
-	db.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(0).Hash()), snap0)
-	db.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(1024).Hash()), snap1024)
-	db.Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(2048).Hash()), snap2048)
+	db.Table(database.IstanbulSnapshots).Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(0).Hash()), snap0)
+	db.Table(database.IstanbulSnapshots).Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(1024).Hash()), snap1024)
+	db.Table(database.IstanbulSnapshots).Put(istanbulSnapshotKey(mockChain.GetHeaderByNumber(2048).Hash()), snap2048)
 
 	// 2. Run Init() and check resulting initial schema
 	require.NoError(t, v.Init(&InitOpts{

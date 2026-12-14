@@ -35,7 +35,7 @@ var (
 )
 
 type InitOpts struct {
-	ChainKv      database.Database
+	ChainKv      database.Tables
 	ChainConfig  *params.ChainConfig
 	Chain        backends.BlockChainForCaller
 	ValsetModule valset.ValsetModule
