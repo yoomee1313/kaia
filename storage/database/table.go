@@ -18,6 +18,7 @@ package database
 
 import (
 	"errors"
+	"fmt"
 )
 
 // Tables opens the tables by TableID. Owners outside storage take Tables and
@@ -27,6 +28,10 @@ type Tables interface {
 	// of the stored keys; it adds and strips the prefix and suffix of the
 	// table.
 	Table(id TableID) Database
+
+	// NewTablesBatch returns a batch that writes the given tables at once. The
+	// tables must be in one directory.
+	NewTablesBatch(ids ...TableID) TablesBatch
 
 	// Attach returns the value of key attached to the database, made by init
 	// on the first call. Owners keep state shared by the users of one
@@ -39,6 +44,18 @@ type Tables interface {
 	TryCatchUpWithPrimary() error
 }
 
+// TablesBatch writes several tables of one directory at once.
+type TablesBatch interface {
+	// Table returns the writer of table id in the batch. It panics if the
+	// table is in another directory.
+	Table(id TableID) KeyValueWriter
+
+	ValueSize() int
+	Write() error
+	Reset()
+	Release()
+}
+
 func (dbm *databaseManager) Table(id TableID) Database {
 	return &tableDB{dbm: dbm, id: id}
 }
@@ -49,6 +66,21 @@ func (dbm *databaseManager) Attach(key any, init func() any) any {
 	}
 	v, _ := dbm.attach.LoadOrStore(key, init())
 	return v
+}
+
+func (dbm *databaseManager) NewTablesBatch(ids ...TableID) TablesBatch {
+	if len(ids) == 0 {
+		panic("storage: tables batch of no table")
+	}
+	dir := tables[ids[0]].dir
+	for _, id := range ids[1:] {
+		if tables[id].dir != dir {
+			panic(fmt.Sprintf("storage: tables batch of %s and %s in different directories", ids[0], id))
+		}
+	}
+	db := dbm.tableIO(ids[0])
+	defer dbm.doneIO(ids[0])
+	return &tableBatch{db.NewBatch(), ids[0]}
 }
 
 // dirDB returns the database of the directory of table id.
@@ -120,7 +152,8 @@ func (t *tableDB) NewIterator(prefix, start []byte) Iterator {
 	return &tableIterator{Iterator: db.NewIterator(p, start), id: t.id}
 }
 
-// tableBatch is the batch of table id.
+// tableBatch is the batch of table id. From NewTablesBatch, it is the
+// TablesBatch of the tables in the directory of id.
 type tableBatch struct {
 	Batch
 	id TableID
@@ -128,6 +161,13 @@ type tableBatch struct {
 
 func (b *tableBatch) Put(key, value []byte) error { return b.Batch.Put(b.id.key(key), value) }
 func (b *tableBatch) Delete(key []byte) error     { return b.Batch.Delete(b.id.key(key)) }
+
+func (b *tableBatch) Table(id TableID) KeyValueWriter {
+	if tables[id].dir != tables[b.id].dir {
+		panic(fmt.Sprintf("storage: %s is not in the directory of the batch", id))
+	}
+	return &tableBatch{b.Batch, id}
+}
 
 type tableIterator struct {
 	Iterator

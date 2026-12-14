@@ -36,9 +36,9 @@ import (
 
 // diskLayer is a low level persistent snapshot built on top of a key-value store.
 type diskLayer struct {
-	diskdb database.DBManager // Key-value store containing the base snapshot
-	triedb *statedb.Database  // Trie node cache for reconstruction purposes
-	cache  *fastcache.Cache   // Cache to avoid hitting the disk for direct access
+	diskdb database.Tables   // Key-value store containing the base snapshot
+	triedb *statedb.Database // Trie node cache for reconstruction purposes
+	cache  *fastcache.Cache  // Cache to avoid hitting the disk for direct access
 
 	root  common.Hash // Root hash of the base snapshot
 	stale bool        // Signals that the layer became stale (state progressed)
@@ -122,7 +122,7 @@ func (dl *diskLayer) AccountRLP(hash common.Hash) ([]byte, error) {
 		return blob, nil
 	}
 	// Cache doesn't contain account, pull from disk and cache for later
-	blob := dl.diskdb.ReadAccountSnapshot(hash)
+	blob := readAccountSnapshot(dl.diskdb.Table(database.AccountSnapshots), hash)
 	dl.cache.Set(hash[:], blob)
 
 	snapshotCleanAccountMissMeter.Mark(1)
@@ -162,7 +162,7 @@ func (dl *diskLayer) Storage(accountHash, storageHash common.Hash) ([]byte, erro
 		return blob, nil
 	}
 	// Cache doesn't contain storage slot, pull from disk and cache for later
-	blob := dl.diskdb.ReadStorageSnapshot(accountHash, storageHash)
+	blob := readStorageSnapshot(dl.diskdb.Table(database.StorageSnapshots), accountHash, storageHash)
 	dl.cache.Set(key, blob)
 
 	snapshotCleanStorageMissMeter.Mark(1)

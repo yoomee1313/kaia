@@ -121,6 +121,28 @@ func TestCheckTables(t *testing.T) {
 	assert.NoError(t, checkTables([]table{c, a, b}, [][2]TableID{{2, 1}}), "a known overlap")
 }
 
+func TestTablesBatch(t *testing.T) {
+	dbm := NewMemoryDBManager()
+
+	batch := dbm.NewTablesBatch(ChildChainTxHashes, LastIndexedBlock)
+	require.NoError(t, batch.Table(ChildChainTxHashes).Put(testHash(1), []byte{1}))
+	require.NoError(t, batch.Table(LastIndexedBlock).Put(nil, []byte{2}))
+	_, err := dbm.Table(LastIndexedBlock).Get(nil)
+	assert.ErrorIs(t, err, dataNotFoundErr, "not written before Write")
+	require.NoError(t, batch.Write())
+
+	v, err := dbm.Table(ChildChainTxHashes).Get(testHash(1))
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1}, v)
+	v, err = dbm.Table(LastIndexedBlock).Get(nil)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{2}, v)
+
+	// tables of another directory
+	assert.Panics(t, func() { dbm.NewTablesBatch(ChildChainTxHashes, BloomBits) })
+	assert.Panics(t, func() { batch.Table(BloomBits) })
+}
+
 type testCloser struct{ closed bool }
 
 func (c *testCloser) Close() { c.closed = true }
