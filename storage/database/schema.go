@@ -25,7 +25,6 @@ package database
 import (
 	"bytes"
 	"encoding/binary"
-	"math/big"
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
@@ -51,9 +50,6 @@ var (
 	validSectionKey = []byte("count")
 
 	sectionHeadKeyPrefix = []byte("shead")
-
-	// snapshotKeyPrefix is a governance snapshot prefix
-	snapshotKeyPrefix = []byte("snapshot")
 
 	// snapshotJournalKey tracks the in-memory diff layers across restarts.
 	snapshotJournalKey = []byte("SnapshotJournal")
@@ -104,17 +100,8 @@ var (
 
 	senderTxHashToTxHashPrefix = []byte("SenderTxHash")
 
-	governancePrefix     = []byte("governance")
-	governanceHistoryKey = []byte("governanceIdxHistory")
-	governanceStateKey   = []byte("governanceState")
-
 	databaseDirPrefix  = []byte("databaseDirectory")
 	migrationStatusKey = []byte("migrationStatus")
-
-	stakingInfoPrefix = []byte("stakingInfo")
-
-	supplyCheckpointPrefix        = []byte("supplyCheckpoint")
-	lastSupplyCheckpointNumberKey = []byte("lastSupplyCheckpointNumber")
 )
 
 // TxLookupEntry is a positional metadata to help looking up the data content of
@@ -207,15 +194,6 @@ func sectionHeadKey(encodedSection []byte) []byte {
 	return append(sectionHeadKeyPrefix, encodedSection...)
 }
 
-func snapshotKey(hash common.Hash) []byte {
-	return append(snapshotKeyPrefix, hash[:]...)
-}
-
-func makeKey(prefix []byte, num uint64) []byte {
-	byteKey := common.Int64ToByteLittleEndian(num)
-	return append(prefix, byteKey...)
-}
-
 // TrieNodeKey = if Legacy, hash32. Otherwise, exthash
 func TrieNodeKey(hash common.ExtHash) []byte {
 	if hash.IsZeroExtended() {
@@ -251,20 +229,4 @@ func parsePruningMarkKey(key []byte) PruningMark {
 		Number: binary.BigEndian.Uint64(bNumber),
 		Hash:   common.BytesToExtHash(bHash),
 	}
-}
-
-type SupplyCheckpoint struct {
-	Minted   *big.Int
-	BurntFee *big.Int
-}
-
-func (c *SupplyCheckpoint) Copy() *SupplyCheckpoint {
-	return &SupplyCheckpoint{
-		Minted:   new(big.Int).Set(c.Minted),
-		BurntFee: new(big.Int).Set(c.BurntFee),
-	}
-}
-
-func supplyCheckpointKey(blockNumber uint64) []byte {
-	return append(supplyCheckpointPrefix, common.Int64ToByteBigEndian(blockNumber)...)
 }

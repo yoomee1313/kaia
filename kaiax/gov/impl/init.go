@@ -41,7 +41,7 @@ type GovModule struct {
 
 type InitOpts struct {
 	ChainConfig *params.ChainConfig
-	ChainKv     database.Database
+	ChainKv     database.DBManager
 	Chain       BlockChain
 	Valset      valset.ValsetModule
 	NodeAddress common.Address

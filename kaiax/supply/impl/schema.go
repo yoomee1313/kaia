@@ -26,15 +26,6 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var (
-	// Using "supplyCheckpoint" for backward compatibility
-	lastAccRewardNumberKey = []byte("lastSupplyCheckpointNumber")
-	accRewardPrefix        = []byte("supplyCheckpoint")
-
-	// supplyBlobFeeFixupDoneKey is set after the one-time blob fee BurntFee fixup has been applied.
-	supplyBlobFeeFixupDoneKey = []byte("supplyBlobFeeFixupDone")
-)
-
 // accRewardStorage is the disk format for checkpoints (i.e. periodically committed AccReward).
 type accRewardStorage struct {
 	Minted   []byte
@@ -42,26 +33,26 @@ type accRewardStorage struct {
 }
 
 func accRewardKey(blockNumber uint64) []byte {
-	return append(accRewardPrefix, common.Int64ToByteBigEndian(blockNumber)...)
+	return common.Int64ToByteBigEndian(blockNumber)
 }
 
-func ReadLastAccRewardNumber(db database.Database) uint64 {
-	b, err := db.Get(lastAccRewardNumberKey)
+func ReadLastAccRewardNumber(db database.DBManager) uint64 {
+	b, err := db.Table(database.LastSupplyCheckpointNumber).Get(nil)
 	if err != nil || len(b) == 0 {
 		return 0
 	}
 	return binary.BigEndian.Uint64(b)
 }
 
-func WriteLastAccRewardNumber(db database.Database, num uint64) {
+func WriteLastAccRewardNumber(db database.DBManager, num uint64) {
 	data := common.Int64ToByteBigEndian(num)
-	if err := db.Put(lastAccRewardNumberKey, data); err != nil {
+	if err := db.Table(database.LastSupplyCheckpointNumber).Put(nil, data); err != nil {
 		logger.Crit("Failed to write highest acc reward number", "err", err)
 	}
 }
 
-func ReadAccReward(db database.Database, num uint64) *supply.AccReward {
-	b, err := db.Get(accRewardKey(num))
+func ReadAccReward(db database.DBManager, num uint64) *supply.AccReward {
+	b, err := db.Table(database.SupplyCheckpoints).Get(accRewardKey(num))
 	if err != nil || len(b) == 0 {
 		return nil
 	}
@@ -75,7 +66,7 @@ func ReadAccReward(db database.Database, num uint64) *supply.AccReward {
 	}
 }
 
-func WriteAccReward(db database.Database, num uint64, accReward *supply.AccReward) {
+func WriteAccReward(db database.DBManager, num uint64, accReward *supply.AccReward) {
 	stored := &accRewardStorage{
 		Minted:   accReward.TotalMinted.Bytes(),
 		BurntFee: accReward.BurntFee.Bytes(),
@@ -84,24 +75,24 @@ func WriteAccReward(db database.Database, num uint64, accReward *supply.AccRewar
 	if err != nil {
 		logger.Crit("Failed to serialize acc reward", "err", err)
 	}
-	if err := db.Put(accRewardKey(num), b); err != nil {
+	if err := db.Table(database.SupplyCheckpoints).Put(accRewardKey(num), b); err != nil {
 		logger.Crit("Failed to write acc reward", "err", err)
 	}
 }
 
-func DeleteAccReward(db database.Database, num uint64) {
-	if err := db.Delete(accRewardKey(num)); err != nil {
+func DeleteAccReward(db database.DBManager, num uint64) {
+	if err := db.Table(database.SupplyCheckpoints).Delete(accRewardKey(num)); err != nil {
 		logger.Crit("Failed to delete acc reward", "err", err)
 	}
 }
 
-func ReadSupplyBlobFeeFixupDone(db database.Database) bool {
-	b, err := db.Get(supplyBlobFeeFixupDoneKey)
+func ReadSupplyBlobFeeFixupDone(db database.DBManager) bool {
+	b, err := db.Table(database.SupplyBlobFeeFixupDone).Get(nil)
 	return err == nil && len(b) > 0
 }
 
-func WriteSupplyBlobFeeFixupDone(db database.Database) {
-	if err := db.Put(supplyBlobFeeFixupDoneKey, []byte{1}); err != nil {
+func WriteSupplyBlobFeeFixupDone(db database.DBManager) {
+	if err := db.Table(database.SupplyBlobFeeFixupDone).Put(nil, []byte{1}); err != nil {
 		logger.Crit("Failed to write supply blob fee fixup done", "err", err)
 	}
 }

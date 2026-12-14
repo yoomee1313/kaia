@@ -1,7 +1,6 @@
 package impl
 
 import (
-	"encoding/json"
 	"math/big"
 	"reflect"
 	"strings"
@@ -49,12 +48,11 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 		chain  = mocks.NewMockBlockChain(gomock.NewController(t))
 		valSet = mock_valset.NewMockValsetModule(gomock.NewController(t))
 		dbm    = database.NewMemoryDBManager()
-		db     = dbm.GetMemDB()
 		b      = GetGenesisGovBytes(config)
 	)
 
-	WriteVoteDataBlockNums(db, StoredUint64Array{})
-	WriteGovDataBlockNums(db, StoredUint64Array{0})
+	WriteVoteDataBlockNums(dbm, StoredUint64Array{})
+	WriteGovDataBlockNums(dbm, StoredUint64Array{0})
 	genesisHeader := &types.Header{
 		Number:     big.NewInt(0),
 		Governance: b,
@@ -81,12 +79,12 @@ func newHeaderGovModule(t *testing.T, config *params.ChainConfig) *headerGovModu
 	err := h.Init(&InitOpts{
 		Chain:       chain,
 		ValSet:      valSet,
-		ChainKv:     db,
+		ChainKv:     dbm,
 		ChainConfig: config,
 		NodeAddress: config.Governance.GoverningNode,
 	})
 	require.NoError(t, err)
-	WriteLowestVoteScannedEpochIdx(db, 0)
+	WriteLowestVoteScannedEpochIdx(dbm, 0)
 	h.Start()
 
 	return h
@@ -104,7 +102,7 @@ func TestReadGovVoteBlockNumsFromDB(t *testing.T) {
 	chain := mocks.NewMockBlockChain(mockCtrl)
 	chain.EXPECT().CurrentBlock().Return(types.NewBlockWithHeader(&types.Header{Number: big.NewInt(100)})).AnyTimes()
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	voteDataBlockNums := make(StoredUint64Array, 0, len(votes))
 	for num, voteData := range votes {
 		headerVoteData, err := voteData.ToVoteBytes()
@@ -121,7 +119,7 @@ func TestReadGovDataFromDB(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	chain := mocks.NewMockBlockChain(mockCtrl)
 	chain.EXPECT().CurrentBlock().Return(types.NewBlockWithHeader(&types.Header{Number: big.NewInt(2)})).AnyTimes()
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	ps1 := &gov.ParamSet{UnitPrice: uint64(100)}
 	ps2 := &gov.ParamSet{UnitPrice: uint64(200)}
@@ -143,13 +141,13 @@ func TestReadGovDataFromDB(t *testing.T) {
 
 // mockChainWithStaleBlock sets up head=2 with a gov/vote index {1, 9}, where block 1 has
 // header1 and block 9's header is missing (nil) — i.e. a stale block above head.
-func mockChainWithStaleBlock(t *testing.T, header1 *types.Header, writeIndex func(database.Database, StoredUint64Array)) (*mocks.MockBlockChain, database.Database) {
+func mockChainWithStaleBlock(t *testing.T, header1 *types.Header, writeIndex func(database.DBManager, StoredUint64Array)) (*mocks.MockBlockChain, database.DBManager) {
 	chain := mocks.NewMockBlockChain(gomock.NewController(t))
 	chain.EXPECT().CurrentBlock().Return(types.NewBlockWithHeader(&types.Header{Number: big.NewInt(2)})).AnyTimes()
 	chain.EXPECT().GetHeaderByNumber(uint64(1)).Return(header1)
 	chain.EXPECT().GetHeaderByNumber(uint64(9)).Return((*types.Header)(nil))
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	writeIndex(db, StoredUint64Array{1, 9})
 	return chain, db
 }
@@ -321,8 +319,7 @@ func TestAccumulateVotesInEpoch(t *testing.T) {
 	var (
 		config    = getTestChainConfigKore()
 		mockChain = mocks.NewMockBlockChain(gomock.NewController(t))
-		dbm       = database.NewMemoryDBManager()
-		db        = dbm.GetMemDB()
+		db        = database.NewMemoryDBManager()
 	)
 
 	for i := uint64(0); i <= 222; i++ {
@@ -355,8 +352,7 @@ func TestMigration(t *testing.T) {
 	var (
 		config        = getTestChainConfigKore()
 		mockChain     = mocks.NewMockBlockChain(gomock.NewController(t))
-		dbm           = database.NewMemoryDBManager()
-		db            = dbm.GetMemDB()
+		db            = database.NewMemoryDBManager()
 		governingNode = config.Governance.GoverningNode
 		vote50, _     = headergov.NewVoteData(governingNode, string(gov.GovernanceUnitPrice), uint64(100)).ToVoteBytes()
 		vote150, _    = headergov.NewVoteData(governingNode, string(gov.GovernanceUnitPrice), uint64(200)).ToVoteBytes()
@@ -371,8 +367,7 @@ func TestMigration(t *testing.T) {
 	)
 
 	// 1. Setup DB and Headers
-	legacyIdxHistory, _ := json.Marshal([]uint64{0, 100, 200})
-	db.Put(legacyIdxHistoryKey, legacyIdxHistory)
+	writeStoredUint64Array(db.Table(database.GovernanceIdxHistory), StoredUint64Array{0, 100, 200})
 
 	for i := uint64(0); i <= 222; i++ {
 		header := &types.Header{Number: big.NewInt(int64(i)), Vote: votes[i], Governance: govs[i]}

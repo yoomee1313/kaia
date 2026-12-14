@@ -59,7 +59,7 @@ type InitOpts struct {
 	BlsKey      bls.SecretKey
 	ChainConfig *params.ChainConfig
 	Chain       vrank.Chain
-	ChainKv     database.Database
+	ChainKv     database.DBManager
 }
 
 type VRankModule struct {

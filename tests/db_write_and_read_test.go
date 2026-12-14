@@ -72,8 +72,6 @@ func TestDBManager_WriteAndRead_Functional(t *testing.T) {
 			testWriteAndReadTd(t, dbManager)
 			testWriteAndReadReceipts(t, dbManager)
 			testWriteAndReadBlock(t, dbManager)
-			// TODO-Kaia-Storage To implement this test case, error shouldn't be returned.
-			// testWriteAndReadIstanbulSnapshot(t, dbManager)
 		})
 
 		dbManager.Close()
@@ -277,10 +275,6 @@ func testWriteAndReadBlock(t *testing.T, dbManager database.DBManager) {
 	// 4. After delete, nil should be returned.
 	dbManager.DeleteBlock(block.Hash(), block.NumberU64())
 	assert.Equal(t, (*types.Block)(nil), dbManager.ReadBlock(hash, blockNum))
-}
-
-func testWriteAndReadIstanbulSnapshot(t *testing.T, dbManager database.DBManager) {
-	// TODO-Kaia-Storage To implement this test case, error shouldn't be returned.
 }
 
 func generateHeaderWithBlockNum(blockNum int) (common.Hash, uint64, *types.Header) {

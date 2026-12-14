@@ -24,14 +24,12 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 )
 
-var stakingInfoPrefix = []byte("stakingInfo")
-
 func stakingInfoKey(num uint64) []byte {
-	return append(stakingInfoPrefix, common.Int64ToByteLittleEndian(num)...)
+	return common.Int64ToByteLittleEndian(num)
 }
 
-func ReadStakingInfo(db database.Database, num uint64) *staking.StakingInfo {
-	b, err := db.Get(stakingInfoKey(num))
+func ReadStakingInfo(db database.DBManager, num uint64) *staking.StakingInfo {
+	b, err := db.Table(database.StakingInfos).Get(stakingInfoKey(num))
 	if err != nil || len(b) == 0 {
 		return nil
 	}
@@ -44,20 +42,20 @@ func ReadStakingInfo(db database.Database, num uint64) *staking.StakingInfo {
 	return sl.ToStakingInfo()
 }
 
-func WriteStakingInfo(db database.Database, num uint64, si *staking.StakingInfo) {
+func WriteStakingInfo(db database.DBManager, num uint64, si *staking.StakingInfo) {
 	b, err := json.Marshal(si)
 	if err != nil {
 		logger.Error("Failed to marshal StakingInfo", "num", num, "err", err)
 		return
 	}
 
-	if err := db.Put(stakingInfoKey(num), b); err != nil {
+	if err := db.Table(database.StakingInfos).Put(stakingInfoKey(num), b); err != nil {
 		logger.Crit("Failed to write StakingInfo", "num", num, "err", err)
 	}
 }
 
-func DeleteStakingInfo(db database.Database, num uint64) {
-	if err := db.Delete(stakingInfoKey(num)); err != nil {
+func DeleteStakingInfo(db database.DBManager, num uint64) {
+	if err := db.Table(database.StakingInfos).Delete(stakingInfoKey(num)); err != nil {
 		logger.Crit("Failed to delete StakingInfo", "num", num, "err", err)
 	}
 }

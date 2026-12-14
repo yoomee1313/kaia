@@ -11,6 +11,7 @@ func (h *headerGovModule) RewindTo(newBlock *types.Block) {
 }
 
 func (h *headerGovModule) RewindDelete(hash common.Hash, num uint64) {
+	deleteLegacyGovernance(h.ChainKv, num)
 	h.RemoveVotesAfter(num)
 	h.RemoveGovAfter(num)
 }

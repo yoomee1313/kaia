@@ -19,6 +19,7 @@ import (
 	"flag"
 	"testing"
 
+	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,11 +32,12 @@ func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
 	n := uint64(20190815)
-	require.NoError(t, db.WriteGovernance(map[string]interface{}{"governance.unitprice": 25}, n))
-	db.WriteGovernanceState([]byte("state"))
-	WriteVoteDataBlockNums(db.GetMiscDB(), StoredUint64Array{n})
-	WriteGovDataBlockNums(db.GetMiscDB(), StoredUint64Array{n})
-	WriteLowestVoteScannedEpochIdx(db.GetMiscDB(), 1)
+	require.NoError(t, db.Table(database.Governances).Put(common.Int64ToByteLittleEndian(n), []byte(`{"governance.unitprice":25}`)))
+	writeStoredUint64Array(db.Table(database.GovernanceIdxHistory), StoredUint64Array{n})
+	require.NoError(t, db.Table(database.GovernanceState).Put(nil, []byte("state")))
+	WriteVoteDataBlockNums(db, StoredUint64Array{n})
+	WriteGovDataBlockNums(db, StoredUint64Array{n})
+	WriteLowestVoteScannedEpochIdx(db, 1)
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

@@ -48,7 +48,7 @@ func nearestCheckpointNumber(num uint64) uint64 {
 }
 
 type InitOpts struct {
-	ChainKv      database.Database
+	ChainKv      database.DBManager
 	ChainConfig  *params.ChainConfig
 	Chain        backends.BlockChainForCaller
 	RewardModule reward.RewardModule
