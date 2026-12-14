@@ -37,7 +37,7 @@ import (
 func newValsetModuleWithCouncil(t *testing.T, config *params.ChainConfig, council []common.Address) (*ValsetModule, *gov_mock.MockGovModule, *staking_mock.MockStakingModule) {
 	ctrl := gomock.NewController(t)
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	writeLowestScannedVoteNum(db, 0)
 	writeValidatorVoteBlockNums(db, []uint64{0})
 	writeCouncil(db, 0, council)
@@ -91,7 +91,7 @@ func TestGetDemotedValidators(t *testing.T) {
 
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl)

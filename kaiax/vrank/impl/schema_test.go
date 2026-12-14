@@ -27,7 +27,7 @@ import (
 )
 
 func TestCheckpointRoundTrip_PreservesZeroFailureCandidates(t *testing.T) {
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	cp := testCheckpointInterval
 	P1, C1, C2 := numToAddr(1), numToAddr(10), numToAddr(11)
 

@@ -47,7 +47,7 @@ type vrankOpt func(*vrankOpts)
 type vrankOpts struct {
 	valset                 *mock_valset.MockValsetModule
 	randao                 *mock_randao.MockRandaoModule
-	db                     database.Database
+	db                     database.Tables
 	chain                  vrank.Chain // present during Init (catchUp walks it)
 	chainAfterInit         vrank.Chain // swapped in AFTER Init (avoids catchUp touching this chain)
 	chainAfterInitConflict bool        // set if multiple options try to write chainAfterInit
@@ -73,7 +73,7 @@ func withRandao(r *mock_randao.MockRandaoModule) vrankOpt {
 	return func(o *vrankOpts) { o.randao = r }
 }
 
-func withDB(db database.Database) vrankOpt {
+func withDB(db database.Tables) vrankOpt {
 	return func(o *vrankOpts) { o.db = db }
 }
 
@@ -141,7 +141,7 @@ type CN struct {
 	Valset      *mock_valset.MockValsetModule
 	Randao      *mock_randao.MockRandaoModule
 	VRankModule *VRankModule
-	DB          database.Database
+	DB          database.Tables
 	sub         chan *vrank.VRankBroadcastEvent
 }
 
@@ -152,7 +152,7 @@ func newCN(t *testing.T, options ...vrankOpt) *CN {
 	opts := &vrankOpts{
 		valset:   mock_valset.NewMockValsetModule(ctrl),
 		randao:   mock_randao.NewMockRandaoModule(ctrl),
-		db:       database.NewMemDB(),
+		db:       database.NewMemoryDBManager(),
 		chain:    &testChain{headers: map[uint64]*types.Header{}},
 		hardfork: "permissionless",
 		start:    true,
@@ -363,7 +363,7 @@ func TestInit_CatchUpFromCheckpoint(t *testing.T) {
 		checkpoint + 1: tail,
 	}
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	WriteCheckpoint(db, checkpoint, map[common.Address]uint64{P1: 1}, vrank.CPMatrix{C1: {P1: 1}})
 	WriteLastCheckpoint(db, checkpoint)
 
@@ -452,7 +452,7 @@ func TestCheckpointRoundTrip_PreservesZeroScores(t *testing.T) {
 	checkpoint := testCheckpointInterval
 	P1, P2, C1, C2 := numToAddr(1), numToAddr(2), numToAddr(10), numToAddr(11)
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	pfsIn := map[common.Address]uint64{
 		P1: 3,
 		P2: 0,

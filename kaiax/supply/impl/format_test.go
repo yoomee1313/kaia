@@ -33,9 +33,9 @@ var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
-	WriteLastAccRewardNumber(db.GetMiscDB(), 20190815)
-	WriteAccReward(db.GetMiscDB(), 20190815, &supply.AccReward{TotalMinted: big.NewInt(1), BurntFee: big.NewInt(2)})
-	WriteSupplyBlobFeeFixupDone(db.GetMiscDB())
+	WriteLastAccRewardNumber(db, 20190815)
+	WriteAccReward(db, 20190815, &supply.AccReward{TotalMinted: big.NewInt(1), BurntFee: big.NewInt(2)})
+	WriteSupplyBlobFeeFixupDone(db)
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

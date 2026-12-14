@@ -26,7 +26,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/kaiachain/kaia/common"
@@ -55,6 +54,23 @@ const (
 	ChildOperatorFeePayer
 	BloomBits
 	FastTrieProgress
+
+	SupplyCheckpoints
+	LastSupplyCheckpointNumber
+	SupplyBlobFeeFixupDone
+	StakingInfos
+	VrankCheckpoints
+	VrankLastCheckpoint
+	ValsetVoteBlockNums
+	LowestScannedValidatorVoteNum
+	Councils
+	IstanbulSnapshots
+	GovVoteDataBlockNums
+	GovDataBlockNums
+	LowestVoteScannedEpochIdx
+	Governances
+	GovernanceIdxHistory
+	GovernanceState
 
 	tableIDSize // the number of tables; keep last
 )
@@ -86,12 +102,35 @@ var tables = [tableIDSize]table{
 	ChildOperatorFeePayer:      {"child operator fee payer", "node/sc", bridgeServiceDB, "childOperatorFeePayer", ""},
 	BloomBits:                  {"bloom bits", "node/cn", MiscDB, "B", ""},
 	FastTrieProgress:           {"fast sync trie progress", "datasync/downloader", MiscDB, "TrieSync", ""},
+
+	SupplyCheckpoints:             {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", ""},
+	LastSupplyCheckpointNumber:    {"last supply checkpoint number", "kaiax/supply", MiscDB, "lastSupplyCheckpointNumber", ""},
+	SupplyBlobFeeFixupDone:        {"supply blob fee fixup done", "kaiax/supply", MiscDB, "supplyBlobFeeFixupDone", ""},
+	StakingInfos:                  {"staking info", "kaiax/staking", MiscDB, "stakingInfo", ""},
+	VrankCheckpoints:              {"vrank checkpoint", "kaiax/vrank", MiscDB, "vrankCheckpoint", ""},
+	VrankLastCheckpoint:           {"vrank last checkpoint", "kaiax/vrank", MiscDB, "vrankLastCheckpoint", ""},
+	ValsetVoteBlockNums:           {"validator vote block numbers", "kaiax/valset", MiscDB, "validatorVoteBlockNums", ""},
+	LowestScannedValidatorVoteNum: {"lowest scanned validator vote number", "kaiax/valset", MiscDB, "lowestScannedValidatorVoteNum", ""},
+	Councils:                      {"council", "kaiax/valset", MiscDB, "council", ""},
+	IstanbulSnapshots:             {"istanbul snapshot (legacy)", "kaiax/valset", MiscDB, "snapshot", ""},
+	GovVoteDataBlockNums:          {"governance vote block numbers", "kaiax/gov/headergov", MiscDB, "governanceVoteDataBlockNums", ""},
+	GovDataBlockNums:              {"governance data block numbers", "kaiax/gov/headergov", MiscDB, "governanceDataBlockNums", ""},
+	LowestVoteScannedEpochIdx:     {"lowest vote scanned epoch index", "kaiax/gov/headergov", MiscDB, "governanceLowestVoteScannedEpochIdx", ""},
+	Governances:                   {"governance (legacy)", "kaiax/gov/headergov", MiscDB, "governance", ""},
+	GovernanceIdxHistory:          {"governance index (legacy)", "kaiax/gov/headergov", MiscDB, "governanceIdxHistory", ""},
+	GovernanceState:               {"governance state (legacy)", "kaiax/gov/headergov", MiscDB, "governanceState", ""},
 }
 
 // knownOverlaps are the pairs of tables whose prefixes are equal or one starts
 // with the other, kept from before the overlap check. Their keys differ in
 // length or suffix.
-var knownOverlaps = [][2]TableID{}
+var knownOverlaps = [][2]TableID{
+	{Governances, GovernanceIdxHistory},
+	{Governances, GovernanceState},
+	{Governances, GovVoteDataBlockNums},
+	{Governances, GovDataBlockNums},
+	{Governances, LowestVoteScannedEpochIdx},
+}
 
 func init() {
 	if err := checkTables(tables[:], knownOverlaps); err != nil {
@@ -170,9 +209,6 @@ var (
 
 	sectionHeadKeyPrefix = []byte("shead")
 
-	// snapshotKeyPrefix is a governance snapshot prefix
-	snapshotKeyPrefix = []byte("snapshot")
-
 	// snapshotJournalKey tracks the in-memory diff layers across restarts.
 	snapshotJournalKey = []byte("SnapshotJournal")
 
@@ -222,17 +258,8 @@ var (
 
 	senderTxHashToTxHashPrefix = []byte("SenderTxHash")
 
-	governancePrefix     = []byte("governance")
-	governanceHistoryKey = []byte("governanceIdxHistory")
-	governanceStateKey   = []byte("governanceState")
-
 	databaseDirPrefix  = []byte("databaseDirectory")
 	migrationStatusKey = []byte("migrationStatus")
-
-	stakingInfoPrefix = []byte("stakingInfo")
-
-	supplyCheckpointPrefix        = []byte("supplyCheckpoint")
-	lastSupplyCheckpointNumberKey = []byte("lastSupplyCheckpointNumber")
 )
 
 // TxLookupEntry is a positional metadata to help looking up the data content of
@@ -325,15 +352,6 @@ func sectionHeadKey(encodedSection []byte) []byte {
 	return append(sectionHeadKeyPrefix, encodedSection...)
 }
 
-func snapshotKey(hash common.Hash) []byte {
-	return append(snapshotKeyPrefix, hash[:]...)
-}
-
-func makeKey(prefix []byte, num uint64) []byte {
-	byteKey := common.Int64ToByteLittleEndian(num)
-	return append(prefix, byteKey...)
-}
-
 // TrieNodeKey = if Legacy, hash32. Otherwise, exthash
 func TrieNodeKey(hash common.ExtHash) []byte {
 	if hash.IsZeroExtended() {
@@ -369,20 +387,4 @@ func parsePruningMarkKey(key []byte) PruningMark {
 		Number: binary.BigEndian.Uint64(bNumber),
 		Hash:   common.BytesToExtHash(bHash),
 	}
-}
-
-type SupplyCheckpoint struct {
-	Minted   *big.Int
-	BurntFee *big.Int
-}
-
-func (c *SupplyCheckpoint) Copy() *SupplyCheckpoint {
-	return &SupplyCheckpoint{
-		Minted:   new(big.Int).Set(c.Minted),
-		BurntFee: new(big.Int).Set(c.BurntFee),
-	}
-}
-
-func supplyCheckpointKey(blockNumber uint64) []byte {
-	return append(supplyCheckpointPrefix, common.Int64ToByteBigEndian(blockNumber)...)
 }

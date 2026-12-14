@@ -35,7 +35,7 @@ func TestRewindTo_PurgesCache(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valset := mock_valset.NewMockValsetModule(ctrl)
 	_ = valset
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	headers := map[uint64]*types.Header{
 		0:                          makeHeaderWithRound(0, 0),
@@ -69,7 +69,7 @@ func TestRewindDelete_UpdatesLastCheckpoint(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valset := mock_valset.NewMockValsetModule(ctrl)
 	_ = valset
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	cp1 := testCheckpointInterval
 	cp2 := 2 * testCheckpointInterval
@@ -116,7 +116,7 @@ func TestRewindDelete_MultiIntervalReorg(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	valset := mock_valset.NewMockValsetModule(ctrl)
 	_ = valset
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 
 	cp1 := testCheckpointInterval
 	cp2 := 2 * testCheckpointInterval
