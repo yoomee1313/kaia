@@ -31,7 +31,7 @@ var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
-	db.WriteSnapshotSyncStatus([]byte("status"))
+	writeSnapshotSyncStatus(db, []byte("status"))
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

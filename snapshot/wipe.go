@@ -31,22 +31,23 @@ import (
 	"github.com/rcrowley/go-metrics"
 )
 
-// wipeKeyRange deletes a range of keys from the database starting with prefix
-// and having a specific total key length. The start and limit is optional for
+// wipeKeyRange deletes a range of storage snapshot keys starting with prefix
+// and having a specific key length. The start and limit is optional for
 // specifying a particular key range for deletion.
 //
 // Origin is included for wiping and limit is excluded if they are specified.
 func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []byte, limit []byte, keylen int, meter metrics.Meter, report bool) error {
+	table := db.Table(database.StorageSnapshots)
 	// Batch deletions together to avoid holding an iterator for too long
 	var (
-		batch = db.NewSnapshotDBBatch()
+		batch = table.NewBatch()
 		items int
 	)
 	defer batch.Release()
 	// Iterate over the key-range and delete all of them
 	start, logged := time.Now(), time.Now()
 
-	it := db.NewSnapshotDBIterator(prefix, origin)
+	it := table.NewIterator(prefix, origin)
 	var stop []byte
 	if limit != nil {
 		stop = append(prefix, limit...)
@@ -75,7 +76,7 @@ func wipeKeyRange(db database.DBManager, kind string, prefix []byte, origin []by
 			}
 			batch.Reset()
 			seekPos := key[len(prefix):]
-			it = db.NewSnapshotDBIterator(prefix, seekPos)
+			it = table.NewIterator(prefix, seekPos)
 
 			if time.Since(logged) > 8*time.Second && report {
 				logger.Info("Deleting state snapshot leftovers", "kind", kind, "wiped", items, "elapsed", common.PrettyDuration(time.Since(start)))

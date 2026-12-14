@@ -17,6 +17,7 @@
 package database
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -96,6 +97,18 @@ const (
 	ChainConfigs
 	BadBlocks
 
+	// snapshot
+	AccountSnapshots
+	StorageSnapshots
+	SnapshotRoot
+	SnapshotJournal
+	SnapshotGenerator
+	SnapshotDisabled
+	SnapshotRecovery
+
+	// node/cn/snap
+	SnapshotSyncStatus
+
 	tableIDSize // the number of tables; keep last
 )
 
@@ -168,6 +181,16 @@ var tables = [tableIDSize]Table{
 	DatabaseVersion:         {name: "database version", dir: MiscDB, prefix: "DatabaseVersion"},
 	ChainConfigs:            {name: "chain config", dir: MiscDB, prefix: "klay-config-"},
 	BadBlocks:               {name: "bad blocks", dir: MiscDB, prefix: "InvalidBlock"},
+
+	AccountSnapshots:  {name: "account snapshot", dir: SnapshotDB, prefix: "a"},
+	StorageSnapshots:  {name: "storage snapshot", dir: SnapshotDB, prefix: "o"},
+	SnapshotRoot:      {name: "snapshot root", dir: SnapshotDB, prefix: "SnapshotRoot"},
+	SnapshotJournal:   {name: "snapshot journal", dir: SnapshotDB, prefix: "SnapshotJournal"},
+	SnapshotGenerator: {name: "snapshot generator", dir: SnapshotDB, prefix: "SnapshotGenerator"},
+	SnapshotDisabled:  {name: "snapshot disabled", dir: SnapshotDB, prefix: "SnapshotDisabled"},
+	SnapshotRecovery:  {name: "snapshot recovery", dir: SnapshotDB, prefix: "SnapshotRecovery"},
+
+	SnapshotSyncStatus: {name: "snapshot sync status", dir: SnapshotDB, prefix: "SnapshotSyncStatus"},
 }
 
 // knownOverlaps are the pairs of tables, the smaller id first, whose prefixes
@@ -220,7 +243,62 @@ func (t *Table) Put(key, value []byte) error    { return t.db.Put(t.key(key), va
 func (t *Table) Delete(key []byte) error        { return t.db.Delete(t.key(key)) }
 func (t *Table) NewBatch() Batch                { return &tableBatch{t.db.NewBatch(), t} }
 
+// NewIterator iterates over the keys that start with prefix, from prefix+start.
+// The keys of another table under the same prefix are skipped by the suffix only,
+// so it does not fit a table whose prefix overlaps another with no suffix to tell
+// them apart.
+func (t *Table) NewIterator(prefix, start []byte) Iterator {
+	return &tableIterator{Iterator: t.db.NewIterator(append([]byte(t.prefix), prefix...), start), t: t}
+}
+
+// tableIterator is an iterator of table t. It removes the prefix and suffix from
+// the keys.
+type tableIterator struct {
+	Iterator
+	t   *Table
+	key []byte
+}
+
+func (it *tableIterator) Next() bool {
+	for it.Iterator.Next() {
+		key := it.Iterator.Key()
+		if len(key) >= len(it.t.prefix)+len(it.t.suffix) && bytes.HasSuffix(key, []byte(it.t.suffix)) {
+			it.key = key[len(it.t.prefix) : len(key)-len(it.t.suffix)]
+			return true
+		}
+	}
+	it.key = nil
+	return false
+}
+
+func (it *tableIterator) Key() []byte { return it.key }
+
+// TablesBatch writes several tables of one directory at once.
+type TablesBatch interface {
+	// Table returns the writer of table id in the batch. It panics if the
+	// table is in another directory.
+	Table(id TableID) KeyValueWriter
+
+	ValueSize() int
+	Write() error
+	Reset()
+	Release()
+}
+
+// NewTablesBatch returns a batch that writes the given tables at once. The
+// tables must be in one directory of one database.
+func NewTablesBatch(ts ...*Table) TablesBatch {
+	first := ts[0]
+	for _, t := range ts[1:] {
+		if t.dir != first.dir {
+			panic(fmt.Sprintf("storage: tables batch of %s and %s in different directories", first, t))
+		}
+	}
+	return &tableBatch{first.db.NewBatch(), first}
+}
+
 // tableBatch is a batch of table t. It adds the prefix and suffix to the keys.
+// From NewTablesBatch, it is the TablesBatch of the tables in the directory of t.
 type tableBatch struct {
 	Batch
 	t *Table
@@ -228,6 +306,14 @@ type tableBatch struct {
 
 func (b *tableBatch) Put(key, value []byte) error { return b.Batch.Put(b.t.key(key), value) }
 func (b *tableBatch) Delete(key []byte) error     { return b.Batch.Delete(b.t.key(key)) }
+
+func (b *tableBatch) Table(id TableID) KeyValueWriter {
+	t := &tables[id]
+	if t.dir != b.t.dir {
+		panic(fmt.Sprintf("storage: %s is not in the directory of the batch", t))
+	}
+	return &tableBatch{b.Batch, t}
+}
 
 // IsNotFound reports whether err is the error of a Get that found no value.
 func IsNotFound(err error) bool { return errors.Is(err, dataNotFoundErr) }

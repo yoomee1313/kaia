@@ -302,7 +302,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		// rewound point is lower than disk layer.
 		var diskRoot common.Hash
 		if bc.cacheConfig.SnapshotCacheSize > 0 {
-			diskRoot = bc.db.ReadSnapshotRoot()
+			diskRoot = snapshot.ReadRoot(bc.db.db)
 		}
 		if diskRoot != (common.Hash{}) {
 			logger.Warn("Head state missing, repairing", "number", head.Number(), "hash", head.Hash(), "snaproot", diskRoot)
@@ -314,7 +314,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 
 			// Chain rewound, persist old snapshot number to indicate recovery procedure
 			if snapDisk != 0 {
-				bc.db.WriteSnapshotRecoveryNumber(snapDisk)
+				snapshot.WriteRecoveryNumber(bc.db.db, snapDisk)
 			}
 		} else {
 			// Dangling block without a state associated, init from scratch
@@ -348,11 +348,11 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		var recover bool
 
 		head := bc.CurrentBlock()
-		if layer := bc.db.ReadSnapshotRecoveryNumber(); layer != nil && *layer > head.NumberU64() {
+		if layer := snapshot.ReadRecoveryNumber(bc.db.db); layer != nil && *layer > head.NumberU64() {
 			logger.Warn("Enabling snapshot recovery", "chainhead", head.NumberU64(), "diskbase", *layer)
 			recover = true
 		}
-		bc.snaps, _ = snapshot.New(bc.db, bc.stateCache.TrieDB(), bc.cacheConfig.SnapshotCacheSize, head.Root(), bc.cacheConfig.SnapshotAsyncGen, true, recover)
+		bc.snaps, _ = snapshot.New(bc.db.db, bc.stateCache.TrieDB(), bc.cacheConfig.SnapshotCacheSize, head.Root(), bc.cacheConfig.SnapshotAsyncGen, true, recover)
 	}
 
 	for i := 1; i <= bc.cacheConfig.TrieNodeCacheConfig.NumFetcherPrefetchWorker; i++ {
