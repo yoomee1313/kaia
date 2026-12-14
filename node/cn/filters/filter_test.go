@@ -179,7 +179,7 @@ func BenchmarkFilters(b *testing.B) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		key1, _    = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
 		addr1      = crypto.PubkeyToAddress(key1.PublicKey)
 		addr2      = common.BytesToAddress([]byte("jeff"))
@@ -206,11 +206,9 @@ func BenchmarkFilters(b *testing.B) {
 
 		}
 	})
+	backend.insertBlock(genesis, nil)
 	for i, block := range chain {
-		db.WriteBlock(block)
-		db.WriteCanonicalHash(block.Hash(), block.NumberU64())
-		db.WriteHeadBlockHash(block.Hash())
-		db.WriteReceipts(block.Hash(), block.NumberU64(), receipts[i])
+		backend.insertBlock(block, receipts[i])
 	}
 	b.ResetTimer()
 
@@ -242,7 +240,7 @@ func TestFilters(t *testing.T) {
 		rmLogsFeed = new(event.Feed)
 		logsFeed   = new(event.Feed)
 		chainFeed  = new(event.Feed)
-		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil}
+		backend    = &testBackend{mux, db, 0, txFeed, rmLogsFeed, logsFeed, chainFeed, params.TestChainConfig, nil, nil, nil, nil}
 		key1, _    = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
 		addr       = crypto.PubkeyToAddress(key1.PublicKey)
 
@@ -299,11 +297,9 @@ func TestFilters(t *testing.T) {
 			gen.AddUncheckedTx(types.NewTransaction(999, common.HexToAddress("0x999"), big.NewInt(999), 999, big.NewInt(999), nil))
 		}
 	})
+	backend.insertBlock(genesis, nil)
 	for i, block := range chain {
-		db.WriteBlock(block)
-		db.WriteCanonicalHash(block.Hash(), block.NumberU64())
-		db.WriteHeadBlockHash(block.Hash())
-		db.WriteReceipts(block.Hash(), block.NumberU64(), receipts[i])
+		backend.insertBlock(block, receipts[i])
 	}
 
 	for i, tc := range []struct {

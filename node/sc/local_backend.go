@@ -35,7 +35,6 @@ import (
 	"github.com/kaiachain/kaia/event"
 	"github.com/kaiachain/kaia/networks/rpc"
 	"github.com/kaiachain/kaia/params"
-	"github.com/kaiachain/kaia/storage/database"
 )
 
 func checkCtx(ctx context.Context) error {
@@ -49,11 +48,6 @@ func checkCtx(ctx context.Context) error {
 
 type filterLocalBackend struct {
 	subbridge *SubBridge
-}
-
-func (fb *filterLocalBackend) ChainDB() database.DBManager {
-	// TODO-Kaia consider chain's chainDB instead of bridge's chainDB currently.
-	return fb.subbridge.chainDB
 }
 
 func (fb *filterLocalBackend) EventMux() *event.TypeMux {

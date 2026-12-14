@@ -76,15 +76,36 @@ const (
 	VrankCheckpoints
 	VrankLastCheckpoint
 
+	// blockchain
+	Headers
+	CanonicalHashes
+	TotalBlockScores
+	Bodies
+	Receipts
+	HeaderNumbers
+	TxLookups
+	SenderTxHashes
+	ValidSections
+	SectionHeads
+	HeadHeaderHash
+	HeadBlockHash
+	HeadBlockBackupHash
+	HeadFastBlockHash
+	HeadFastBlockBackupHash
+	DatabaseVersion
+	ChainConfigs
+	BadBlocks
+
 	tableIDSize // the number of tables; keep last
 )
 
 // A Table reads and writes one type of stored data. The stored key is prefix +
-// key, where key is the variable part given by the caller.
+// key + suffix, where key is the variable part given by the caller.
 type Table struct {
 	name   string
 	dir    DBEntryType
 	prefix string
+	suffix string
 	db     Database // the database of dir; set by initTables
 }
 
@@ -128,16 +149,43 @@ var tables = [tableIDSize]Table{
 
 	VrankCheckpoints:    {name: "vrank checkpoint", dir: MiscDB, prefix: "vrankCheckpoint"},
 	VrankLastCheckpoint: {name: "vrank last checkpoint", dir: MiscDB, prefix: "vrankLastCheckpoint"},
+
+	Headers:                 {name: "header", dir: headerDB, prefix: "h"},
+	CanonicalHashes:         {name: "canonical hash", dir: headerDB, prefix: "h", suffix: "n"},
+	TotalBlockScores:        {name: "total blockscore", dir: MiscDB, prefix: "h", suffix: "t"},
+	Bodies:                  {name: "body", dir: BodyDB, prefix: "b"},
+	Receipts:                {name: "receipts", dir: ReceiptsDB, prefix: "r"},
+	HeaderNumbers:           {name: "hash to number", dir: headerDB, prefix: "H"},
+	TxLookups:               {name: "tx lookup", dir: TxLookUpEntryDB, prefix: "l"},
+	SenderTxHashes:          {name: "sender tx hash", dir: MiscDB, prefix: "SenderTxHash"},
+	ValidSections:           {name: "bloom valid sections", dir: MiscDB, prefix: "count"},
+	SectionHeads:            {name: "bloom section head", dir: MiscDB, prefix: "shead"},
+	HeadHeaderHash:          {name: "head header", dir: headerDB, prefix: "LastHeader"},
+	HeadBlockHash:           {name: "head block", dir: headerDB, prefix: "LastBlock"},
+	HeadBlockBackupHash:     {name: "head block backup", dir: headerDB, prefix: "LastBlockBackup"},
+	HeadFastBlockHash:       {name: "head fast block", dir: headerDB, prefix: "LastFast"},
+	HeadFastBlockBackupHash: {name: "head fast block backup", dir: headerDB, prefix: "LastFastBackup"},
+	DatabaseVersion:         {name: "database version", dir: MiscDB, prefix: "DatabaseVersion"},
+	ChainConfigs:            {name: "chain config", dir: MiscDB, prefix: "klay-config-"},
+	BadBlocks:               {name: "bad blocks", dir: MiscDB, prefix: "InvalidBlock"},
 }
 
 // knownOverlaps are the pairs of tables, the smaller id first, whose prefixes
-// overlapped before the check below. Their keys differ in length.
+// overlapped before the check below. Their keys differ in length or suffix.
 var knownOverlaps = [][2]TableID{
 	{GovVoteDataBlockNums, Governances},
 	{GovDataBlockNums, Governances},
 	{LowestVoteScannedEpochIdx, Governances},
 	{Governances, GovernanceIdxHistory},
 	{Governances, GovernanceState},
+	{ReceiptsFromParentChain, Receipts},
+	{LastSupplyCheckpointNumber, TxLookups},
+	{LowestScannedValidatorVoteNum, TxLookups},
+	{Headers, CanonicalHashes},
+	{Headers, TotalBlockScores},
+	{CanonicalHashes, TotalBlockScores},
+	{HeadBlockHash, HeadBlockBackupHash},
+	{HeadFastBlockHash, HeadFastBlockBackupHash},
 }
 
 // init panics if two prefixes are equal or one starts with the other, except for
@@ -162,8 +210,8 @@ func (t *Table) String() string { return t.name }
 
 // key returns the stored key of k.
 func (t *Table) key(k []byte) []byte {
-	key := make([]byte, 0, len(t.prefix)+len(k))
-	return append(append(key, t.prefix...), k...)
+	key := make([]byte, 0, len(t.prefix)+len(k)+len(t.suffix))
+	return append(append(append(key, t.prefix...), k...), t.suffix...)
 }
 
 func (t *Table) Get(key []byte) ([]byte, error) { return t.db.Get(t.key(key)) }
@@ -172,7 +220,7 @@ func (t *Table) Put(key, value []byte) error    { return t.db.Put(t.key(key), va
 func (t *Table) Delete(key []byte) error        { return t.db.Delete(t.key(key)) }
 func (t *Table) NewBatch() Batch                { return &tableBatch{t.db.NewBatch(), t} }
 
-// tableBatch is a batch of table t. It adds the prefix to the keys.
+// tableBatch is a batch of table t. It adds the prefix and suffix to the keys.
 type tableBatch struct {
 	Batch
 	t *Table

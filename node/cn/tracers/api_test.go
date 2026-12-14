@@ -172,6 +172,10 @@ func (b *testBackend) ChainDB() database.DBManager {
 	return b.chaindb
 }
 
+func (b *testBackend) BadBlocks() ([]blockchain.BadBlockArgs, error) {
+	return b.chain.BadBlocks()
+}
+
 func (b *testBackend) StateAtBlock(ctx context.Context, block *types.Block, reexec uint64, base *state.StateDB, readOnly bool, preferDisk bool) (*state.StateDB, StateReleaseFunc, error) {
 	statedb, err := b.chain.StateAt(block.Root())
 	if err != nil {

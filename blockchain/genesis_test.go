@@ -717,8 +717,9 @@ func TestSetupGenesis(t *testing.T) {
 			assert.Equal(t, test.expectedReturn.err, err)
 
 			// Check DB
-			ghash := db.ReadCanonicalHash(0)
-			storedCfg, err := db.ReadChainConfig(ghash)
+			cdb := NewChainDB(db)
+			ghash := cdb.ReadCanonicalHash(0)
+			storedCfg, err := cdb.ReadChainConfig(ghash)
 			assert.NoError(t, err)
 			assert.Equal(t, test.expectedDB.storedCfg, storedCfg, test.name+": stored chainConfig is mismatching")
 			assert.Equal(t, test.expectedDB.ghash, ghash, test.name+": stored genesis block is not compatible")
@@ -742,14 +743,14 @@ func TestSetupGenesisRejectsShortVRankEpoch(t *testing.T) {
 		db := database.NewMemoryDBManager()
 		_, _, err := SetupGenesisBlock(db, newGenesis(big.NewInt(100), 7))
 		assert.ErrorContains(t, err, wantErr)
-		assert.Equal(t, common.Hash{}, db.ReadCanonicalHash(0))
+		assert.Equal(t, common.Hash{}, NewChainDB(db).ReadCanonicalHash(0))
 	})
 
 	t.Run("fresh db, override", func(t *testing.T) {
 		db := database.NewMemoryDBManager()
 		_, _, err := SetupGenesisBlockWithOverride(db, newGenesis(nil, 7), &ChainOverrides{OverridePermissionless: big.NewInt(100)})
 		assert.ErrorContains(t, err, wantErr)
-		assert.Equal(t, common.Hash{}, db.ReadCanonicalHash(0))
+		assert.Equal(t, common.Hash{}, NewChainDB(db).ReadCanonicalHash(0))
 	})
 
 	t.Run("stored chain, override", func(t *testing.T) {
@@ -759,7 +760,7 @@ func TestSetupGenesisRejectsShortVRankEpoch(t *testing.T) {
 
 		_, _, err = SetupGenesisBlockWithOverride(db, nil, &ChainOverrides{OverridePermissionless: big.NewInt(100)})
 		assert.ErrorContains(t, err, wantErr)
-		storedCfg, err := db.ReadChainConfig(ghash)
+		storedCfg, err := NewChainDB(db).ReadChainConfig(ghash)
 		require.NoError(t, err)
 		assert.Nil(t, storedCfg.PermissionlessCompatibleBlock)
 	})
@@ -786,7 +787,7 @@ func TestGenesisRestoreState(t *testing.T) {
 	assert.Equal(t, params.MainnetGenesisHash, hash)
 
 	// Simulate state migration by deleting the state trie root node
-	header := db.ReadHeader(hash, 0)
+	header := NewChainDB(db).readHeader(hash, 0)
 	root := header.Root.ExtendZero()
 	db.DeleteTrieNode(root)
 

@@ -178,14 +178,14 @@ func (s *CN) AddLesServer(ls LesServer) {
 }
 
 // senderTxHashIndexer subscribes chainEvent and stores senderTxHash to txHash mapping information.
-func senderTxHashIndexer(db database.DBManager, chainEvent <-chan blockchain.ChainEvent, subscription event.Subscription) {
+func senderTxHashIndexer(cdb *blockchain.ChainDB, chainEvent <-chan blockchain.ChainEvent, subscription event.Subscription) {
 	defer subscription.Unsubscribe()
 
 	for {
 		select {
 		case event := <-chainEvent:
 			var err error
-			batch := db.NewSenderTxHashToTxHashBatch()
+			batch := cdb.NewSenderTxHashToTxHashBatch()
 			for _, tx := range event.Block.Transactions() {
 				senderTxHash, ok := tx.SenderTxHash()
 
@@ -196,7 +196,7 @@ func senderTxHashIndexer(db database.DBManager, chainEvent <-chan blockchain.Cha
 				}
 
 				txHash := tx.Hash()
-				db.PutSenderTxHashToTxHashToBatch(batch, senderTxHash, txHash)
+				cdb.PutSenderTxHashToTxHashToBatch(batch, senderTxHash, txHash)
 			}
 
 			if err == nil {
@@ -338,14 +338,14 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	if config.SenderTxHashIndexing {
 		ch := make(chan blockchain.ChainEvent, 255)
 		chainEventSubscription := cn.blockchain.SubscribeChainEvent(ch)
-		go senderTxHashIndexer(chainDB, ch, chainEventSubscription)
+		go senderTxHashIndexer(bc.ChainDB(), ch, chainEventSubscription)
 	}
 
 	// Rewind the chain in case of an incompatible config upgrade.
 	if compat, ok := genesisErr.(*params.ConfigCompatError); ok {
 		logger.Error("Rewinding chain to upgrade configuration", "err", compat)
 		cn.blockchain.SetHead(compat.RewindTo)
-		chainDB.WriteChainConfig(genesisHash, cn.chainConfig)
+		bc.ChainDB().WriteChainConfig(genesisHash, cn.chainConfig)
 	}
 	cn.bloomIndexer.Start(cn.blockchain)
 

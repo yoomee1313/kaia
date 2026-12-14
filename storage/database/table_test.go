@@ -82,3 +82,29 @@ func TestTableBatch(t *testing.T) {
 func testHash(b byte) []byte {
 	return common.BytesToHash([]byte{b}).Bytes()
 }
+
+func TestTableSuffix(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	require.NoError(t, dbm.Table(CanonicalHashes).Put(common.Int64ToByteBigEndian(1), []byte{7}))
+
+	// stored under prefix || key || suffix, in the directory of the table
+	raw, err := dbm.(*databaseManager).getDatabase(headerDB).Get([]byte("h\x00\x00\x00\x00\x00\x00\x00\x01n"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte{7}, raw)
+}
+
+type testCloser struct{ closed bool }
+
+func (c *testCloser) Close() { c.closed = true }
+
+func TestAttach(t *testing.T) {
+	dbm := NewMemoryDBManager()
+	type key struct{}
+	made := 0
+	c := dbm.Attach(key{}, func() any { made++; return &testCloser{} }).(*testCloser)
+	assert.Same(t, c, dbm.Attach(key{}, func() any { made++; return &testCloser{} }))
+	assert.Equal(t, 1, made)
+
+	dbm.Close()
+	assert.True(t, c.closed, "closed with the database")
+}

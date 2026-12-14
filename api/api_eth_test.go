@@ -993,7 +993,7 @@ func TestEthAPI_GetTransactionByHash(t *testing.T) {
 	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: false}
 
 	// Mock Backend functions.
-	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
+	mockBackend.EXPECT().GetTxAndLookupInfo(gomock.Any()).DoAndReturn(mockDBManager.ReadTxAndLookupInfo).Times(txs.Len())
 	mockBackend.EXPECT().BlockByHash(gomock.Any(), block.Hash()).Return(block, nil).Times(txs.Len())
 	mockBackend.EXPECT().ChainConfig().Return(params.TestKaiaConfig("ethTxType")).AnyTimes()
 
@@ -1021,7 +1021,7 @@ func TestEthAPI_GetTransactionByHashFromPool(t *testing.T) {
 	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: true}
 
 	// Mock Backend functions.
-	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
+	mockBackend.EXPECT().GetTxAndLookupInfo(gomock.Any()).DoAndReturn(mockDBManager.ReadTxAndLookupInfo).Times(txs.Len())
 	mockBackend.EXPECT().ChainConfig().Return(params.TestKaiaConfig("ethTxType")).AnyTimes()
 	mockBackend.EXPECT().GetPoolTransaction(gomock.Any()).DoAndReturn(
 		func(hash common.Hash) *types.Transaction {
@@ -2809,7 +2809,7 @@ func TestEthAPI_GetRawTransactionByHash(t *testing.T) {
 	mockDBManager := &MockDatabaseManager{txHashMap: txHashMap, blockData: block, queryFromPool: false}
 
 	// Mock Backend functions.
-	mockBackend.EXPECT().ChainDB().Return(mockDBManager).Times(txs.Len())
+	mockBackend.EXPECT().GetTxAndLookupInfo(gomock.Any()).DoAndReturn(mockDBManager.ReadTxAndLookupInfo).Times(txs.Len())
 
 	for i := 0; i < txs.Len(); i++ {
 		rawTx, err := api.GetRawTransactionByHash(context.Background(), txs[i].Hash())

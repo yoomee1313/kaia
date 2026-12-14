@@ -333,6 +333,20 @@ func (mr *MockBackendMockRecorder) GetTxAndLookupInfoInCache(arg0 interface{}) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTxAndLookupInfoInCache", reflect.TypeOf((*MockBackend)(nil).GetTxAndLookupInfoInCache), arg0)
 }
 
+// GetTxHashFromSenderTxHash mocks base method.
+func (m *MockBackend) GetTxHashFromSenderTxHash(arg0 common.Hash) common.Hash {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetTxHashFromSenderTxHash", arg0)
+	ret0, _ := ret[0].(common.Hash)
+	return ret0
+}
+
+// GetTxHashFromSenderTxHash indicates an expected call of GetTxHashFromSenderTxHash.
+func (mr *MockBackendMockRecorder) GetTxHashFromSenderTxHash(arg0 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTxHashFromSenderTxHash", reflect.TypeOf((*MockBackend)(nil).GetTxHashFromSenderTxHash), arg0)
+}
+
 // GetTxLookupInfoAndReceipt mocks base method.
 func (m *MockBackend) GetTxLookupInfoAndReceipt(arg0 context.Context, arg1 common.Hash) (*types.Transaction, common.Hash, uint64, uint64, *types.Receipt) {
 	m.ctrl.T.Helper()
