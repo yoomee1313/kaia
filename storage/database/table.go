@@ -27,10 +27,28 @@ type Tables interface {
 	// of the stored keys; it adds and strips the prefix and suffix of the
 	// table.
 	Table(id TableID) Database
+
+	// Attach returns the value of key attached to the database, made by init
+	// on the first call. Owners keep state shared by the users of one
+	// database, such as caches, in it. A value with a Close method is closed
+	// before the database.
+	Attach(key any, init func() any) any
+
+	// TryCatchUpWithPrimary makes the secondary database catch up with the
+	// primary.
+	TryCatchUpWithPrimary() error
 }
 
 func (dbm *databaseManager) Table(id TableID) Database {
 	return &tableDB{dbm: dbm, id: id}
+}
+
+func (dbm *databaseManager) Attach(key any, init func() any) any {
+	if v, ok := dbm.attach.Load(key); ok {
+		return v
+	}
+	v, _ := dbm.attach.LoadOrStore(key, init())
+	return v
 }
 
 // dirDB returns the database of the directory of table id.

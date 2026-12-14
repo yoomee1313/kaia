@@ -179,7 +179,7 @@ func TestNewProtocolManager_downloaderHoldsStakingModule(t *testing.T) {
 	mockBlockChain.EXPECT().CurrentBlock().Return(newBlock(0)).AnyTimes()
 
 	db := database.NewMemoryDBManager()
-	db.WriteCanonicalHash(common.HexToHash("0x1"), 0)
+	mockBlockChain.EXPECT().GetCanonicalHash(uint64(0)).Return(common.HexToHash("0x1")).AnyTimes()
 
 	mStaking := staking_mock.NewMockStakingModule(mockCtrl)
 	mStaking.EXPECT().GetStakingInfoFromDB(uint64(0)).Return(nil).Times(1)

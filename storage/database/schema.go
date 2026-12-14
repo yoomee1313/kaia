@@ -72,6 +72,25 @@ const (
 	GovernanceIdxHistory
 	GovernanceState
 
+	Headers
+	CanonicalHashes
+	TotalBlockScores
+	Bodies
+	Receipts
+	HeaderNumbers
+	TxLookups
+	SenderTxHashes
+	ValidSections
+	SectionHeads
+	HeadHeaderHash
+	HeadBlockHash
+	HeadBlockBackupHash
+	HeadFastBlockHash
+	HeadFastBlockBackupHash
+	DatabaseVersion
+	ChainConfigs
+	BadBlocks
+
 	tableIDSize // the number of tables; keep last
 )
 
@@ -119,12 +138,39 @@ var tables = [tableIDSize]table{
 	Governances:                   {"governance (legacy)", "kaiax/gov/headergov", MiscDB, "governance", ""},
 	GovernanceIdxHistory:          {"governance index (legacy)", "kaiax/gov/headergov", MiscDB, "governanceIdxHistory", ""},
 	GovernanceState:               {"governance state (legacy)", "kaiax/gov/headergov", MiscDB, "governanceState", ""},
+
+	Headers:                 {"header", "blockchain", headerDB, "h", ""},
+	CanonicalHashes:         {"canonical hash", "blockchain", headerDB, "h", "n"},
+	TotalBlockScores:        {"total blockscore", "blockchain", MiscDB, "h", "t"},
+	Bodies:                  {"body", "blockchain", BodyDB, "b", ""},
+	Receipts:                {"receipts", "blockchain", ReceiptsDB, "r", ""},
+	HeaderNumbers:           {"hash to number", "blockchain", headerDB, "H", ""},
+	TxLookups:               {"tx lookup", "blockchain", TxLookUpEntryDB, "l", ""},
+	SenderTxHashes:          {"sender tx hash", "blockchain", MiscDB, "SenderTxHash", ""},
+	ValidSections:           {"bloom valid sections", "blockchain", MiscDB, "count", ""},
+	SectionHeads:            {"bloom section head", "blockchain", MiscDB, "shead", ""},
+	HeadHeaderHash:          {"head header", "blockchain", headerDB, "LastHeader", ""},
+	HeadBlockHash:           {"head block", "blockchain", headerDB, "LastBlock", ""},
+	HeadBlockBackupHash:     {"head block backup", "blockchain", headerDB, "LastBlockBackup", ""},
+	HeadFastBlockHash:       {"head fast block", "blockchain", headerDB, "LastFast", ""},
+	HeadFastBlockBackupHash: {"head fast block backup", "blockchain", headerDB, "LastFastBackup", ""},
+	DatabaseVersion:         {"database version", "blockchain", MiscDB, "DatabaseVersion", ""},
+	ChainConfigs:            {"chain config", "blockchain", MiscDB, "klay-config-", ""},
+	BadBlocks:               {"bad blocks", "blockchain", MiscDB, "InvalidBlock", ""},
 }
 
 // knownOverlaps are the pairs of tables whose prefixes are equal or one starts
 // with the other, kept from before the overlap check. Their keys differ in
 // length or suffix.
 var knownOverlaps = [][2]TableID{
+	{Headers, CanonicalHashes},
+	{Headers, TotalBlockScores},
+	{CanonicalHashes, TotalBlockScores},
+	{HeadBlockHash, HeadBlockBackupHash},
+	{HeadFastBlockHash, HeadFastBlockBackupHash},
+	{Receipts, ReceiptsFromParentChain},
+	{TxLookups, LastSupplyCheckpointNumber},
+	{TxLookups, LowestScannedValidatorVoteNum},
 	{Governances, GovernanceIdxHistory},
 	{Governances, GovernanceState},
 	{Governances, GovVoteDataBlockNums},
@@ -191,24 +237,6 @@ func (id TableID) strip(key []byte) ([]byte, bool) {
 
 // The fields below define the low level database schema prefixing.
 var (
-	// databaseVerisionKey tracks the current database version.
-	databaseVerisionKey = []byte("DatabaseVersion")
-
-	// headHeaderKey tracks the latest know header's hash.
-	headHeaderKey = []byte("LastHeader")
-
-	// headBlockKey tracks the latest know full block's hash.
-	headBlockKey       = []byte("LastBlock")
-	headBlockBackupKey = []byte("LastBlockBackup")
-
-	// headFastBlockKey tracks the latest known incomplete block's hash during fast sync.
-	headFastBlockKey       = []byte("LastFast")
-	headFastBlockBackupKey = []byte("LastFastBackup")
-
-	validSectionKey = []byte("count")
-
-	sectionHeadKeyPrefix = []byte("shead")
-
 	// snapshotJournalKey tracks the in-memory diff layers across restarts.
 	snapshotJournalKey = []byte("SnapshotJournal")
 
@@ -227,25 +255,12 @@ var (
 	// snapshotRootKey tracks the hash of the last snapshot.
 	snapshotRootKey = []byte("SnapshotRoot")
 
-	// badBlockKey tracks the list of bad blocks seen by local
-	badBlockKey = []byte("InvalidBlock")
-
 	// Data item prefixes (use single byte to avoid mixing data types, avoid `i`, used for indexes).
-	headerPrefix       = []byte("h") // headerPrefix + num (uint64 big endian) + hash -> header
-	headerTDSuffix     = []byte("t") // headerPrefix + num (uint64 big endian) + hash + headerTDSuffix -> td
-	headerHashSuffix   = []byte("n") // headerPrefix + num (uint64 big endian) + headerHashSuffix -> hash
-	headerNumberPrefix = []byte("H") // headerNumberPrefix + hash -> num (uint64 big endian)
-
-	blockBodyPrefix     = []byte("b") // blockBodyPrefix + num (uint64 big endian) + hash -> block body
-	blockReceiptsPrefix = []byte("r") // blockReceiptsPrefix + num (uint64 big endian) + hash -> block receipts
-
-	txLookupPrefix        = []byte("l") // txLookupPrefix + hash -> transaction/receipt lookup metadata
 	SnapshotAccountPrefix = []byte("a") // SnapshotAccountPrefix + account hash -> account trie value
 	SnapshotStoragePrefix = []byte("o") // SnapshotStoragePrefix + account hash + storage hash -> storage trie value
 	codePrefix            = []byte("c") // codePrefix + code hash -> contract code
 
-	preimagePrefix = []byte("secure-key-")  // preimagePrefix + hash -> preimage
-	configPrefix   = []byte("klay-config-") // config prefix for the db
+	preimagePrefix = []byte("secure-key-") // preimagePrefix + hash -> preimage
 
 	pruningEnabledKey        = []byte("PruningEnabled")
 	pruningMarkPrefix        = []byte("Pruning-")                                // KIP-111 pruning markings
@@ -256,54 +271,9 @@ var (
 	preimageCounter    = metrics.NewRegisteredCounter("db/preimage/total", nil)
 	preimageHitCounter = metrics.NewRegisteredCounter("db/preimage/hits", nil)
 
-	senderTxHashToTxHashPrefix = []byte("SenderTxHash")
-
 	databaseDirPrefix  = []byte("databaseDirectory")
 	migrationStatusKey = []byte("migrationStatus")
 )
-
-// TxLookupEntry is a positional metadata to help looking up the data content of
-// a transaction or receipt given only its hash.
-type TxLookupEntry struct {
-	BlockHash  common.Hash
-	BlockIndex uint64
-	Index      uint64
-}
-
-// headerKey = headerPrefix + num (uint64 big endian) + hash
-func headerKey(number uint64, hash common.Hash) []byte {
-	return append(append(headerPrefix, common.Int64ToByteBigEndian(number)...), hash.Bytes()...)
-}
-
-// headerTDKey = headerPrefix + num (uint64 big endian) + hash + headerTDSuffix
-func headerTDKey(number uint64, hash common.Hash) []byte {
-	return append(headerKey(number, hash), headerTDSuffix...)
-}
-
-// headerHashKey = headerPrefix + num (uint64 big endian) + headerHashSuffix
-func headerHashKey(number uint64) []byte {
-	return append(append(headerPrefix, common.Int64ToByteBigEndian(number)...), headerHashSuffix...)
-}
-
-// headerNumberKey = headerNumberPrefix + hash
-func headerNumberKey(hash common.Hash) []byte {
-	return append(headerNumberPrefix, hash.Bytes()...)
-}
-
-// blockBodyKey = blockBodyPrefix + num (uint64 big endian) + hash
-func blockBodyKey(number uint64, hash common.Hash) []byte {
-	return append(append(blockBodyPrefix, common.Int64ToByteBigEndian(number)...), hash.Bytes()...)
-}
-
-// blockReceiptsKey = blockReceiptsPrefix + num (uint64 big endian) + hash
-func blockReceiptsKey(number uint64, hash common.Hash) []byte {
-	return append(append(blockReceiptsPrefix, common.Int64ToByteBigEndian(number)...), hash.Bytes()...)
-}
-
-// TxLookupKey = txLookupPrefix + hash
-func TxLookupKey(hash common.Hash) []byte {
-	return append(txLookupPrefix, hash.Bytes()...)
-}
 
 // AccountSnapshotKey = SnapshotAccountPrefix + hash
 func AccountSnapshotKey(hash common.Hash) []byte {
@@ -318,10 +288,6 @@ func StorageSnapshotKey(accountHash, storageHash common.Hash) []byte {
 // StorageSnapshotsKey = SnapshotStoragePrefix + account hash + storage hash
 func StorageSnapshotsKey(accountHash common.Hash) []byte {
 	return append(SnapshotStoragePrefix, accountHash.Bytes()...)
-}
-
-func SenderTxHashToTxHashKey(senderTxHash common.Hash) []byte {
-	return append(senderTxHashToTxHashPrefix, senderTxHash.Bytes()...)
 }
 
 // preimageKey = preimagePrefix + hash
@@ -341,15 +307,6 @@ func IsCodeKey(key []byte) (bool, []byte) {
 		return true, key[len(codePrefix):]
 	}
 	return false, nil
-}
-
-// configKey = configPrefix + hash
-func configKey(hash common.Hash) []byte {
-	return append(configPrefix, hash.Bytes()...)
-}
-
-func sectionHeadKey(encodedSection []byte) []byte {
-	return append(sectionHeadKeyPrefix, encodedSection...)
 }
 
 // TrieNodeKey = if Legacy, hash32. Otherwise, exthash

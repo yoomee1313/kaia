@@ -170,8 +170,8 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 	// if remote cache has invalid block logs, block logs are retrieved by database
 	{
 		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return([]byte{0x1, 0x2}).Times(1)
-		bc.db = database.NewMemoryDBManager()
-		bc.db.WriteReceipts(block.Hash(), block.NumberU64(), receipts)
+		bc.db = NewChainDB(database.NewMemoryDBManager())
+		bc.db.writeReceipts(block.Hash(), block.NumberU64(), receipts)
 
 		go checkSubscribedData()
 		bc.sendKESSubscriptionData(&block)
@@ -186,8 +186,8 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 	// if remote cache doesn't have block logs, block logs are retrieved by database
 	{
 		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return(nil).Times(1)
-		bc.db = database.NewMemoryDBManager()
-		bc.db.WriteReceipts(block.Hash(), block.NumberU64(), receipts)
+		bc.db = NewChainDB(database.NewMemoryDBManager())
+		bc.db.writeReceipts(block.Hash(), block.NumberU64(), receipts)
 
 		go checkSubscribedData()
 		bc.sendKESSubscriptionData(&block)
