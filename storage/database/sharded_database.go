@@ -38,7 +38,7 @@ const numShardsLimit = 256
 
 type shardedDB struct {
 	fn        string
-	shards    []Database
+	shards    []kvStore
 	numShards uint
 
 	sdbBatchTaskCh chan sdbBatchTask
@@ -70,7 +70,7 @@ func newShardedDB(dbc *DBConfig, et DBEntryType, numShards uint) (*shardedDB, er
 		logger.Crit(fmt.Sprintf("numShards should be power of two, but it is %v", numShards))
 	}
 
-	shards := make([]Database, 0, numShards)
+	shards := make([]kvStore, 0, numShards)
 	sdbBatchTaskCh := make(chan sdbBatchTask, numShards*2)
 	sdbLevelDBCacheSize := dbc.LevelDBCacheSize / int(numShards)
 	sdbPebbleDBCacheSize := dbc.PebbleDBCacheSize / int(numShards)

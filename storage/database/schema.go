@@ -25,12 +25,130 @@ package database
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/rcrowley/go-metrics"
 )
+
+// A TableID names one table: one type of stored data. Callers read and write a
+// table by its TableID and the variable part of the key; storage knows the rest
+// from the row of the table in tables. The tables of storage are unexported;
+// those of owners outside storage are exported.
+type TableID uint16
+
+const (
+	databaseDirs TableID = iota
+	migrationOldDBPath
+
+	// Owners outside storage
+	ChaindatafetcherCheckpoint
+	ChildChainTxHashes
+	LastIndexedBlock
+	AnchoredBlock
+	ReceiptsFromParentChain
+	HandleTxHashes
+	ParentOperatorFeePayer
+	ChildOperatorFeePayer
+	BloomBits
+	FastTrieProgress
+
+	tableIDSize // the number of tables; keep last
+)
+
+// A table is the row of one table: where and under which keys its data is
+// stored. The stored key is prefix + key + suffix, where key is the variable
+// part given by the caller.
+type table struct {
+	name   string
+	owner  string
+	dir    DBEntryType
+	prefix string
+	suffix string
+}
+
+// tables holds the row of every table. A row is never removed: a table no longer
+// used keeps its row so that its keys stay reserved.
+var tables = [tableIDSize]table{
+	databaseDirs:       {"database directory", "storage", MiscDB, "databaseDirectory", ""},
+	migrationOldDBPath: {"old state trie path", "storage", MiscDB, "migrationOldDBPath", ""},
+
+	ChaindatafetcherCheckpoint: {"chaindatafetcher checkpoint", "datasync/chaindatafetcher", MiscDB, "chaindatafetcherCheckpoint", ""},
+	ChildChainTxHashes:         {"anchoring tx", "node/sc", bridgeServiceDB, "ccTxHash", ""},
+	LastIndexedBlock:           {"last indexed block", "node/sc", bridgeServiceDB, "LastIndexedBlockKey", ""},
+	AnchoredBlock:              {"last anchored block", "node/sc", bridgeServiceDB, "LastServiceChainTxReceipt", ""},
+	ReceiptsFromParentChain:    {"receipt from parent chain", "node/sc", bridgeServiceDB, "receiptFromParentChain", ""},
+	HandleTxHashes:             {"handle value transfer tx", "node/sc", bridgeServiceDB, "vt-tx-hash-key-", ""},
+	ParentOperatorFeePayer:     {"parent operator fee payer", "node/sc", bridgeServiceDB, "parentOperatorFeePayer", ""},
+	ChildOperatorFeePayer:      {"child operator fee payer", "node/sc", bridgeServiceDB, "childOperatorFeePayer", ""},
+	BloomBits:                  {"bloom bits", "node/cn", MiscDB, "B", ""},
+	FastTrieProgress:           {"fast sync trie progress", "datasync/downloader", MiscDB, "TrieSync", ""},
+}
+
+// knownOverlaps are the pairs of tables whose prefixes are equal or one starts
+// with the other, kept from before the overlap check. Their keys differ in
+// length or suffix.
+var knownOverlaps = [][2]TableID{}
+
+func init() {
+	if err := checkTables(tables[:], knownOverlaps); err != nil {
+		panic(err)
+	}
+}
+
+// checkTables returns an error if a row is not filled or two prefixes are equal
+// or one starts with the other, except for the given pairs. Prefixes of
+// different directories are compared too, since the directories share one key
+// space in a single DB.
+func checkTables(rows []table, overlaps [][2]TableID) error {
+	allowed := make(map[[2]TableID]bool)
+	for _, p := range overlaps {
+		allowed[p] = true
+		allowed[[2]TableID{p[1], p[0]}] = true
+	}
+	for i, a := range rows {
+		if a.name == "" || a.owner == "" {
+			return fmt.Errorf("storage: table %d has no row", i)
+		}
+	}
+	for i, a := range rows {
+		for j := i + 1; j < len(rows); j++ {
+			b := rows[j]
+			if allowed[[2]TableID{TableID(i), TableID(j)}] {
+				continue
+			}
+			if strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix) {
+				return fmt.Errorf("storage: prefix %q of %s overlaps %q of %s", a.prefix, a.name, b.prefix, b.name)
+			}
+		}
+	}
+	return nil
+}
+
+func (id TableID) String() string { return tables[id].name }
+
+// key returns the stored key of k, the variable part of a key of table id.
+func (id TableID) key(k []byte) []byte {
+	t := &tables[id]
+	if t.prefix == "" && t.suffix == "" {
+		return k
+	}
+	key := make([]byte, 0, len(t.prefix)+len(k)+len(t.suffix))
+	return append(append(append(key, t.prefix...), k...), t.suffix...)
+}
+
+// strip returns the variable part of a stored key of table id, and false if
+// the key does not belong to the table.
+func (id TableID) strip(key []byte) ([]byte, bool) {
+	t := &tables[id]
+	if len(key) < len(t.prefix)+len(t.suffix) || !bytes.HasPrefix(key, []byte(t.prefix)) || !bytes.HasSuffix(key, []byte(t.suffix)) {
+		return nil, false
+	}
+	return key[len(t.prefix) : len(key)-len(t.suffix)], true
+}
 
 // The fields below define the low level database schema prefixing.
 var (
@@ -47,9 +165,6 @@ var (
 	// headFastBlockKey tracks the latest known incomplete block's hash during fast sync.
 	headFastBlockKey       = []byte("LastFast")
 	headFastBlockBackupKey = []byte("LastFastBackup")
-
-	// fastTrieProgressKey tracks the number of trie entries imported during fast sync.
-	fastTrieProgressKey = []byte("TrieSync")
 
 	validSectionKey = []byte("count")
 
@@ -102,24 +217,8 @@ var (
 	pruningMarkKeyLen        = len(pruningMarkPrefix) + 8 + common.ExtHashLength // prefix + num (uint64) + node hash
 	lastPrunedBlockNumberKey = []byte("lastPrunedBlockNumber")
 
-	// Chain index prefixes (use `i` + single byte to avoid mixing data types).
-	BloomBitsIndexPrefix = []byte("iB") // BloomBitsIndexPrefix is the data table of a chain indexer to track its progress
-
 	preimageCounter    = metrics.NewRegisteredCounter("db/preimage/total", nil)
 	preimageHitCounter = metrics.NewRegisteredCounter("db/preimage/hits", nil)
-
-	childChainTxHashPrefix          = []byte("ccTxHash")
-	lastServiceChainTxReceiptKey    = []byte("LastServiceChainTxReceipt")
-	lastIndexedBlockKey             = []byte("LastIndexedBlockKey")
-	receiptFromParentChainKeyPrefix = []byte("receiptFromParentChain")
-
-	parentOperatorFeePayerPrefix = []byte("parentOperatorFeePayer")
-	childOperatorFeePayerPrefix  = []byte("childOperatorFeePayer")
-
-	valueTransferTxHashPrefix = []byte("vt-tx-hash-key-") // Prefix + hash -> hash
-
-	// bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash -> bloom bits
-	bloomBitsPrefix = []byte("B")
 
 	senderTxHashToTxHashPrefix = []byte("SenderTxHash")
 
@@ -130,14 +229,10 @@ var (
 	databaseDirPrefix  = []byte("databaseDirectory")
 	migrationStatusKey = []byte("migrationStatus")
 
-	migrationOldDBPathKey = []byte("migrationOldDBPath")
-
 	stakingInfoPrefix = []byte("stakingInfo")
 
 	supplyCheckpointPrefix        = []byte("supplyCheckpoint")
 	lastSupplyCheckpointNumberKey = []byte("lastSupplyCheckpointNumber")
-
-	chaindatafetcherCheckpointKey = []byte("chaindatafetcherCheckpoint")
 )
 
 // TxLookupEntry is a positional metadata to help looking up the data content of
@@ -234,35 +329,9 @@ func snapshotKey(hash common.Hash) []byte {
 	return append(snapshotKeyPrefix, hash[:]...)
 }
 
-func childChainTxHashKey(ccBlockHash common.Hash) []byte {
-	return append(childChainTxHashPrefix, ccBlockHash.Bytes()...)
-}
-
-func receiptFromParentChainKey(blockHash common.Hash) []byte {
-	return append(receiptFromParentChainKeyPrefix, blockHash.Bytes()...)
-}
-
-func valueTransferTxHashKey(rTxHash common.Hash) []byte {
-	return append(valueTransferTxHashPrefix, rTxHash.Bytes()...)
-}
-
-// bloomBitsKey = bloomBitsPrefix + bit (uint16 big endian) + section (uint64 big endian) + hash
-func BloomBitsKey(bit uint, section uint64, hash common.Hash) []byte {
-	key := append(append(bloomBitsPrefix, make([]byte, 10)...), hash.Bytes()...)
-
-	binary.BigEndian.PutUint16(key[1:], uint16(bit))
-	binary.BigEndian.PutUint64(key[3:], section)
-
-	return key
-}
-
 func makeKey(prefix []byte, num uint64) []byte {
 	byteKey := common.Int64ToByteLittleEndian(num)
 	return append(prefix, byteKey...)
-}
-
-func databaseDirKey(dbEntryType uint64) []byte {
-	return append(databaseDirPrefix, common.Int64ToByteBigEndian(dbEntryType)...)
 }
 
 // TrieNodeKey = if Legacy, hash32. Otherwise, exthash
