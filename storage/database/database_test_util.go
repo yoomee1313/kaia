@@ -20,7 +20,10 @@ package database
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/syndtr/goleveldb/leveldb/opt"
 )
@@ -68,4 +71,42 @@ func getLevelDBOptionByDBType(levelDBOption *opt.Options, i DBEntryType) *opt.Op
 	copiedLevelDBOption.WriteBuffer = levelDBOption.WriteBuffer * ratio / 100
 
 	return &copiedLevelDBOption
+}
+
+// CheckDiskFormatForTest compares every pair stored in the databases under dir
+// with the file golden, one "<database> <key> <value>" line per pair, sorted.
+// With update, it rewrites the file first. It returns the stored and the
+// expected lines, for the disk format tests of the packages that own the data.
+func CheckDiskFormatForTest(dir, golden string, update bool) (got, want string, err error) {
+	var lines []string
+	for i := DBEntryType(0); i < databaseEntryTypeSize; i++ {
+		d := dbBaseDirs[i]
+		path := filepath.Join(dir, d)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		db, err := NewLevelDB(&DBConfig{Dir: path, DBType: LevelDB}, MiscDB)
+		if err != nil {
+			return "", "", err
+		}
+		it := db.NewIterator(nil, nil)
+		for it.Next() {
+			lines = append(lines, fmt.Sprintf("%s %x %x", d, it.Key(), it.Value()))
+		}
+		it.Release()
+		err = it.Error()
+		db.Close()
+		if err != nil {
+			return "", "", err
+		}
+	}
+	sort.Strings(lines)
+	got = strings.Join(lines, "\n") + "\n"
+	if update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			return "", "", err
+		}
+	}
+	b, err := os.ReadFile(golden)
+	return got, string(b), err
 }
