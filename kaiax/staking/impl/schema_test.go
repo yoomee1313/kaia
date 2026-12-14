@@ -36,7 +36,7 @@ func TestSchema(t *testing.T) {
 		StakingAmounts:   []uint64{5000000},
 	}
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	num := uint64(100)
 
 	assert.Nil(t, ReadStakingInfo(db, num))

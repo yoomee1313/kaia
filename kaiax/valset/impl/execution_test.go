@@ -52,7 +52,7 @@ func TestPostInsertBlock(t *testing.T) {
 
 	var (
 		ctrl        = gomock.NewController(t)
-		db          = database.NewMemDB()
+		db          = database.NewMemoryDBManager()
 		mockChain   = chain_mock.NewMockBlockChain(ctrl)
 		mockGov     = gov_mock.NewMockGovModule(ctrl)
 		mockStaking = staking_mock.NewMockStakingModule(ctrl)
@@ -94,7 +94,7 @@ func TestPostInsertBlock_PermissionlessIgnoresVote(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 
-	db := database.NewMemDB()
+	db := database.NewMemoryDBManager()
 	mockChain := chain_mock.NewMockBlockChain(ctrl)
 	mockChain.EXPECT().Config().Return(testPermissionlessConfig(0, 10)).AnyTimes()
 	mockChain.EXPECT().StateAt(gomock.Any()).Return(nil, nil)
@@ -141,7 +141,7 @@ func Test_AddRemove(t *testing.T) {
 
 	for _, tc := range testcases {
 		ctrl := gomock.NewController(t)
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		mockChain := chain_mock.NewMockBlockChain(ctrl)
 		mockGov := gov_mock.NewMockGovModule(ctrl)
 		mockStaking := staking_mock.NewMockStakingModule(ctrl)
@@ -186,7 +186,7 @@ func Test_AddRemove(t *testing.T) {
 // the same numbers belong to the blocks that replace the rewound ones.
 func TestRewindToPurgesTransitionResults(t *testing.T) {
 	v := NewValsetModule()
-	v.ChainKv = database.NewMemDB()
+	v.ChainKv = database.NewMemoryDBManager()
 	v.transitionResultCache.Add(uint64(10), &TransitionResult{Nodes: NodeMap{}})
 
 	v.RewindTo(types.NewBlockWithHeader(&types.Header{Number: big.NewInt(5)}))

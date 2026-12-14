@@ -175,10 +175,10 @@ func newTesterWithConfig(t *testing.T, config *params.ChainConfig) *downloadTest
 	mockCtrl := gomock.NewController(t)
 	mStaking := mock.NewMockStakingModule(mockCtrl)
 	mStaking.EXPECT().GetStakingInfoFromDB(gomock.Any()).DoAndReturn(func(blockNum uint64) *staking.StakingInfo {
-		return staking_impl.ReadStakingInfo(tester.stateDb.GetMiscDB(), blockNum)
+		return staking_impl.ReadStakingInfo(tester.stateDb, blockNum)
 	}).AnyTimes()
 	mStaking.EXPECT().PutStakingInfoToDB(gomock.Any(), gomock.Any()).Do(func(blockNum uint64, stakingInfo *staking.StakingInfo) {
-		staking_impl.WriteStakingInfo(tester.stateDb.GetMiscDB(), blockNum, stakingInfo)
+		staking_impl.WriteStakingInfo(tester.stateDb, blockNum, stakingInfo)
 	}).AnyTimes()
 
 	tester.downloader = New(FullSync, tester.stateDb, statedb.NewSyncBloom(1, tester.stateDb.GetMemDB()), new(event.TypeMux), tester, nil, mStaking, tester.dropPeer, uint64(istanbul.WeightedRandom))
@@ -239,7 +239,7 @@ func (dl *downloadTester) makeChain(n int, seed byte, parent *types.Block, paren
 		if blockNum%testStakingUpdateInterval == 0 {
 			si, _ := dl.makeStakingInfoData(blockNum)
 			stakingUpdatedBlocks[blockNum] = si
-			staking_impl.WriteStakingInfo(dl.peerDb.GetMiscDB(), blockNum, staking.ToStakingInfo(si))
+			staking_impl.WriteStakingInfo(dl.peerDb, blockNum, staking.ToStakingInfo(si))
 		}
 	})
 	// Convert the block-chain into a hash-chain and header/block maps
@@ -259,7 +259,7 @@ func (dl *downloadTester) makeChain(n int, seed byte, parent *types.Block, paren
 	if parent.NumberU64()%testStakingUpdateInterval == 0 {
 		si, _ := dl.makeStakingInfoData(parent.NumberU64())
 		stakingInfom[parent.Hash()] = si
-		staking_impl.WriteStakingInfo(dl.peerDb.GetMiscDB(), parent.NumberU64(), staking.ToStakingInfo(si))
+		staking_impl.WriteStakingInfo(dl.peerDb, parent.NumberU64(), staking.ToStakingInfo(si))
 	}
 
 	for i, b := range blocks {
@@ -522,7 +522,7 @@ func (dl *downloadTester) InsertReceiptChain(blocks types.Blocks, receipts []typ
 		dl.ownBlocks[blocks[i].Hash()] = blocks[i]
 		dl.ownReceipts[blocks[i].Hash()] = receipts[i]
 
-		si := staking_impl.ReadStakingInfo(dl.peerDb.GetMiscDB(), blocks[i].NumberU64())
+		si := staking_impl.ReadStakingInfo(dl.peerDb, blocks[i].NumberU64())
 		if si != nil {
 			dl.ownStakingInfo[blocks[i].Hash()] = staking.FromStakingInfo(si)
 		}
@@ -2161,7 +2161,7 @@ func testStakingInfoSync(t *testing.T, protocol int) {
 
 	// check staking information is not stored in database
 	for _, block := range stakedBlocks {
-		si := staking_impl.ReadStakingInfo(tester.stateDb.GetMiscDB(), block)
+		si := staking_impl.ReadStakingInfo(tester.stateDb, block)
 		if si != nil {
 			t.Errorf("already staking info exists")
 		}
@@ -2175,7 +2175,7 @@ func testStakingInfoSync(t *testing.T, protocol int) {
 
 	for _, stakingInfo := range stakingInfos {
 		expected, _ := json.Marshal(staking.ToStakingInfo(stakingInfo))
-		si := staking_impl.ReadStakingInfo(tester.stateDb.GetMiscDB(), stakingInfo.BlockNum)
+		si := staking_impl.ReadStakingInfo(tester.stateDb, stakingInfo.BlockNum)
 		if si == nil {
 			t.Errorf("failed to read stakingInfo")
 		}
@@ -2213,7 +2213,7 @@ func TestSyncStakingInfoIgnoresUnselectedPeer(t *testing.T) {
 	tester.downloader.DeliverStakingInfos("mallory", []*staking.P2PStakingInfo{forged})
 	time.Sleep(200 * time.Millisecond)
 
-	if si := staking_impl.ReadStakingInfo(tester.stateDb.GetMiscDB(), forged.BlockNum); si != nil {
+	if si := staking_impl.ReadStakingInfo(tester.stateDb, forged.BlockNum); si != nil {
 		t.Fatalf("staking info from an unselected peer was persisted: %+v", si)
 	}
 }
@@ -2229,7 +2229,7 @@ func TestSyncStakingInfoRejectsOverlongBatch(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 
 	for _, num := range []uint64{4, 8, 12} {
-		if si := staking_impl.ReadStakingInfo(tester.stateDb.GetMiscDB(), num); si != nil {
+		if si := staking_impl.ReadStakingInfo(tester.stateDb, num); si != nil {
 			t.Fatalf("an entry of the overlong batch was persisted at %d: %+v", num, si)
 		}
 	}

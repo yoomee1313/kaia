@@ -510,20 +510,20 @@ func (s *CN) InitGovModule(mStaking *staking_impl.StakingModule, mGov *gov_impl.
 	// Initialize modules
 	return errors.Join(
 		mStaking.Init(&staking_impl.InitOpts{
-			ChainKv:      s.chainDB.GetMiscDB(),
+			ChainKv:      s.chainDB,
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			ValsetModule: mValset,
 		}),
 		mGov.Init(&gov_impl.InitOpts{
 			ChainConfig: s.chainConfig,
-			ChainKv:     s.chainDB.GetMiscDB(),
+			ChainKv:     s.chainDB,
 			Chain:       s.blockchain,
 			Valset:      mValset,
 			NodeAddress: s.nodeAddress,
 		}),
 		mValset.Init(&valset_impl.InitOpts{
-			ChainKv:       s.chainDB.GetMiscDB(),
+			ChainKv:       s.chainDB,
 			Chain:         s.blockchain,
 			GovModule:     mGov,
 			StakingModule: mStaking,
@@ -552,7 +552,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			Rewardbase:    s.rewardbase,
 		}),
 		mSupply.Init(&supply_impl.InitOpts{
-			ChainKv:      s.chainDB.GetMiscDB(),
+			ChainKv:      s.chainDB,
 			ChainConfig:  s.chainConfig,
 			Chain:        s.blockchain,
 			RewardModule: mReward,
@@ -589,7 +589,7 @@ func (s *CN) SetupKaiaxModules(ctx *node.ServiceContext, mValset valset.ValsetMo
 			BlsKey:      ctx.BlsNodeKey(),
 			ChainConfig: s.chainConfig,
 			Chain:       s.blockchain,
-			ChainKv:     s.chainDB.GetMiscDB(),
+			ChainKv:     s.chainDB,
 		}),
 	)
 	if err != nil {

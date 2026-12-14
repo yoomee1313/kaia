@@ -21,6 +21,7 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/params"
 )
 
 func (v *ValsetModule) PostInsertBlock(block *types.Block) error {
@@ -73,4 +74,7 @@ func (v *ValsetModule) RewindTo(block *types.Block) {
 
 func (v *ValsetModule) RewindDelete(hash common.Hash, num uint64) {
 	deleteCouncil(v.ChainKv, num)
+	if params.IsCheckpointInterval(num) {
+		deleteIstanbulSnapshot(v.ChainKv, hash)
+	}
 }

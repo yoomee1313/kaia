@@ -33,7 +33,7 @@ var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
-	WriteStakingInfo(db.GetMiscDB(), 20190815, &staking.StakingInfo{SourceBlockNum: 20190815, NodeIds: []common.Address{common.HexToAddress("0x1")}})
+	WriteStakingInfo(db, 20190815, &staking.StakingInfo{SourceBlockNum: 20190815, NodeIds: []common.Address{common.HexToAddress("0x1")}})
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

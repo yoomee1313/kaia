@@ -80,7 +80,7 @@ func TestGetCouncilDB(t *testing.T) {
 		setA     = numsToAddrs(1)
 		setB     = numsToAddrs(1, 2)
 		setC     = numsToAddrs(1, 2, 3)
-		db       = database.NewMemDB()
+		db       = database.NewMemoryDBManager()
 	)
 	writeValidatorVoteBlockNums(db, voteNums)
 	writeCouncil(db, 0, setA)

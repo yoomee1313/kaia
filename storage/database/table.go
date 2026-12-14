@@ -19,6 +19,7 @@ package database
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -48,6 +49,32 @@ const (
 	HandleTxHashes
 	ParentOperatorFeePayer
 	ChildOperatorFeePayer
+
+	// kaiax/gov/headergov
+	GovVoteDataBlockNums
+	GovDataBlockNums
+	LowestVoteScannedEpochIdx
+	Governances
+	GovernanceIdxHistory
+	GovernanceState
+
+	// kaiax/staking
+	StakingInfos
+
+	// kaiax/supply
+	SupplyCheckpoints
+	LastSupplyCheckpointNumber
+	SupplyBlobFeeFixupDone
+
+	// kaiax/valset
+	ValsetVoteBlockNums
+	LowestScannedValidatorVoteNum
+	Councils
+	IstanbulSnapshots
+
+	// kaiax/vrank
+	VrankCheckpoints
+	VrankLastCheckpoint
 
 	tableIDSize // the number of tables; keep last
 )
@@ -80,15 +107,51 @@ var tables = [tableIDSize]Table{
 	HandleTxHashes:          {name: "handle value transfer tx", dir: bridgeServiceDB, prefix: "vt-tx-hash-key-"},
 	ParentOperatorFeePayer:  {name: "parent operator fee payer", dir: bridgeServiceDB, prefix: "parentOperatorFeePayer"},
 	ChildOperatorFeePayer:   {name: "child operator fee payer", dir: bridgeServiceDB, prefix: "childOperatorFeePayer"},
+
+	GovVoteDataBlockNums:      {name: "governance vote block numbers", dir: MiscDB, prefix: "governanceVoteDataBlockNums"},
+	GovDataBlockNums:          {name: "governance data block numbers", dir: MiscDB, prefix: "governanceDataBlockNums"},
+	LowestVoteScannedEpochIdx: {name: "lowest vote scanned epoch index", dir: MiscDB, prefix: "governanceLowestVoteScannedEpochIdx"},
+	Governances:               {name: "governance (legacy)", dir: MiscDB, prefix: "governance"},
+	GovernanceIdxHistory:      {name: "governance index (legacy)", dir: MiscDB, prefix: "governanceIdxHistory"},
+	GovernanceState:           {name: "governance state (legacy)", dir: MiscDB, prefix: "governanceState"},
+
+	StakingInfos: {name: "staking info", dir: MiscDB, prefix: "stakingInfo"},
+
+	SupplyCheckpoints:          {name: "supply checkpoint", dir: MiscDB, prefix: "supplyCheckpoint"},
+	LastSupplyCheckpointNumber: {name: "last supply checkpoint number", dir: MiscDB, prefix: "lastSupplyCheckpointNumber"},
+	SupplyBlobFeeFixupDone:     {name: "supply blob fee fixup done", dir: MiscDB, prefix: "supplyBlobFeeFixupDone"},
+
+	ValsetVoteBlockNums:           {name: "validator vote block numbers", dir: MiscDB, prefix: "validatorVoteBlockNums"},
+	LowestScannedValidatorVoteNum: {name: "lowest scanned validator vote number", dir: MiscDB, prefix: "lowestScannedValidatorVoteNum"},
+	Councils:                      {name: "council", dir: MiscDB, prefix: "council"},
+	IstanbulSnapshots:             {name: "istanbul snapshot (legacy)", dir: MiscDB, prefix: "snapshot"},
+
+	VrankCheckpoints:    {name: "vrank checkpoint", dir: MiscDB, prefix: "vrankCheckpoint"},
+	VrankLastCheckpoint: {name: "vrank last checkpoint", dir: MiscDB, prefix: "vrankLastCheckpoint"},
 }
 
-// init panics if two prefixes are equal or one starts with the other, or if a
-// table is missing in tables. Prefixes of different directories are compared
-// too, since the directories share one key space in a single DB.
+// knownOverlaps are the pairs of tables, the smaller id first, whose prefixes
+// overlapped before the check below. Their keys differ in length.
+var knownOverlaps = [][2]TableID{
+	{GovVoteDataBlockNums, Governances},
+	{GovDataBlockNums, Governances},
+	{LowestVoteScannedEpochIdx, Governances},
+	{Governances, GovernanceIdxHistory},
+	{Governances, GovernanceState},
+}
+
+// init panics if two prefixes are equal or one starts with the other, except for
+// knownOverlaps, or if a table is missing in tables. Prefixes of different
+// directories are compared too, since the directories share one key space in a
+// single DB.
 func init() {
 	for i, a := range tables {
-		for _, b := range tables[i+1:] {
-			if strings.HasPrefix(a.prefix, b.prefix) || strings.HasPrefix(b.prefix, a.prefix) {
+		for j := i + 1; j < len(tables); j++ {
+			b := tables[j]
+			if !strings.HasPrefix(a.prefix, b.prefix) && !strings.HasPrefix(b.prefix, a.prefix) {
+				continue
+			}
+			if !slices.Contains(knownOverlaps, [2]TableID{TableID(i), TableID(j)}) {
 				panic(fmt.Sprintf("storage: prefix %q of table %q overlaps %q of %q", a.prefix, a.name, b.prefix, b.name))
 			}
 		}

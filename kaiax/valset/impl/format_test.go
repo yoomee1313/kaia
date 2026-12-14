@@ -31,10 +31,10 @@ var updateDiskFormat = flag.Bool("update", false, "rewrite testdata/disk-format.
 func TestDiskFormat(t *testing.T) {
 	dir := t.TempDir()
 	db := database.NewDBManager(&database.DBConfig{Dir: dir, DBType: database.LevelDB})
-	db.WriteIstanbulSnapshot(common.HexToHash("0x1341655"), []byte(`{"number":1}`))
-	writeValidatorVoteBlockNums(db.GetMiscDB(), []uint64{20190815})
-	writeLowestScannedVoteNum(db.GetMiscDB(), 20190815)
-	writeCouncil(db.GetMiscDB(), 20190815, []common.Address{common.HexToAddress("0x1")})
+	require.NoError(t, db.Table(database.IstanbulSnapshots).Put(common.HexToHash("0x1341655").Bytes(), []byte(`{"number":1}`)))
+	writeValidatorVoteBlockNums(db, []uint64{20190815})
+	writeLowestScannedVoteNum(db, 20190815)
+	writeCouncil(db, 20190815, []common.Address{common.HexToAddress("0x1")})
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

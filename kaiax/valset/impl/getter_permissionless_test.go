@@ -257,7 +257,7 @@ func TestRewardFollowsEpochTransition(t *testing.T) {
 
 	mStakingReal := staking_impl.NewStakingModule()
 	require.NoError(t, mStakingReal.Init(&staking_impl.InitOpts{
-		ChainKv:      database.NewMemDB(),
+		ChainKv:      database.NewMemoryDBManager(),
 		ChainConfig:  h.Backend.BlockChain().Config(),
 		Chain:        h.Backend.BlockChain(),
 		ValsetModule: v,
@@ -337,7 +337,7 @@ func TestGetCNPeersFilterFallback(t *testing.T) {
 		mockChain := chain_mock.NewMockBlockChain(ctrl)
 		mockChain.EXPECT().Config().Return(testPermissionlessConfig(100, 10)).AnyTimes()
 
-		db := database.NewMemDB()
+		db := database.NewMemoryDBManager()
 		writeCouncil(db, 0, numsToAddrs(2, 1))
 		writeValidatorVoteBlockNums(db, []uint64{0})
 		writeLowestScannedVoteNum(db, 0)
@@ -358,7 +358,7 @@ func TestGetCNPeersFilterFallback(t *testing.T) {
 
 		v := NewValsetModule()
 		v.Chain = mockChain
-		v.ChainKv = database.NewMemDB()
+		v.ChainKv = database.NewMemoryDBManager()
 
 		cnPeers, err := v.GetCNPeers(11)
 		require.NoError(t, err)
