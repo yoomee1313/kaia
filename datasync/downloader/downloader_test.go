@@ -110,6 +110,7 @@ type downloadTester struct {
 	ownBlocks      map[common.Hash]*types.Block            // Blocks belonging to the tester
 	ownReceipts    map[common.Hash]types.Receipts          // Receipts belonging to the tester
 	ownStakingInfo map[common.Hash]*staking.P2PStakingInfo // Staking info belonging to the tester
+	canonical      map[uint64]common.Hash                  // Canonical hashes the tester reports, set by the tests
 	ownChainTd     map[common.Hash]*big.Int                // Total difficulties of the blocks in the local chain
 
 	peerHashes       map[string][]common.Hash                           // Hash chain belonging to different test peers
@@ -362,6 +363,23 @@ func (dl *downloadTester) GetHeaderByHash(hash common.Hash) *types.Header {
 	defer dl.lock.RUnlock()
 
 	return dl.ownHeaders[hash]
+}
+
+// setCanonicalHash sets the canonical hash the tester reports at number.
+func (dl *downloadTester) setCanonicalHash(number uint64, hash common.Hash) {
+	dl.lock.Lock()
+	defer dl.lock.Unlock()
+	if dl.canonical == nil {
+		dl.canonical = make(map[uint64]common.Hash)
+	}
+	dl.canonical[number] = hash
+}
+
+// GetCanonicalHash retrieves the canonical hash the tester reports at number.
+func (dl *downloadTester) GetCanonicalHash(number uint64) common.Hash {
+	dl.lock.RLock()
+	defer dl.lock.RUnlock()
+	return dl.canonical[number]
 }
 
 // GetBlock retrieves a block from the testers canonical chain.
@@ -2156,7 +2174,7 @@ func testStakingInfoSync(t *testing.T, protocol int) {
 	stakedBlocks := make([]uint64, len(stakingInfos))
 	for blockHash, stakingInfo := range stakingInfos {
 		stakedBlocks = append(stakedBlocks, stakingInfo.BlockNum)
-		tester.stateDb.WriteCanonicalHash(blockHash, stakingInfo.BlockNum)
+		tester.setCanonicalHash(stakingInfo.BlockNum, blockHash)
 	}
 
 	// check staking information is not stored in database
@@ -2196,7 +2214,7 @@ func newRecoveryTester(t *testing.T) *downloadTester {
 		t.Fatal(err)
 	}
 	for hash, info := range stakingInfos {
-		tester.stateDb.WriteCanonicalHash(hash, info.BlockNum)
+		tester.setCanonicalHash(info.BlockNum, hash)
 	}
 	// Pending blocks become [4, 8].
 	if err := tester.downloader.SyncStakingInfo("requested", 9, 9); err != nil {

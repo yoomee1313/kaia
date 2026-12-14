@@ -158,8 +158,8 @@ type BlockChain struct {
 	chainConfig *params.ChainConfig // Chain & network configuration
 	cacheConfig *CacheConfig        // stateDB caching and trie caching/pruning configuration
 
-	db    database.DBManager // Low level persistent database to store final content in
-	snaps *snapshot.Tree     // Snapshot tree for fast trie leaf access
+	db    *ChainDB       // The chain data
+	snaps *snapshot.Tree // Snapshot tree for fast trie leaf access
 
 	hc            *HeaderChain
 	rmLogsFeed    event.Feed
@@ -258,7 +258,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 	bc := &BlockChain{
 		chainConfig:        chainConfig,
 		cacheConfig:        cacheConfig,
-		db:                 db,
+		db:                 NewChainDB(db),
 		stateCache:         state.NewDatabaseWithNewCache(db, cacheConfig.TrieNodeCacheConfig),
 		quit:               make(chan struct{}),
 		futureBlocks:       futureBlocks,
@@ -448,7 +448,7 @@ func (bc *BlockChain) loadLastState() error {
 	// Make sure the entire head block is available
 	currentBlock := bc.GetBlockByHash(head)
 	if currentBlock == nil {
-		head = bc.db.ReadHeadBlockBackupHash()
+		head = bc.db.readHeadBlockBackupHash()
 		if head == (common.Hash{}) {
 			// Corrupt or empty database, init from scratch
 			logger.Info("Empty database, resetting chain")
@@ -468,7 +468,7 @@ func (bc *BlockChain) loadLastState() error {
 
 	// Restore the last known head header
 	currentHeader := currentBlock.Header()
-	if head := bc.db.ReadHeadHeaderHash(); head != (common.Hash{}) {
+	if head := bc.db.readHeadHeaderHash(); head != (common.Hash{}) {
 		if header := bc.GetHeaderByHash(head); header != nil {
 			currentHeader = header
 		}
@@ -477,10 +477,10 @@ func (bc *BlockChain) loadLastState() error {
 
 	// Restore the last known head fast block
 	bc.currentFastBlock.Store(currentBlock)
-	if head := bc.db.ReadHeadFastBlockHash(); head != (common.Hash{}) {
+	if head := bc.db.readHeadFastBlockHash(); head != (common.Hash{}) {
 		if block := bc.GetBlockByHash(head); block != nil {
 			bc.currentFastBlock.Store(block)
-		} else if head := bc.db.ReadHeadFastBlockBackupHash(); head != (common.Hash{}) {
+		} else if head := bc.db.readHeadFastBlockBackupHash(); head != (common.Hash{}) {
 			if block := bc.GetBlockByHash(head); block != nil {
 				bc.currentFastBlock.Store(block)
 			}
@@ -576,7 +576,7 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 					return 0, errors.New("rewound to block number 0, but repair failed")
 				}
 			}
-			bc.db.WriteHeadBlockHash(newHeadBlock.Hash())
+			bc.db.writeHeadBlockHash(newHeadBlock.Hash())
 
 			// Degrade the chain markers if they are explicitly reverted.
 			// In theory we should update all in-memory markers in the
@@ -597,7 +597,7 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 			if newHeadFastBlock == nil {
 				newHeadFastBlock = bc.genesisBlock
 			}
-			bc.db.WriteHeadFastBlockHash(newHeadFastBlock.Hash())
+			bc.db.writeHeadFastBlockHash(newHeadFastBlock.Hash())
 
 			// Degrade the chain markers if they are explicitly reverted.
 			// In theory we should update all in-memory markers in the
@@ -614,8 +614,8 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 		// Remove relative body and receipts from the active store.
 		// The header, total difficulty and canonical hash will be
 		// removed in the hc.SetHead function.
-		bc.db.DeleteBody(hash, num)
-		bc.db.DeleteReceipts(hash, num)
+		bc.db.deleteBody(hash, num)
+		bc.db.deleteReceipts(hash, num)
 
 		for _, module := range bc.rewindableModules {
 			module.RewindDelete(hash, num)
@@ -648,7 +648,7 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 
 	// Clear out any stale content from the caches
 	bc.futureBlocks.Purge()
-	bc.db.ClearBlockChainCache()
+	bc.db.cache.clearBlockChainCache()
 
 	return rootNumber, bc.loadLastState()
 }
@@ -808,6 +808,11 @@ func (bc *BlockChain) StateCache() state.Database {
 	return bc.stateCache
 }
 
+// ChainDB returns the chain data of the chain.
+func (bc *BlockChain) ChainDB() *ChainDB {
+	return bc.db
+}
+
 // Reset purges the entire blockchain, restoring it to its genesis state.
 func (bc *BlockChain) Reset() error {
 	return bc.ResetWithGenesisBlock(bc.genesisBlock)
@@ -825,7 +830,7 @@ func (bc *BlockChain) ResetWithGenesisBlock(genesis *types.Block) error {
 
 	// Prepare the genesis block and reinitialise the chain
 	bc.hc.WriteTd(genesis.Hash(), genesis.NumberU64(), genesis.BlockScore())
-	bc.db.WriteBlock(genesis)
+	bc.db.writeBlock(genesis)
 
 	bc.genesisBlock = genesis
 	bc.insert(bc.genesisBlock)
@@ -910,15 +915,15 @@ func (bc *BlockChain) insert(block *types.Block) {
 	updateHeads := bc.db.ReadCanonicalHash(block.NumberU64()) != block.Hash()
 
 	// Add the block to the canonical chain number scheme and mark as the head
-	bc.db.WriteCanonicalHash(block.Hash(), block.NumberU64())
-	bc.db.WriteHeadBlockHash(block.Hash())
+	bc.db.writeCanonicalHash(block.Hash(), block.NumberU64())
+	bc.db.writeHeadBlockHash(block.Hash())
 
 	bc.currentBlock.Store(block)
 
 	// If the block is better than our head or is on a different chain, force update heads
 	if updateHeads {
 		bc.hc.SetCurrentHeader(block.Header())
-		bc.db.WriteHeadFastBlockHash(block.Hash())
+		bc.db.writeHeadFastBlockHash(block.Hash())
 
 		bc.currentFastBlock.Store(block)
 	}
@@ -932,12 +937,12 @@ func (bc *BlockChain) Genesis() *types.Block {
 // GetBodyRLP retrieves a block body in RLP encoding from the database by hash,
 // caching it if found.
 func (bc *BlockChain) GetBodyRLP(hash common.Hash) rlp.RawValue {
-	return bc.db.ReadBodyRLPByHash(hash)
+	return bc.db.readBodyRLPByHash(hash)
 }
 
 // HasBlock checks if a block is fully present in the database or not.
 func (bc *BlockChain) HasBlock(hash common.Hash, number uint64) bool {
-	return bc.db.HasBlock(hash, number)
+	return bc.db.hasBlock(hash, number)
 }
 
 // HasState checks if state trie is fully present in the database or not.
@@ -966,7 +971,7 @@ func (bc *BlockChain) ShouldTryInserting(block *types.Block) bool {
 // GetBlock retrieves a block from the database by hash and number,
 // caching it if found.
 func (bc *BlockChain) GetBlock(hash common.Hash, number uint64) *types.Block {
-	return bc.db.ReadBlock(hash, number)
+	return bc.db.readBlock(hash, number)
 }
 
 // GetBlockByHash retrieves a block from the database by hash, caching it if found.
@@ -989,7 +994,7 @@ func (bc *BlockChain) GetBlockByNumber(number uint64) *types.Block {
 func (bc *BlockChain) GetTxAndLookupInfo(txHash common.Hash) (*types.Transaction, common.Hash, uint64, uint64) {
 	tx, blockHash, blockNumber, index := bc.GetTxAndLookupInfoInCache(txHash)
 	if tx == nil {
-		tx, blockHash, blockNumber, index = bc.db.ReadTxAndLookupInfo(txHash)
+		tx, blockHash, blockNumber, index = bc.db.readTxAndLookupInfo(txHash)
 	}
 	return tx, blockHash, blockNumber, index
 }
@@ -1026,7 +1031,7 @@ func (bc *BlockChain) GetTxLookupInfoAndReceiptInCache(txHash common.Hash) (*typ
 
 // GetReceiptsByBlockHash retrieves the receipts for all transactions with given block hash.
 func (bc *BlockChain) GetReceiptsByBlockHash(blockHash common.Hash) types.Receipts {
-	return bc.db.ReadReceiptsByBlockHash(blockHash)
+	return bc.db.readReceiptsByBlockHash(blockHash)
 }
 
 // GetReceiptByTxHash retrieves a receipt for a given transaction hash.
@@ -1196,12 +1201,12 @@ func (bc *BlockChain) Rollback(chain []common.Hash) {
 		if currentFastBlock := bc.CurrentFastBlock(); currentFastBlock.Hash() == hash {
 			newFastBlock := bc.GetBlock(currentFastBlock.ParentHash(), currentFastBlock.NumberU64()-1)
 			bc.currentFastBlock.Store(newFastBlock)
-			bc.db.WriteHeadFastBlockHash(newFastBlock.Hash())
+			bc.db.writeHeadFastBlockHash(newFastBlock.Hash())
 		}
 		if currentBlock := bc.CurrentBlock(); currentBlock.Hash() == hash {
 			newBlock := bc.GetBlock(currentBlock.ParentHash(), currentBlock.NumberU64()-1)
 			bc.currentBlock.Store(newBlock)
-			bc.db.WriteHeadBlockHash(newBlock.Hash())
+			bc.db.writeHeadBlockHash(newBlock.Hash())
 		}
 	}
 }
@@ -1260,9 +1265,9 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 		bytes = 0
 
 		// TODO-Kaia Needs to roll back if any one of batches fails
-		bodyBatch            = bc.db.NewBatch(database.BodyDB)
-		receiptsBatch        = bc.db.NewBatch(database.ReceiptsDB)
-		txLookupEntriesBatch = bc.db.NewBatch(database.TxLookUpEntryDB)
+		bodyBatch            = bc.db.newBatch(database.Bodies)
+		receiptsBatch        = bc.db.newBatch(database.Receipts)
+		txLookupEntriesBatch = bc.db.newBatch(database.TxLookups)
 	)
 
 	defer bodyBatch.Release()
@@ -1289,9 +1294,9 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 			return i, fmt.Errorf("failed to set receipts data: %v", err)
 		}
 		// Write all the data out into the database
-		bc.db.PutBodyToBatch(bodyBatch, block.Hash(), block.NumberU64(), block.Body())
-		bc.db.PutReceiptsToBatch(receiptsBatch, block.Hash(), block.NumberU64(), receipts)
-		bc.db.PutTxLookupEntriesToBatch(txLookupEntriesBatch, block)
+		putBody(bodyBatch, block.Hash(), block.NumberU64(), block.Body())
+		putReceipts(receiptsBatch, block.Hash(), block.NumberU64(), receipts)
+		putTxLookupEntries(txLookupEntriesBatch, block, nil)
 
 		stats.processed++
 
@@ -1316,7 +1321,7 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 	if td := bc.GetTd(head.Hash(), head.NumberU64()); td != nil { // Rewind may have occurred, skip in that case
 		currentFastBlock := bc.CurrentFastBlock()
 		if bc.GetTd(currentFastBlock.Hash(), currentFastBlock.NumberU64()).Cmp(td) < 0 {
-			bc.db.WriteHeadFastBlockHash(head.Hash())
+			bc.db.writeHeadFastBlockHash(head.Hash())
 			bc.currentFastBlock.Store(head)
 		}
 	}
@@ -1343,24 +1348,19 @@ func (bc *BlockChain) WriteBlockWithoutState(block *types.Block, td *big.Int) {
 	bc.writeBlock(block)
 }
 
-type TransactionLookup struct {
-	Tx *types.Transaction
-	*database.TxLookupEntry
-}
-
 // writeBlock writes block to persistent database.
 // If write through caching is enabled, it also writes block to the cache.
 func (bc *BlockChain) writeBlock(block *types.Block) {
 	// Remove the sidecars from the blob transactions.
 	// This prevents the sidecars from being saved to the database.
 	block = block.WithoutBlobSidecars()
-	bc.db.WriteBlock(block)
+	bc.db.writeBlock(block)
 }
 
 // writeReceipts writes receipts to persistent database.
 // If write through caching is enabled, it also writes blockReceipts to the cache.
 func (bc *BlockChain) writeReceipts(hash common.Hash, number uint64, receipts types.Receipts) {
-	bc.db.WriteReceipts(hash, number, receipts)
+	bc.db.writeReceipts(hash, number, receipts)
 }
 
 // writeStateTrie commits the state of block to memory and hands it over to the
@@ -1690,22 +1690,22 @@ func (bc *BlockChain) finalizeWriteBlockWithState(block *types.Block, status Wri
 }
 
 func (bc *BlockChain) writeTxLookupEntries(block *types.Block) error {
-	return bc.db.WriteAndCacheTxLookupEntries(block)
+	return bc.db.writeAndCacheTxLookupEntries(block)
 }
 
 // GetTxAndLookupInfoInCache retrieves a tx and lookup info for a given transaction hash in cache.
 func (bc *BlockChain) GetTxAndLookupInfoInCache(hash common.Hash) (*types.Transaction, common.Hash, uint64, uint64) {
-	return bc.db.ReadTxAndLookupInfoInCache(hash)
+	return bc.db.readTxAndLookupInfoInCache(hash)
 }
 
 // GetBlockReceiptsInCache returns receipt of txHash in cache.
 func (bc *BlockChain) GetBlockReceiptsInCache(blockHash common.Hash) types.Receipts {
-	return bc.db.ReadBlockReceiptsInCache(blockHash)
+	return bc.db.readBlockReceiptsInCache(blockHash)
 }
 
 // GetTxReceiptInCache returns receipt of txHash in cache.
 func (bc *BlockChain) GetTxReceiptInCache(txHash common.Hash) *types.Receipt {
-	return bc.db.ReadTxReceiptInCache(txHash)
+	return bc.db.readTxReceiptInCache(txHash)
 }
 
 // InsertChain attempts to insert the given batch of blocks in to the canonical
@@ -2155,7 +2155,7 @@ func (bc *BlockChain) CurrentBlockUpdateLoop(pool *TxPool) {
 	for {
 		select {
 		case <-refresher.C:
-			if err := bc.db.TryCatchUpWithPrimary(); err != nil {
+			if err := bc.db.tryCatchUpWithPrimary(); err != nil {
 				logger.Error("Failed to catch up with primary", "err", err)
 				continue
 			}
@@ -2169,7 +2169,7 @@ func (bc *BlockChain) CurrentBlockUpdateLoop(pool *TxPool) {
 
 			block := bc.db.ReadBlockByHash(head)
 			if block == nil {
-				head = bc.db.ReadHeadBlockBackupHash()
+				head = bc.db.readHeadBlockBackupHash()
 				if head == (common.Hash{}) {
 					logger.Error("There is no block backup hash")
 					continue
@@ -2297,7 +2297,7 @@ func (bc *BlockChain) reorg(oldBlock, newBlock *types.Block) error {
 			if number == nil {
 				return
 			}
-			receipts := bc.db.ReadReceipts(hash, *number)
+			receipts := bc.db.readReceipts(hash, *number)
 			for _, receipt := range receipts {
 				for _, log := range receipt.Logs {
 					del := *log
@@ -2366,7 +2366,7 @@ func (bc *BlockChain) reorg(oldBlock, newBlock *types.Block) error {
 		// insert the block in the canonical way, re-writing history
 		bc.insert(newChain[i])
 		// write lookup entries for hash based transaction/receipt searches
-		bc.db.WriteTxLookupEntries(newChain[i])
+		bc.db.writeTxLookupEntries(newChain[i])
 		addedTxs = append(addedTxs, newChain[i].Transactions()...)
 	}
 	// calculate the difference between deleted and added transactions
@@ -2374,7 +2374,7 @@ func (bc *BlockChain) reorg(oldBlock, newBlock *types.Block) error {
 	// When transactions get deleted from the database that means the
 	// receipts that were created in the fork must also be deleted
 	for _, tx := range diff {
-		bc.db.DeleteTxLookupEntry(tx.Hash())
+		bc.db.deleteTxLookupEntry(tx.Hash())
 	}
 	if len(deletedLogs) > 0 {
 		go bc.rmLogsFeed.Send(RemovedLogsEvent{deletedLogs})
@@ -2433,7 +2433,7 @@ type BadBlockArgs struct {
 
 // BadBlocks returns a list of the last 'bad blocks' that the client has seen on the network
 func (bc *BlockChain) BadBlocks() ([]BadBlockArgs, error) {
-	blocks, err := bc.db.ReadAllBadBlocks()
+	blocks, err := bc.db.readAllBadBlocks()
 	if err != nil {
 		return nil, err
 	}
@@ -2488,7 +2488,7 @@ func (bc *BlockChain) reportExecutionFailure(block *types.Block, receipts types.
 
 // istanbul BFT
 func (bc *BlockChain) HasBadBlock(hash common.Hash) bool {
-	badBlock := bc.db.ReadBadBlock(hash)
+	badBlock := bc.db.readBadBlock(hash)
 	if badBlock != nil {
 		return true
 	}
@@ -2503,7 +2503,7 @@ func (bc *BlockChain) reportBlock(block *types.Block, receipts types.Receipts, e
 	bc.logBadBlock(block, receipts, err)
 	if shouldMarkBadProposal(err) {
 		bc.badBlockMu.Lock()
-		bc.db.WriteBadBlock(block)
+		bc.db.writeBadBlock(block)
 		bc.badBlockMu.Unlock()
 	}
 }
@@ -2590,6 +2590,12 @@ func (bc *BlockChain) GetAncestor(hash common.Hash, number, ancestor uint64, max
 	return bc.hc.GetAncestor(hash, number, ancestor, maxNonCanonical)
 }
 
+// GetCanonicalHash returns the hash of the canonical block at number, or the
+// zero hash if there is none.
+func (bc *BlockChain) GetCanonicalHash(number uint64) common.Hash {
+	return bc.db.ReadCanonicalHash(number)
+}
+
 // GetHeaderByNumber retrieves a block header from the database by number,
 // caching it (associated with its hash) if found.
 func (bc *BlockChain) GetHeaderByNumber(number uint64) *types.Header {
@@ -2658,6 +2664,12 @@ func (bc *BlockChain) IsParallelDBWrite() bool {
 // is enabled or not.
 func (bc *BlockChain) IsSenderTxHashIndexingEnabled() bool {
 	return bc.cacheConfig.SenderTxHashIndexing
+}
+
+// GetTxHashFromSenderTxHash returns the hash of the transaction whose sender
+// transaction hash is senderTxHash.
+func (bc *BlockChain) GetTxHashFromSenderTxHash(senderTxHash common.Hash) common.Hash {
+	return bc.db.readTxHashFromSenderTxHash(senderTxHash)
 }
 
 func (bc *BlockChain) SaveTrieNodeCacheToDisk() error {
@@ -2783,7 +2795,8 @@ func GetInternalTxTrace(tracer vm.Tracer) (*vm.InternalTxTrace, error) {
 
 // CheckBlockChainVersion checks the version of the current database and upgrade if possible.
 func CheckBlockChainVersion(chainDB database.DBManager) error {
-	bcVersion := chainDB.ReadDatabaseVersion()
+	cdb := NewChainDB(chainDB)
+	bcVersion := cdb.readDatabaseVersion()
 	if bcVersion != nil && *bcVersion > BlockChainVersion {
 		return fmt.Errorf("database version is v%d, Kaia %s only supports v%d", *bcVersion, params.Version, BlockChainVersion)
 	} else if bcVersion == nil || *bcVersion < BlockChainVersion {
@@ -2792,7 +2805,7 @@ func CheckBlockChainVersion(chainDB database.DBManager) error {
 			bcVersionStr = strconv.Itoa(int(*bcVersion))
 		}
 		logger.Warn("Upgrade database version", "from", bcVersionStr, "to", BlockChainVersion)
-		chainDB.WriteDatabaseVersion(BlockChainVersion)
+		cdb.writeDatabaseVersion(BlockChainVersion)
 	}
 	return nil
 }

@@ -89,7 +89,6 @@ func TestStartDBMigration_NonSingleSurfacesCopyError(t *testing.T) {
 		return &databaseManager{
 			config: &DBConfig{DBType: MemoryDB, SingleDB: false},
 			dbs:    make([]Database, databaseEntryTypeSize),
-			cm:     newCacheManager(),
 		}
 	}
 

@@ -489,6 +489,20 @@ func (mr *MockBlockChainMockRecorder) GetTxAndLookupInfoInCache(arg0 interface{}
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTxAndLookupInfoInCache", reflect.TypeOf((*MockBlockChain)(nil).GetTxAndLookupInfoInCache), arg0)
 }
 
+// GetTxHashFromSenderTxHash mocks base method.
+func (m *MockBlockChain) GetTxHashFromSenderTxHash(arg0 common.Hash) common.Hash {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetTxHashFromSenderTxHash", arg0)
+	ret0, _ := ret[0].(common.Hash)
+	return ret0
+}
+
+// GetTxHashFromSenderTxHash indicates an expected call of GetTxHashFromSenderTxHash.
+func (mr *MockBlockChainMockRecorder) GetTxHashFromSenderTxHash(arg0 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTxHashFromSenderTxHash", reflect.TypeOf((*MockBlockChain)(nil).GetTxHashFromSenderTxHash), arg0)
+}
+
 // GetTxLookupInfoAndReceipt mocks base method.
 func (m *MockBlockChain) GetTxLookupInfoAndReceipt(arg0 common.Hash) (*types.Transaction, common.Hash, uint64, uint64, *types.Receipt) {
 	m.ctrl.T.Helper()
@@ -1147,4 +1161,18 @@ func (m *MockBlockChain) WriteBlockWithState(arg0 *types.Block, arg1 []*types.Re
 func (mr *MockBlockChainMockRecorder) WriteBlockWithState(arg0, arg1, arg2 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteBlockWithState", reflect.TypeOf((*MockBlockChain)(nil).WriteBlockWithState), arg0, arg1, arg2)
+}
+
+// GetCanonicalHash mocks base method.
+func (m *MockBlockChain) GetCanonicalHash(arg0 uint64) common.Hash {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetCanonicalHash", arg0)
+	ret0, _ := ret[0].(common.Hash)
+	return ret0
+}
+
+// GetCanonicalHash indicates an expected call of GetCanonicalHash.
+func (mr *MockBlockChainMockRecorder) GetCanonicalHash(arg0 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCanonicalHash", reflect.TypeOf((*MockBlockChain)(nil).GetCanonicalHash), arg0)
 }

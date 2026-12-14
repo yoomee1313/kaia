@@ -65,7 +65,7 @@ func (s *SupplyTestSuite) TestCanonicalBurn() {
 	s.insertBlocks()
 
 	// Delete state at 199
-	root := s.dbm.ReadBlockByNumber(199).Root()
+	root := s.chain.GetBlockByNumber(199).Root()
 	s.dbm.DeleteTrieNode(root.ExtendZero())
 
 	// State unavailable at 199
@@ -139,7 +139,7 @@ func (s *SupplyTestSuite) TestGetTotalSupply_PartialInfo() {
 	}
 
 	// Missing state trie; returns partial data.
-	root := s.dbm.ReadBlockByNumber(num).Root()
+	root := s.chain.GetBlockByNumber(num).Root()
 	s.dbm.DeleteTrieNode(root.ExtendZero())
 	s.s.supplyCache.Purge()
 	s.s.memoCache.Purge()
