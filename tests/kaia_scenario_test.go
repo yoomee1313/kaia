@@ -2295,11 +2295,9 @@ func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.
 			expectedFailTxHashes := []common.Hash{txs[0].Hash(), txs[1].Hash()}
 			err := bcdata.GenABlockWithTransactionsWithBundle(accountMap, txs, expectedFailTxHashes, prof, txBundlingModules)
 
-			if livePruningEnabled {
-				// State db will be broken because nodes marked as pruning during executing the bundle will be left in state db
-				// even though the bundle will be reverted.
-				assert.Error(t, err)
-			} else if err != nil {
+			// The nodes marked as obsolete while executing the bundle are not
+			// marked once the bundle is reverted, so the state stays intact.
+			if err != nil {
 				t.Fatal(err)
 			}
 		}
