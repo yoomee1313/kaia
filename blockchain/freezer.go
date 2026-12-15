@@ -357,6 +357,12 @@ func (fz *chainFreezer) frozenBlocks() uint64 {
 // FrozenBlocks returns the number of blocks of db moved to the freezer.
 func FrozenBlocks(db database.Tables) uint64 { return chainFreezerOf(db).frozenBlocks() }
 
+// PauseFreezer stops the freeze loop of db until resume is called, so that the
+// frozen blocks do not change, and returns their number.
+func PauseFreezer(db database.Tables) (frozen uint64, resume func()) {
+	return chainFreezerOf(db).pause()
+}
+
 // pause stops the freeze loop until resume is called, so that a rewind does
 // not race it.
 func (fz *chainFreezer) pause() (frozen uint64, resume func()) {

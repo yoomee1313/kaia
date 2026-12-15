@@ -48,6 +48,7 @@ const (
 	ParentOperatorFeePayer
 	ChildOperatorFeePayer
 	BloomBits
+	FrozenBloomSections
 	FastTrieProgress
 
 	SupplyCheckpoints
@@ -146,6 +147,7 @@ var tables = [tableIDSize]table{
 	ParentOperatorFeePayer:     {"parent operator fee payer", "node/sc", bridgeServiceDB, "parentOperatorFeePayer", ""},
 	ChildOperatorFeePayer:      {"child operator fee payer", "node/sc", bridgeServiceDB, "childOperatorFeePayer", ""},
 	BloomBits:                  {"bloom bits", "node/cn", MiscDB, "B", ""},
+	FrozenBloomSections:        {"frozen bloom sections", "node/cn", MiscDB, "FrozenBloomSections", ""},
 	FastTrieProgress:           {"fast sync trie progress", "datasync/downloader", MiscDB, "TrieSync", ""},
 
 	SupplyCheckpoints:             {"supply checkpoint", "kaiax/supply", MiscDB, "supplyCheckpoint", ""},

@@ -55,6 +55,7 @@ const (
 // startBloomHandlers starts a batch of goroutines to accept bloom bit database
 // retrievals from possibly a range of filters and serving the data to satisfy.
 func (cn *CN) startBloomHandlers() {
+	go trimFrozenBloomBits(cn.chainDB, cn.closeBloomHandler)
 	cdb := blockchain.NewChainDB(cn.chainDB)
 	for range bloomServiceThreads {
 		go func() {
@@ -68,7 +69,7 @@ func (cn *CN) startBloomHandlers() {
 					task.Bitsets = make([][]byte, len(task.Sections))
 					for i, section := range task.Sections {
 						head := cdb.ReadCanonicalHash((section+1)*params.BloomBitsBlocks - 1)
-						if compVector, err := cn.chainDB.Table(database.BloomBits).Get(bloomBitsKey(task.Bit, section, head)); err == nil {
+						if compVector, err := readBloomBits(cn.chainDB, task.Bit, section, head); err == nil {
 							if blob, err := bitutil.DecompressBytes(compVector, int(params.BloomBitsBlocks)/8); err == nil {
 								task.Bitsets[i] = blob
 							} else {
