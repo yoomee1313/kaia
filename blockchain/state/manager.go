@@ -240,23 +240,24 @@ func accountByHash(tr statedb.StateTrie, hash common.Hash) (account.Account, err
 // the account trie, or the hash of an account and paths in its storage trie.
 // limit reports whether to stop at bytes of nodes and loads, the trie hash
 // expansions that count the database reads. It returns no node if the state of
-// root or its snapshot is not available.
+// root is not available.
 func (m *Manager) TrieNodesByPath(root common.Hash, pathsets [][][]byte, limit func(bytes uint64, loads int) bool) ([][]byte, error) {
 	accTrie, err := m.sdb.openTrie(root, nil)
 	if err != nil {
 		// We don't have the requested state available, bail out
 		return nil, nil
 	}
-	if m.snaps == nil {
-		return nil, nil
+	// The account of a storage path set is read from the snapshot if it has the
+	// state of root, or else from the account trie.
+	var snap snapshot.Snapshot
+	if m.snaps != nil {
+		snap = m.snaps.Snapshot(root)
 	}
-	snap := m.snaps.Snapshot(root)
-	if snap == nil {
-		// We don't have the requested state snapshotted yet, bail out.
-		// In reality we could still serve using the account and storage
-		// tries only, but let's protect the node a bit while it's doing
-		// snapshot generation.
-		return nil, nil
+	readAccount := func(hash common.Hash) (account.Account, error) {
+		if snap != nil {
+			return snap.Account(hash)
+		}
+		return accountByHash(accTrie, hash)
 	}
 	// Retrieve trie nodes until the limit is reached
 	var (
@@ -282,7 +283,7 @@ func (m *Manager) TrieNodesByPath(root common.Hash, pathsets [][][]byte, limit f
 
 		default:
 			// Storage slots requested, open the storage trie and retrieve from there
-			acc, err := snap.Account(common.BytesToHash(pathset[0]))
+			acc, err := readAccount(common.BytesToHash(pathset[0]))
 			loads++ // always account database reads, even for failures
 			if err != nil || acc == nil {
 				break
