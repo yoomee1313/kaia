@@ -207,7 +207,9 @@ func initGenesis(ctx *cli.Context) error {
 
 		// Write the live pruning flag to database
 		if livePruning {
-			if err := state.NewManager(chainDB, state.ManagerConfig{}).EnablePruning(0); err != nil {
+			cdb := blockchain.NewChainDB(chainDB)
+			head := cdb.ReadBlockByHash(cdb.ReadHeadBlockHash()).NumberU64()
+			if err := state.NewManager(chainDB, state.ManagerConfig{}).EnablePruning(head); err != nil {
 				logger.Crit("Failed to enable the live pruning", "err", err)
 			}
 		}
