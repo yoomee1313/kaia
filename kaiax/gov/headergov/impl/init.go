@@ -47,6 +47,8 @@ type InitOpts struct {
 }
 
 type headerGovModule struct {
+	legacy legacyCleanup // deletes the legacy governance of frozen blocks
+
 	ChainKv     database.Tables
 	ChainConfig *params.ChainConfig
 	Chain       chain

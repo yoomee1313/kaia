@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"reflect"
 
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/kaiax/gov"
 	"github.com/kaiachain/kaia/kaiax/gov/headergov"
 )
 
 func (h *headerGovModule) PostInsertBlock(b *types.Block) error {
+	if blockchain.FrozenBlocks(h.ChainKv) > 0 {
+		h.legacy.maybeRun(func() bool { return deleteFrozenGovernance(h.ChainKv) })
+	}
 	if len(b.Header().Vote) > 0 {
 		var vb headergov.VoteBytes = b.Header().Vote
 		vote, err := vb.ToVoteData()

@@ -19,12 +19,16 @@ package impl
 import (
 	"math/big"
 
+	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/params"
 )
 
 func (v *ValsetModule) PostInsertBlock(block *types.Block) error {
+	if blockchain.FrozenBlocks(v.ChainKv) > 0 {
+		v.legacy.maybeRun(v.deleteFrozenIstanbulSnapshots)
+	}
 	num := block.Header().Number.Uint64()
 	if num == 0 {
 		return nil

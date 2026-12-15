@@ -58,6 +58,8 @@ type InitOpts struct {
 type ValsetModule struct {
 	InitOpts
 
+	legacy legacyCleanup // deletes the istanbul snapshots of frozen blocks
+
 	quit atomic.Int32 // stop the migration thread
 	wg   sync.WaitGroup
 
