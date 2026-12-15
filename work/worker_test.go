@@ -350,3 +350,17 @@ func TestCommitNewWorkQualifiedOnly(t *testing.T) {
 		})
 	}
 }
+
+// Tests that makeCurrent opens the parent state for live pruning, since the
+// state of the block is written with it.
+func TestMakeCurrentPrunableState(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	parent := types.NewBlockWithHeader(&types.Header{Number: big.NewInt(7), Root: common.HexToHash("0x1")})
+	chain := mocks.NewMockBlockChain(ctrl)
+	chain.EXPECT().PrunableStateAt(parent.Root(), parent.NumberU64()).Return(nil, errors.New("stop"))
+
+	w := &worker{config: params.TestChainConfig, chain: chain}
+	if err := w.makeCurrent(parent, &types.Header{Number: big.NewInt(8)}); err == nil {
+		t.Fatal("makeCurrent succeeded without a state")
+	}
+}
