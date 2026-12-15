@@ -202,8 +202,14 @@ func (t *SecureTrie) HashExt() common.ExtHash {
 	return t.trie.HashExt()
 }
 
+// Copy returns a copy of the trie. The copy keeps its own pruning marks, so
+// that the nodes its changes make obsolete are not marked in the original.
 func (t *SecureTrie) Copy() *SecureTrie {
 	cpy := *t
+	cpy.trie.pruningMarksCache = make(map[common.ExtHash]uint64, len(t.trie.pruningMarksCache))
+	for hash, number := range t.trie.pruningMarksCache {
+		cpy.trie.pruningMarksCache[hash] = number
+	}
 	return &cpy
 }
 

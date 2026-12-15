@@ -149,3 +149,33 @@ func TestSecureTrieConcurrency(t *testing.T) {
 	// Wait for all threads to finish
 	pend.Wait()
 }
+
+// Tests that a copy of a trie keeps its own pruning marks, so that the changes
+// made to the copy, such as those of a reverted transaction bundle, do not mark
+// the nodes the original still uses.
+func TestSecureTrieCopyPruningMarks(t *testing.T) {
+	dbm := database.NewMemoryDBManager()
+	dbm.WritePruningEnabled()
+	db := NewDatabase(dbm)
+
+	trie, _ := NewSecureTrie(common.Hash{}, db, nil)
+	for i := range byte(16) {
+		trie.Update([]byte{i}, []byte{i})
+	}
+	root, _ := trie.Commit(nil)
+
+	orig, err := NewSecureTrie(root, db, &TrieOpts{PruningBlockNumber: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpy := orig.Copy()
+	cpy.Update([]byte{0}, []byte("changed"))
+	cpy.Hash()
+
+	if len(cpy.trie.pruningMarksCache) == 0 {
+		t.Fatal("the change to the copy marked no node")
+	}
+	if n := len(orig.trie.pruningMarksCache); n != 0 {
+		t.Fatalf("the change to the copy marked %d nodes in the original", n)
+	}
+}
