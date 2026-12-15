@@ -352,7 +352,9 @@ func (self *worker) update() {
 
 // makeCurrent creates a new environment for the current cycle.
 func (self *worker) makeCurrent(parent *types.Block, header *types.Header) error {
-	stateDB, err := self.chain.StateAt(parent.Root())
+	// The state is written with the block, so with live pruning it marks the
+	// trie nodes the block makes obsolete, as in inserting a block.
+	stateDB, err := self.chain.PrunableStateAt(parent.Root(), parent.NumberU64())
 	if err != nil {
 		return err
 	}
