@@ -27,6 +27,7 @@ import (
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/log"
+	"github.com/kaiachain/kaia/storage/database/ancient"
 	"github.com/pkg/errors"
 )
 
@@ -44,6 +45,14 @@ type DBManager interface {
 	Stat(string) (string, error)
 	Compact([]byte, []byte) error
 	CompactDir(dir string, start, limit []byte) error
+	CompactTable(id TableID, start, limit []byte) error
+
+	// FreezerDir returns the directory of the freezer name under the ancient
+	// root, or an error if the database cannot hold freezers.
+	FreezerDir(name string) (string, error)
+	// OpenFreezer opens, or creates unless readonly, the freezer at dir with
+	// the given tables. The caller closes it, before the database.
+	OpenFreezer(dir string, readonly bool, tables map[string]ancient.TableConfig) (*ancient.Freezer, error)
 }
 
 type DBEntryType uint8
@@ -187,6 +196,10 @@ type DBConfig struct {
 
 	// DynamoDB related configurations
 	DynamoDBConfig *DynamoDBConfig
+
+	// AncientDir is the root of the freezers; a relative path is resolved
+	// against Dir. Default: <Dir>/ancient.
+	AncientDir string
 }
 
 const dbMetricPrefix = "klay/db/chaindata/"

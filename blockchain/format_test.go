@@ -53,7 +53,14 @@ func TestDiskFormat(t *testing.T) {
 	cdb.writeCanonicalHash(block.Hash(), n)
 	cdb.writeBody(block.Hash(), n, block.Body())
 	cdb.writeReceipts(block.Hash(), n, rs)
-	cdb.writeTd(block.Hash(), n, big.NewInt(77))
+	// the total blockscore is derived; an older version stored it
+	writeTable(db, database.TotalBlockScores, numHashKey(n, block.Hash()), encodeRLP(big.NewInt(77)))
+	// the receipts of the next block in the smallest form this version writes
+	next := types.NewBlockWithHeader(&types.Header{Number: new(big.Int).SetUint64(n + 1)}).WithBody(types.Transactions{tx})
+	cdb.writeBlockReceipts(next, types.Receipts{{Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), GasUsed: 21000, Logs: []*types.Log{}}})
+	writeTable(db, database.ChainFreezerDir, nil, []byte("ancient/chain"))
+	writeTable(db, database.FrozenCompacted, nil, numberKey(n))
+	writeTable(db, database.SlimTxLookups, nil, []byte{0})
 	batch := cdb.NewSenderTxHashToTxHashBatch()
 	cdb.PutSenderTxHashToTxHashToBatch(batch, h1, h2)
 	require.NoError(t, batch.Write())

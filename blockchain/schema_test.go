@@ -123,6 +123,9 @@ func TestChainDB_TxLookupEntry(t *testing.T) {
 		header := &types.Header{Number: big.NewInt(int64(schemaNum1))}
 		block := types.NewBlockWithHeader(header)
 		block = block.WithBody(body.Transactions)
+		// An entry names the block by number, so the canonical block resolves it.
+		cdb.writeBlock(block)
+		cdb.writeCanonicalHash(block.Hash(), block.NumberU64())
 
 		cdb.writeTxLookupEntries(block)
 
@@ -324,21 +327,23 @@ func TestChainDB_Body(t *testing.T) {
 	}
 }
 
-// TestChainDB_Td tests read, write and delete operations of blockchain headers' total difficulty.
+// TestChainDB_Td tests that the total blockscore of a known block is the
+// blockscore of the genesis plus the number, and nil for an unknown block.
 func TestChainDB_Td(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlTrace)
 	for _, dbm := range schemaDBs {
 		cdb := NewChainDB(dbm)
-		assert.Nil(t, cdb.readTd(schemaHash1, schemaNum1))
+		genesis := &types.Header{Number: big.NewInt(0), BlockScore: big.NewInt(1)}
+		header := &types.Header{Number: new(big.Int).SetUint64(schemaNum1), BlockScore: big.NewInt(1), ParentHash: common.HexToHash("111")}
+		assert.Nil(t, cdb.readTd(header.Hash(), schemaNum1))
 
-		cdb.writeTd(schemaHash1, schemaNum1, big.NewInt(12345))
-		assert.Equal(t, big.NewInt(12345), cdb.readTd(schemaHash1, schemaNum1))
+		cdb.writeHeader(genesis)
+		cdb.writeCanonicalHash(genesis.Hash(), 0)
+		cdb.writeHeader(header)
+		assert.Equal(t, new(big.Int).SetUint64(1+schemaNum1), cdb.readTd(header.Hash(), schemaNum1))
 
-		cdb.writeTd(schemaHash1, schemaNum1, big.NewInt(54321))
-		assert.Equal(t, big.NewInt(54321), cdb.readTd(schemaHash1, schemaNum1))
-
-		cdb.deleteTd(schemaHash1, schemaNum1)
-		assert.Nil(t, cdb.readTd(schemaHash1, schemaNum1))
+		cdb.deleteHeader(header.Hash(), schemaNum1)
+		assert.Nil(t, cdb.readTd(header.Hash(), schemaNum1))
 	}
 }
 

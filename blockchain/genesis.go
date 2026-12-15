@@ -424,7 +424,6 @@ func (g *Genesis) Commit(baseStateRoot common.Hash, db database.Tables) (*types.
 	if block.Number().Sign() != 0 {
 		return nil, fmt.Errorf("can't commit genesis block with number > 0")
 	}
-	cdb.writeTd(block.Hash(), block.NumberU64(), g.BlockScore)
 	cdb.writeBlock(block)
 	cdb.writeReceipts(block.Hash(), block.NumberU64(), nil)
 	cdb.writeCanonicalHash(block.Hash(), block.NumberU64())

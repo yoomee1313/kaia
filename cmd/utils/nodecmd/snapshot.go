@@ -33,6 +33,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/cmd/utils"
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/urfave/cli/v2"
 )
@@ -101,6 +102,7 @@ func getConfig(ctx *cli.Context) *database.DBConfig {
 		SingleDB:           ctx.Bool(utils.SingleDBFlag.Name),
 		NumStateTrieShards: ctx.Uint(utils.NumStateTrieShardsFlag.Name),
 		OpenFilesLimit:     database.GetOpenFilesLimit(),
+		AncientDir:         ctx.String(utils.AncientDirFlag.Name),
 
 		LevelDBCacheSize:    ctx.Int(utils.LevelDBCacheSizeFlag.Name),
 		LevelDBCompression:  database.LevelDBCompressionType(ctx.Int(utils.LevelDBCompressionTypeFlag.Name)),
@@ -145,6 +147,7 @@ func parseRoot(input string) (common.Hash, error) {
 func verifyState(ctx *cli.Context) error {
 	stack := MakeFullNode(ctx)
 	db := stack.OpenDatabase(getConfig(ctx))
+	openReadOnlyFreezer(db)
 	cdb := blockchain.NewChainDB(db)
 	head := cdb.ReadHeadBlockHash()
 	if head == (common.Hash{}) {
@@ -184,6 +187,7 @@ func traceTrie(ctx *cli.Context) error {
 
 	stack := MakeFullNode(ctx)
 	dbm := stack.OpenDatabase(getConfig(ctx))
+	openReadOnlyFreezer(dbm)
 	cdb := blockchain.NewChainDB(dbm)
 	head := cdb.ReadHeadBlockHash()
 	if head == (common.Hash{}) {
@@ -283,6 +287,7 @@ func doTraceTrie(states *state.Manager, root common.Hash) (resultErr error) {
 func iterateTrie(ctx *cli.Context) error {
 	stack := MakeFullNode(ctx)
 	dbm := stack.OpenDatabase(getConfig(ctx))
+	openReadOnlyFreezer(dbm)
 
 	logger.Info("TrieDB Iterator Start", "node count : all node count, nil node count : key or value is nil node count")
 	cnt, nilCnt := uint64(0), uint64(0)
@@ -303,4 +308,11 @@ func iterateTrie(ctx *cli.Context) error {
 	}
 	logger.Info("TrieDB Iterator finished", "total node count", cnt, "nil node count", nilCnt)
 	return nil
+}
+
+// openReadOnlyFreezer opens the chain freezer of db for reads.
+func openReadOnlyFreezer(db database.DBManager) {
+	if err := blockchain.OpenFreezer(db, blockchain.FreezerConfig{ReadOnly: true}); err != nil {
+		log.Fatalf("Failed to open block freezer: %v", err)
+	}
 }

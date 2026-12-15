@@ -756,7 +756,7 @@ func (db *Database) Cap(limit common.StorageSize) error {
 		writePreimages(db.tables.preimages, 0, db.preimages)
 		numPreimages = len(db.preimages)
 	}
-	writePruningMarks(db.tables.pruningMarks, db.pruningMarks)
+	db.writeMarks(db.pruningMarks)
 	numPruningMarks := len(db.pruningMarks)
 
 	// Keep committing nodes from the flush-list until we're below allowance
@@ -901,7 +901,7 @@ func (db *Database) Commit(root common.Hash, report bool, blockNum uint64) error
 
 	commitStart := time.Now()
 	writePreimages(db.tables.preimages, 0, db.preimages)
-	writePruningMarks(db.tables.pruningMarks, db.pruningMarks)
+	db.writeMarks(db.pruningMarks)
 	numPreimages := len(db.preimages)
 	numPruningMarks := len(db.pruningMarks)
 

@@ -301,7 +301,6 @@ func makeChainForBench(cdb *ChainDB, full bool, count uint64) {
 
 		cdb.writeHeader(header)
 		cdb.writeCanonicalHash(hash, n)
-		cdb.writeTd(hash, n, big.NewInt(int64(n+1)))
 
 		if full || n == 0 {
 			cdb.writeHeadBlockHash(hash)

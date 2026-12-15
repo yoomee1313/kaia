@@ -10,7 +10,8 @@ This package opens the database engines of a node and gives access to the data i
 |---|---|
 | `Table`, `NewTablesBatch`, `Attach`, `Replace`, `Truncate`, `RemoveLeftovers`, `TryCatchUpWithPrimary` | the `Tables` of the owners (below) |
 | `Close`, `GetDBConfig` | lifecycle and configuration |
-| `Stat`, `Compact`, `CompactDir` | engine maintenance |
+| `Stat`, `Compact`, `CompactDir`, `CompactTable` | engine maintenance |
+| `FreezerDir`, `OpenFreezer` | place and open a freezer of an owner (below) |
 | `StartDBMigration` | copy every directory to another `DBManager` (`db-migration start`) |
 
 The directories are:
@@ -26,6 +27,7 @@ The directories are:
 | `txlookup` | `TxLookUpEntryDB` |
 | `bridgeservice` | `bridgeServiceDB` |
 | `snapshot` | `SnapshotDB` |
+| `bal` | `BALDB` |
 
 ## Tables
 
@@ -68,6 +70,19 @@ go test ./<package of the test> -run TestDiskFormat -update
 
 The test of `datasync/chaindatafetcher` is in `datasync/chaindatafetcher/kafka`.
 
+## Freezers
+
+A freezer is an append-only file store where item `n` of a table is the item of number `n` (`ancient`). Its owner decides what goes into it and when; storage only places it.
+
+- `FreezerDir(name)`: `<AncientDir>/<name>`, where `DBConfig.AncientDir` defaults to `<Dir>/ancient`. It fails with `ErrFreezerUnsupported` for a single DB, `MemoryDB`, `DynamoDB` and a secondary RocksDB.
+- `OpenFreezer(dir, readonly, tables)`: opens it with the tables of the owner. The owner closes it, before the database.
+- `StartDBMigration` copies every freezer under the ancient root to `<Dir>/ancient` of the destination, and fails before copying if the destination cannot hold freezers.
+
+| Freezer | Owner | Holds |
+|---|---|---|
+| `chain` | `blockchain` | the canonical blocks below the freezer threshold: hashes, headers, bodies, receipts |
+| `pruning` | `storage/statedb` | the pruning marks, an item per flush of the trie database |
+
 ## Engines
 
 | Engine | File |
@@ -78,6 +93,7 @@ The test of `datasync/chaindatafetcher` is in `datasync/chaindatafetcher/kafka`.
 | BadgerDB | `badger_database.go` |
 | DynamoDB | `dynamodb.go` |
 | memory | `memory_database.go` |
+| freezer | `ancient/` |
 | sharded | `sharded_database.go`, the state trie directory split into shards |
 
 An engine is a `kvStore`: a `Database` plus stats, compaction, metrics and `Close`, which only the `DBManager` uses.

@@ -46,6 +46,7 @@ func TestDiskFormat(t *testing.T) {
 	writePruningMarks(sdb.tables.pruningMarks, []PruningMark{{Number: n, Hash: ext}})
 	sdb.WriteLastPrunedBlockNumber(n)
 	NewProofDB(db).WriteMerkleProof(h1.Bytes(), []byte{0xc0})
+	require.NoError(t, db.Table(database.PruningMarkDir).Put(nil, []byte("ancient/pruning")))
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

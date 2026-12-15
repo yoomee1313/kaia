@@ -69,10 +69,25 @@ func (c *ChainDB) deleteCanonicalHash(number uint64) {
 // part of the key: nil for a table that holds one value. A failed write stops
 // the node.
 
-// readTable returns the value under key in table id. ok is false if there is none.
+// readTable returns the value under key in table id. ok is false if there is
+// none. A frozen block is read from the chain freezer.
 func readTable(db database.Tables, id database.TableID, key []byte) ([]byte, bool) {
 	v, err := db.Table(id).Get(key)
+	if err != nil {
+		if v = readFrozen(db, id, key); v != nil {
+			return v, true
+		}
+	}
 	return v, err == nil
+}
+
+// hasTable reports whether table id has a value under key, in the key-value
+// store or the chain freezer.
+func hasTable(db database.Tables, id database.TableID, key []byte) bool {
+	if ok, err := db.Table(id).Has(key); ok && err == nil {
+		return true
+	}
+	return readFrozen(db, id, key) != nil
 }
 
 // writeTable stores value under key in table id.
@@ -176,8 +191,7 @@ func (c *ChainDB) hasHeader(hash common.Hash, number uint64) bool {
 	if c.cache.header.has(hash) {
 		return true
 	}
-	ok, err := c.db.Table(database.Headers).Has(numHashKey(number, hash))
-	return ok && err == nil
+	return hasTable(c.db, database.Headers, numHashKey(number, hash))
 }
 
 // readHeader retrieves the block header corresponding to the hash.
@@ -228,8 +242,7 @@ func (c *ChainDB) readHeaderNumber(hash common.Hash) *uint64 {
 // (Block)Body operations.
 // hasBody verifies the existence of a block body corresponding to the hash.
 func (c *ChainDB) hasBody(hash common.Hash, number uint64) bool {
-	ok, err := c.db.Table(database.Bodies).Has(numHashKey(number, hash))
-	return ok && err == nil
+	return hasTable(c.db, database.Bodies, numHashKey(number, hash))
 }
 
 // readBody retrieves the block body corresponding to the hash.
@@ -299,17 +312,23 @@ func (c *ChainDB) deleteBody(hash common.Hash, number uint64) {
 	c.cache.bodyRLP.remove(hash)
 }
 
-// TotalDifficulty operations.
-// readTd retrieves a block's total blockscore corresponding to the hash.
+// readTd returns the total blockscore of a known block, nil for an unknown
+// one. It is not stored: every block after the genesis has blockscore 1, so it
+// is the blockscore of the genesis plus the number.
 func (c *ChainDB) readTd(hash common.Hash, number uint64) *big.Int {
-	td, _ := c.cache.td.read(c.db, hash, database.TotalBlockScores, numHashKey(number, hash), decodeRLP[*big.Int])
-	return td
-}
-
-// writeTd stores the total blockscore of a block into the database.
-func (c *ChainDB) writeTd(hash common.Hash, number uint64, td *big.Int) {
-	writeTable(c.db, database.TotalBlockScores, numHashKey(number, hash), encodeRLP(td))
+	if n := c.readHeaderNumber(hash); n == nil || *n != number {
+		return nil
+	}
+	if td, ok := c.cache.td.get(hash); ok {
+		return td
+	}
+	genesis := c.readHeader(c.ReadCanonicalHash(0), 0)
+	if genesis == nil || genesis.BlockScore == nil {
+		return nil
+	}
+	td := new(big.Int).Add(genesis.BlockScore, new(big.Int).SetUint64(number))
 	c.cache.td.add(hash, td)
+	return td
 }
 
 // deleteTd removes all block total blockscore data associated with a hash.
@@ -335,8 +354,16 @@ func (c *ChainDB) readReceipt(txHash common.Hash) (*types.Receipt, common.Hash, 
 
 // readReceipts retrieves all the transaction receipts belonging to a block.
 func (c *ChainDB) readReceipts(blockHash common.Hash, number uint64) types.Receipts {
-	rs, _ := read(c.db, database.Receipts, numHashKey(number, blockHash), decodeReceipts)
-	return rs
+	data, ok := readTable(c.db, database.Receipts, numHashKey(number, blockHash))
+	if !ok {
+		return nil
+	}
+	receipts, err := decodeReceipts(data, blockHash, number, func() *types.Body { return c.readBody(blockHash, number) })
+	if err != nil {
+		logger.Error("Invalid receipt array RLP", "blockHash", blockHash, "err", err)
+		return nil
+	}
+	return receipts
 }
 
 func (c *ChainDB) readReceiptsByBlockHash(hash common.Hash) types.Receipts {
@@ -361,11 +388,26 @@ func (c *ChainDB) writeReceipts(hash common.Hash, number uint64, receipts types.
 
 // putReceipts writes the receipts of a block to w.
 func putReceipts(w database.KeyValueWriter, hash common.Hash, number uint64, rs types.Receipts) {
-	stored := make([]*types.ReceiptForStorage, len(rs))
-	for i, r := range rs {
-		stored[i] = (*types.ReceiptForStorage)(r)
+	if err := w.Put(numHashKey(number, hash), encodeStorageReceipts(rs)); err != nil {
+		logger.Crit("Failed to store block receipts", "err", err)
 	}
-	if err := w.Put(numHashKey(number, hash), encodeRLP(stored)); err != nil {
+}
+
+// writeBlockReceipts stores the receipts of a block like writeReceipts, in the
+// smallest format they can be restored from with the block, see
+// blockReceiptsItem.
+func (c *ChainDB) writeBlockReceipts(block *types.Block, receipts types.Receipts) {
+	c.cache.blockReceipts.add(block.Hash(), receipts)
+	for _, receipt := range receipts {
+		c.cache.txReceipt.add(receipt.TxHash, receipt)
+	}
+	putBlockReceipts(c.db.Table(database.Receipts), block, receipts)
+}
+
+// putBlockReceipts writes the receipts of a block to w like writeBlockReceipts.
+func putBlockReceipts(w database.KeyValueWriter, block *types.Block, receipts types.Receipts) {
+	item := blockReceiptsItem(block.Hash(), block.NumberU64(), block.Transactions(), receipts)
+	if err := w.Put(numHashKey(block.NumberU64(), block.Hash()), item); err != nil {
 		logger.Crit("Failed to store block receipts", "err", err)
 	}
 }
@@ -552,11 +594,11 @@ func (c *ChainDB) findCommonAncestor(a, b *types.Header) *types.Header {
 // readTxLookupEntry retrieves the positional metadata associated with a transaction
 // hash to allow retrieving the transaction or receipt by hash.
 func (c *ChainDB) readTxLookupEntry(hash common.Hash) (common.Hash, uint64, uint64) {
-	entry, ok := read(c.db, database.TxLookups, hash.Bytes(), decodeRLP[*txLookupEntry])
+	data, ok := readTable(c.db, database.TxLookups, hash.Bytes())
 	if !ok {
 		return common.Hash{}, 0, 0
 	}
-	return entry.BlockHash, entry.BlockIndex, entry.Index
+	return c.decodeTxLookupEntry(hash, data)
 }
 
 // writeTxLookupEntries stores a positional metadata for every transaction from
@@ -589,7 +631,7 @@ func putTxLookupEntries(w database.KeyValueWriter, block *types.Block, written f
 			BlockIndex: block.NumberU64(),
 			Index:      uint64(i),
 		}
-		if err := w.Put(tx.Hash().Bytes(), encodeRLP(entry)); err != nil {
+		if err := w.Put(tx.Hash().Bytes(), encodeTxLookupEntry(block, i)); err != nil {
 			logger.Crit("Failed to store transaction lookup entry", "err", err)
 		}
 		if written != nil {
@@ -739,18 +781,6 @@ func decodeUint64BE(b []byte) (uint64, error) {
 		return 0, errValueLength
 	}
 	return binary.BigEndian.Uint64(b), nil
-}
-
-func decodeReceipts(b []byte) (types.Receipts, error) {
-	stored, err := decodeRLP[[]*types.ReceiptForStorage](b)
-	if err != nil {
-		return nil, err
-	}
-	receipts := make(types.Receipts, len(stored))
-	for i, r := range stored {
-		receipts[i] = (*types.Receipt)(r)
-	}
-	return receipts, nil
 }
 
 func decodeRLP[V any](b []byte) (V, error) {

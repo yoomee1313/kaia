@@ -19,13 +19,19 @@
 package blockchain
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/vm"
+	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/consensus/faker"
+	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Tests a sethead for a short canonical chain where a recent block was already
@@ -317,4 +323,78 @@ func testSetHeadEarlyExit(t *testing.T, tt *rewindTest) {
 
 	trieDB.WriteLastPrunedBlockNumber(tt.setheadBlock - 1)
 	assert.Nil(t, chain.SetHead(tt.setheadBlock))
+}
+
+// newFrozenTestDB returns a LevelDB chain database whose freezer keeps the
+// last threshold blocks in the key-value store.
+func newFrozenTestDB(t *testing.T, threshold uint64) database.DBManager {
+	db := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB, NumStateTrieShards: 1})
+	t.Cleanup(db.Close)
+	require.NoError(t, OpenFreezer(db, FreezerConfig{Enable: true, Threshold: threshold}))
+	return db
+}
+
+// TestSetHeadBelowFreezerToFindState checks that a rewind that has to go below
+// the frozen blocks to find a block with state truncates the freezer down to
+// the block with state.
+func TestSetHeadBelowFreezerToFindState(t *testing.T) {
+	var (
+		key, _  = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		address = crypto.PubkeyToAddress(key.PublicKey)
+		gspec   = &Genesis{Config: params.TestChainConfig, Alloc: GenesisAlloc{address: {Balance: big.NewInt(1000000000)}}}
+		signer  = types.LatestSignerForChainID(gspec.Config.ChainID)
+		db      = newFrozenTestDB(t, 4)
+	)
+	genesis := gspec.MustCommit(db)
+	chain, err := NewBlockChain(db, nil, gspec.Config, faker.NewFullFaker(), vm.Config{})
+	require.NoError(t, err)
+	defer chain.Stop()
+	chain.Config().Istanbul = params.GetDefaultIstanbulConfig()
+
+	// Every block changes the state, and only blocks up to 2 keep their state.
+	blocks, _ := GenerateChain(gspec.Config, genesis, faker.NewFaker(), db, 8, func(i int, b *BlockGen) {
+		tx, err := types.SignTx(types.NewTransaction(b.TxNonce(address), common.Address{byte(i + 1)}, big.NewInt(1), params.TxGas, nil, nil), signer, key)
+		require.NoError(t, err)
+		b.AddTx(tx)
+	})
+	_, err = chain.InsertChain(blocks)
+	require.NoError(t, err)
+	trieDB := statedb.NewDatabase(db)
+	for _, b := range blocks[2:] {
+		sdb, err := chain.StateAt(b.Header())
+		require.NoError(t, err)
+		chain.States().ReleaseState(sdb, b.Root())
+		trieDB.DeleteTrieNode(b.Root().ExtendZero())
+	}
+
+	require.NoError(t, TriggerFreeze(db))
+	require.Equal(t, uint64(5), FrozenBlocks(db)) // blocks [0, 4] are frozen
+	require.NoError(t, chain.SetHead(5))
+	assert.Equal(t, uint64(2), chain.CurrentBlock().NumberU64())
+	assert.Equal(t, uint64(2), chain.CurrentHeader().Number.Uint64())
+	assert.Equal(t, uint64(3), FrozenBlocks(db))
+}
+
+// TestSetHeadBelowFreezer checks that SetHead truncates the freezer when it
+// rewinds below the frozen blocks, and leaves it alone otherwise.
+func TestSetHeadBelowFreezer(t *testing.T) {
+	db := newFrozenTestDB(t, 4)
+	genesis := new(Genesis).MustCommit(db)
+	chain, err := NewBlockChain(db, nil, params.TestChainConfig, faker.NewFullFaker(), vm.Config{})
+	require.NoError(t, err)
+	defer chain.Stop()
+	chain.Config().Istanbul = params.GetDefaultIstanbulConfig()
+
+	blocks, _ := GenerateChain(params.TestChainConfig, genesis, faker.NewFaker(), db, 8, func(i int, b *BlockGen) {})
+	_, err = chain.InsertChain(blocks)
+	require.NoError(t, err)
+
+	require.NoError(t, TriggerFreeze(db))
+	require.Equal(t, uint64(5), FrozenBlocks(db)) // blocks [0, 4] are frozen
+	require.NoError(t, chain.SetHead(6))
+	assert.Equal(t, uint64(5), FrozenBlocks(db))
+
+	require.NoError(t, chain.SetHead(3))
+	assert.Equal(t, uint64(3), chain.CurrentBlock().NumberU64())
+	assert.Equal(t, uint64(4), FrozenBlocks(db))
 }

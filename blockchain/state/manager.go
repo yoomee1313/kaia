@@ -738,13 +738,11 @@ func (m *Manager) pruneLoop() {
 				limit := num - m.cfg.LivePruningRetention // Prune [1, latest - retention]
 
 				startTime := time.Now()
-				marks := m.sdb.TrieDB().ReadPruningMarks(startNum, limit+1)
-				m.sdb.TrieDB().PruneTrieNodes(marks)
-				m.sdb.TrieDB().DeletePruningMarks(marks)
+				count := m.sdb.TrieDB().PruneMarkedTrieNodes(startNum, limit+1, nil)
 				m.sdb.TrieDB().WriteLastPrunedBlockNumber(limit)
 
 				logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
-					"count", len(marks), "elapsed", time.Since(startTime))
+					"count", count, "elapsed", time.Since(startTime))
 
 				startNum = limit + 1
 			case <-m.quit:

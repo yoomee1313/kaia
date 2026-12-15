@@ -31,6 +31,7 @@ Source Files
   - interface.go             : Database, Batch and the engine interface kvStore
   - schema.go                : TableID and the row of every table
   - db_migration.go          : copying every directory to another DBManager
+  - freezer.go               : placing and opening the freezers of the owners, and copying them in a DB migration
   - leveldb_database.go, pebbledb_database.go, rocksdb_database.go, badger_database.go,
     dynamodb.go, memory_database.go, sharded_database.go : the engines
 */

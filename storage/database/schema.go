@@ -89,6 +89,7 @@ const (
 	MigratingCodes
 	MigratingLegacyCodes
 	MigratingPreimages
+	PruningMarkDir
 
 	Headers
 	CanonicalHashes
@@ -108,6 +109,9 @@ const (
 	DatabaseVersion
 	ChainConfigs
 	BadBlocks
+	ChainFreezerDir
+	FrozenCompacted
+	SlimTxLookups
 
 	BALs
 	BALReads
@@ -183,6 +187,7 @@ var tables = [tableIDSize]table{
 	MigratingCodes:       {"contract code (migrating)", "storage/statedb", StateTrieMigrationDB, "c", ""},
 	MigratingLegacyCodes: {"contract code, legacy key (migrating)", "storage/statedb", StateTrieMigrationDB, "", ""},
 	MigratingPreimages:   {"preimage (migrating)", "storage/statedb", StateTrieMigrationDB, "secure-key-", ""},
+	PruningMarkDir:       {"pruning mark freezer directory", "storage/statedb", MiscDB, "PruningMarkDir", ""},
 
 	Headers:                 {"header", "blockchain", headerDB, "h", ""},
 	CanonicalHashes:         {"canonical hash", "blockchain", headerDB, "h", "n"},
@@ -202,6 +207,9 @@ var tables = [tableIDSize]table{
 	DatabaseVersion:         {"database version", "blockchain", MiscDB, "DatabaseVersion", ""},
 	ChainConfigs:            {"chain config", "blockchain", MiscDB, "klay-config-", ""},
 	BadBlocks:               {"bad blocks", "blockchain", MiscDB, "InvalidBlock", ""},
+	ChainFreezerDir:         {"chain freezer directory", "blockchain", MiscDB, "AncientDir", ""},
+	FrozenCompacted:         {"first frozen block not compacted", "blockchain", MiscDB, "FrozenCompacted", ""},
+	SlimTxLookups:           {"tx lookups slimmed up to", "blockchain", MiscDB, "SlimTxLookups", ""},
 
 	BALs:     {"block access list", "blockchain/state", BALDB, "j", ""},
 	BALReads: {"block access list reads", "blockchain/state", BALDB, "J", ""},
