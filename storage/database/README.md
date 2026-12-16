@@ -43,7 +43,7 @@ A table is one type of stored data. An owner names it by its `TableID` and gives
 - `NewTablesBatch(ids...)`: one batch that writes several tables of one directory at once.
 - `Attach(key, init)`: a value kept with the database, made on the first call. Owners keep their caches in it, so that every user of one database shares them. A value with a `Close` method is closed with the database.
 - `Replace(olds, news)`, `Truncate(ids...)`: swap in or drop the state trie migration directory, for `storage/statedb`.
-- `RemoveLeftovers()`: remove the directory a `Replace` or `Truncate` left when the database was closed before removing it, called by `blockchain/state` as the node starts outside a migration.
+- `RemoveLeftovers()`: remove the directory a `Replace` or `Truncate` left when the database was closed before removing it, called by `storage/statedb` as the node starts outside a migration.
 - `TryCatchUpWithPrimary()`: catch up with the primary database, for a secondary one.
 
 An empty value reads as no value, as it always did for these keys, except in `BloomBits`: the bloom bits of a bit set in no block compress to nothing.

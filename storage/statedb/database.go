@@ -351,6 +351,12 @@ func getTrieNodeCacheSizeMiB() int {
 	}
 }
 
+// Unshared returns a new trie database on the same disk database that shares
+// nothing with db: it starts with no trie node in memory and no trie node cache.
+func (db *Database) Unshared() *Database {
+	return NewDatabase(db.diskDB)
+}
+
 // Isolated returns a new trie database on the same disk database that shares
 // only the trie node cache, so that what is written to it stays out of db.
 func (db *Database) Isolated() *Database {

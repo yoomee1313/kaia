@@ -44,7 +44,7 @@ func TestDiskFormat(t *testing.T) {
 	writeJournal(tb.journal, []byte("journal"))
 	writeGenerator(tb.generator, []byte("generator"))
 	writeDisabled(tb.disabled)
-	WriteRecoveryNumber(db, n)
+	New(db, nil, 0).SetRecoveryNumber(n)
 	db.Close()
 
 	got, want, err := database.CheckDiskFormatForTest(dir, "testdata/disk-format.txt", *updateDiskFormat)

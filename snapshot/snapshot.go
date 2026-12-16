@@ -175,7 +175,17 @@ type Tree struct {
 	onFlatten func() // Hook invoked when the bottom most diff layers are flattened
 }
 
-// New attempts to load an already existing snapshot from a persistent key-value
+// New returns the snapshot on diskdb, with no layer until Load loads them.
+func New(diskdb database.Tables, triedb *statedb.Database, cache int) *Tree {
+	return &Tree{
+		diskdb: diskdb,
+		triedb: triedb,
+		cache:  cache,
+		layers: make(map[common.Hash]snapshot),
+	}
+}
+
+// Load attempts to load an already existing snapshot from a persistent key-value
 // store (with a number of memory layers from a journal), ensuring that the head
 // of the snapshot matches the expected one.
 //
@@ -190,37 +200,30 @@ type Tree struct {
 //     This case happens when the snapshot is 'ahead' of the state trie.
 //   - otherwise, the entire snapshot is considered invalid and will be recreated on
 //     a background thread.
-func New(diskdb database.Tables, triedb *statedb.Database, cache int, root common.Hash, async bool, rebuild bool, recovery bool) (*Tree, error) {
-	// Create a new, empty snapshot tree
-	snap := &Tree{
-		diskdb: diskdb,
-		triedb: triedb,
-		cache:  cache,
-		layers: make(map[common.Hash]snapshot),
-	}
+func (t *Tree) Load(root common.Hash, async bool, rebuild bool, recovery bool) error {
 	if !async {
-		defer snap.waitBuild()
+		defer t.waitBuild()
 	}
 	// Attempt to load a previously persisted snapshot and rebuild one if failed
-	head, disabled, err := loadSnapshot(diskdb, triedb, cache, root, recovery)
+	head, disabled, err := loadSnapshot(t.diskdb, t.triedb, t.cache, root, recovery)
 	if disabled {
 		logger.Warn("Snapshot maintenance disabled (syncing)")
-		return snap, nil
+		return nil
 	}
 	if err != nil {
 		if rebuild {
 			logger.Warn("Failed to load snapshot, regenerating", "err", err)
-			snap.Rebuild(root)
-			return snap, nil
+			t.Rebuild(root)
+			return nil
 		}
-		return nil, err // Bail out the error, don't rebuild automatically.
+		return err // Bail out the error, don't rebuild automatically.
 	}
 	// Existing snapshot loaded, seed all the layers
 	for head != nil {
-		snap.layers[head.Root()] = head
+		t.layers[head.Root()] = head
 		head = head.Parent()
 	}
-	return snap, nil
+	return nil
 }
 
 // waitBuild blocks until the snapshot finishes rebuilding. This method is meant

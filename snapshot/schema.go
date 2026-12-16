@@ -129,20 +129,20 @@ func writeRecoveryNumber(w database.KeyValueWriter, number uint64) {
 }
 func deleteRecoveryNumber(w database.KeyValueWriter) { del(w, nil, "snapshot recovery number") }
 
-// ReadRoot returns the root of the block whose state is in the persisted
-// snapshot, or the zero hash if there is none.
-func ReadRoot(db database.Tables) common.Hash { return readRoot(db.Table(database.SnapshotRoot)) }
+// PersistedRoot returns the root of the block whose state is in the
+// persisted snapshot, or the zero hash if there is none.
+func (t *Tree) PersistedRoot() common.Hash { return readRoot(t.diskdb.Table(database.SnapshotRoot)) }
 
-// ReadRecoveryNumber returns the block number of the last persisted snapshot
+// RecoveryNumber returns the block number of the last persisted snapshot
 // layer, or nil if there is none.
-func ReadRecoveryNumber(db database.Tables) *uint64 {
-	return readRecoveryNumber(db.Table(database.SnapshotRecovery))
+func (t *Tree) RecoveryNumber() *uint64 {
+	return readRecoveryNumber(t.diskdb.Table(database.SnapshotRecovery))
 }
 
-// WriteRecoveryNumber stores the block number of the last persisted snapshot
+// SetRecoveryNumber stores the block number of the last persisted snapshot
 // layer.
-func WriteRecoveryNumber(db database.Tables, number uint64) {
-	writeRecoveryNumber(db.Table(database.SnapshotRecovery), number)
+func (t *Tree) SetRecoveryNumber(number uint64) {
+	writeRecoveryNumber(t.diskdb.Table(database.SnapshotRecovery), number)
 }
 
 // Batch writes the snapshot tables at once.

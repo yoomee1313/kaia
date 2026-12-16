@@ -86,11 +86,11 @@ func TestSchema_Batch(t *testing.T) {
 	batch.WriteStorageSnapshot(acc, slot, []byte{2})
 	batch.writeSnapshotRoot(root)
 	batch.writeSnapshotDisabled()
-	assert.Equal(t, common.Hash{}, ReadRoot(dbm), "not written before Write")
+	assert.Equal(t, common.Hash{}, New(dbm, nil, 0).PersistedRoot(), "not written before Write")
 	require.NoError(t, batch.Write())
 
 	assert.Equal(t, []byte{1}, readAccountSnapshot(tb.accounts, acc))
 	assert.Equal(t, []byte{2}, readStorageSnapshot(tb.storages, acc, slot))
-	assert.Equal(t, root, ReadRoot(dbm))
+	assert.Equal(t, root, New(dbm, nil, 0).PersistedRoot())
 	assert.True(t, readDisabled(tb.disabled))
 }

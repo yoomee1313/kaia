@@ -65,10 +65,9 @@ type ManagerConfig struct {
 // which states are written to disk, and when the states leaving memory are
 // dropped and the nodes they made obsolete are pruned.
 type Manager struct {
-	db     database.Tables
 	cfg    ManagerConfig
 	trieDB *statedb.Database
-	snaps  *snapshot.Tree
+	snaps  *snapshot.Tree // nil if the snapshot is disabled; its layers are loaded by OpenSnapshots
 
 	triegc  *prque.Prque // the roots in memory, by block number
 	chGC    chan gcRoot
@@ -101,13 +100,15 @@ func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 		trieDB = statedb.NewDatabaseWithNewCache(db, cfg.TrieNodeCacheConfig)
 	}
 	m := &Manager{
-		db:      db,
 		cfg:     cfg,
 		trieDB:  trieDB,
 		triegc:  prque.New(),
 		chGC:    make(chan gcRoot, 2048), // downloader.maxResultsProcess
 		chPrune: make(chan uint64, 2048), // downloader.maxResultsProcess
 		quit:    make(chan struct{}),
+	}
+	if cfg.SnapshotCacheSize > 0 {
+		m.snaps = snapshot.New(db, trieDB, cfg.SnapshotCacheSize)
 	}
 	return m
 }
@@ -438,18 +439,20 @@ func (m *Manager) Preimage(hash common.Hash) []byte {
 // opening the snapshot written to disk for the state of head without
 // regenerating it.
 func (m *Manager) VerifySnapshot(head, root common.Hash) error {
-	snaps, err := snapshot.New(m.db, m.trieDB, m.cfg.SnapshotCacheSize, head, false, false, false)
-	if err != nil {
+	if m.snaps == nil {
+		return errNoSnapshot
+	}
+	if err := m.snaps.Load(head, false, false, false); err != nil {
 		logger.Error("Failed to open snapshot tree", "err", err)
 		return err
 	}
-	return snaps.Verify(root)
+	return m.snaps.Verify(root)
 }
 
 // OpenSnapshots loads the snapshot of the head state, regenerating it if
 // loading fails, unless the snapshot is disabled.
 func (m *Manager) OpenSnapshots(head *types.Header) {
-	if m.cfg.SnapshotCacheSize <= 0 {
+	if m.snaps == nil {
 		return
 	}
 	// If the chain was rewound past the snapshot persistent layer (causing a
@@ -457,11 +460,11 @@ func (m *Manager) OpenSnapshots(head *types.Header) {
 	// recovery mode and in that case, don't invalidate the snapshot on a head
 	// mismatch.
 	var recover bool
-	if layer := snapshot.ReadRecoveryNumber(m.db); layer != nil && *layer > head.Number.Uint64() {
+	if layer := m.snaps.RecoveryNumber(); layer != nil && *layer > head.Number.Uint64() {
 		logger.Warn("Enabling snapshot recovery", "chainhead", head.Number.Uint64(), "diskbase", *layer)
 		recover = true
 	}
-	m.snaps, _ = snapshot.New(m.db, m.trieDB, m.cfg.SnapshotCacheSize, head.Root, m.cfg.SnapshotAsyncGen, true, recover)
+	m.snaps.Load(head.Root, m.cfg.SnapshotAsyncGen, true, recover)
 }
 
 // RebuildSnapshots drops the snapshot and regenerates it for root in the
@@ -960,18 +963,18 @@ func (m *Manager) Rewind(head *types.Header, beyond common.Hash, blockHeader fun
 // whose head state is missing must rewind past, or the zero hash if the
 // snapshot is disabled.
 func (m *Manager) SnapshotDiskRoot() common.Hash {
-	if m.cfg.SnapshotCacheSize <= 0 {
+	if m.snaps == nil {
 		return common.Hash{}
 	}
-	return snapshot.ReadRoot(m.db)
+	return m.snaps.PersistedRoot()
 }
 
 // SetSnapshotRecovery records that the chain was rewound below the snapshot
 // disk layer of block number, so the snapshot recovers instead of being
 // rebuilt.
 func (m *Manager) SetSnapshotRecovery(number uint64) {
-	if number != 0 {
-		snapshot.WriteRecoveryNumber(m.db, number)
+	if number != 0 && m.snaps != nil {
+		m.snaps.SetRecoveryNumber(number)
 	}
 }
 
@@ -1123,7 +1126,7 @@ func (m *Manager) endTask() {
 func (m *Manager) ResumeMigration(headerByNumber func(number uint64) *types.Header) {
 	number, ok := m.trieDB.MigrationStatus()
 	if !ok {
-		m.db.RemoveLeftovers()
+		m.trieDB.RemoveMigrationLeftovers()
 		return
 	}
 	header := headerByNumber(number)
@@ -1222,7 +1225,7 @@ func (m *Manager) migrateState(rootHash common.Hash, stop <-chan struct{}) (retu
 	start := time.Now()
 
 	srcState := m.trieDB
-	dstState := statedb.NewDatabase(m.db)
+	dstState := m.trieDB.Unshared()
 
 	// NOTE: lruCache is mandatory when state migration and block processing are executed simultaneously
 	lruCache, _ := lru.New(int(2 * units.Giga / common.HashLength)) // 2GB for 62,500,000 common.Hash key values

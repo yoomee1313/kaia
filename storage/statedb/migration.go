@@ -101,6 +101,12 @@ func (db *Database) StartMigration(blockNum uint64) error {
 	return nil
 }
 
+// RemoveMigrationLeftovers removes, in the background, the state trie directory
+// a migration left on disk when the node stopped before removing it.
+func (db *Database) RemoveMigrationLeftovers() {
+	db.diskDB.RemoveLeftovers()
+}
+
 // FinishMigration ends the state trie migration. If succeed, the migrating
 // tables replace the state tables; otherwise they are dropped. The channel
 // closes when the dropped data is removed.
