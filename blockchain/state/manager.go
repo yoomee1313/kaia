@@ -33,18 +33,11 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/mclock"
-	"github.com/kaiachain/kaia/common/prque"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
-	"github.com/rcrowley/go-metrics"
-)
-
-var (
-	trieDBNodesSizeBytesGauge = metrics.NewRegisteredGauge("klay/triedb/nodessizebytes", nil)
-	trieDBPreimagesSizeGauge  = metrics.NewRegisteredGauge("klay/triedb/preimagessizebytes", nil)
 )
 
 // ManagerConfig is how a Manager keeps the states.
@@ -61,17 +54,13 @@ type ManagerConfig struct {
 	SnapshotAsyncGen     bool                  // the snapshot is generated in the background
 }
 
-// Manager keeps the states of one chain: the trie database and the snapshot,
-// which states are written to disk, and when the states leaving memory are
-// dropped and the nodes they made obsolete are pruned.
+// Manager keeps the states of one chain: it opens them on the trie database
+// and the snapshot, and sets when the trie database writes them to disk and
+// deletes the trie nodes they made obsolete.
 type Manager struct {
 	cfg    ManagerConfig
 	trieDB *statedb.Database
 	snaps  *snapshot.Tree // nil if the snapshot is disabled; its layers are loaded by OpenSnapshots
-
-	triegc  *prque.Prque // the roots in memory, by block number
-	chGC    chan gcRoot
-	chPrune chan uint64
 
 	chainLock sync.Locker    // held while a migration finishes, so that no block is written meanwhile
 	quit      chan struct{}  // closed as the node stops
@@ -84,11 +73,6 @@ type Manager struct {
 	mig           migrationStatus // the progress of the last migration
 }
 
-type gcRoot struct {
-	root   common.Hash
-	number uint64
-}
-
 func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 	if cfg.TrieNodeCacheConfig == nil {
 		cfg.TrieNodeCacheConfig = statedb.GetEmptyTrieNodeCacheConfig()
@@ -99,13 +83,17 @@ func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 	} else {
 		trieDB = statedb.NewDatabaseWithNewCache(db, cfg.TrieNodeCacheConfig)
 	}
+	trieDB.SetRetention(statedb.RetentionConfig{
+		ArchiveMode:          cfg.ArchiveMode,
+		CacheSize:            cfg.CacheSize,
+		BlockInterval:        cfg.BlockInterval,
+		TriesInMemory:        cfg.TriesInMemory,
+		LivePruningRetention: cfg.LivePruningRetention,
+	})
 	m := &Manager{
-		cfg:     cfg,
-		trieDB:  trieDB,
-		triegc:  prque.New(),
-		chGC:    make(chan gcRoot, 2048), // downloader.maxResultsProcess
-		chPrune: make(chan uint64, 2048), // downloader.maxResultsProcess
-		quit:    make(chan struct{}),
+		cfg:    cfg,
+		trieDB: trieDB,
+		quit:   make(chan struct{}),
 	}
 	if cfg.SnapshotCacheSize > 0 {
 		m.snaps = snapshot.New(db, trieDB, cfg.SnapshotCacheSize)
@@ -475,20 +463,10 @@ func (m *Manager) RebuildSnapshots(root common.Hash) {
 	}
 }
 
-// Start starts dropping the states leaving memory, pruning, and saving the
-// trie node cache if configured.
+// Start starts keeping the states committed by Commit in the trie database.
 func (m *Manager) Start(chainLock sync.Locker) {
 	m.chainLock = chainLock
-	m.gcLoop()
-	m.pruneLoop()
-
-	if cfg := m.cfg.TrieNodeCacheConfig; cfg.DumpPeriodically() {
-		logger.Info("LocalCache is used for trie node cache, start saving cache to file periodically",
-			"dir", cfg.FastCacheFileDir, "period", cfg.FastCacheSavePeriod)
-		m.wg.Go(func() {
-			m.trieDB.SaveCachePeriodically(cfg, m.quit)
-		})
-	}
+	m.trieDB.Start()
 }
 
 // Stop stops the loops, journals the snapshot of head, and writes the state of
@@ -507,31 +485,20 @@ func (m *Manager) Stop(head, recent *types.Header) error {
 		}
 		m.snaps.Release()
 	}
-	if !m.cfg.ArchiveMode {
-		if recent == nil {
-			return errors.New("recent block not found")
-		}
-		number := head.Number.Uint64()
-		logger.Info("Writing cached state to disk", "block", recent.Number, "hash", recent.Hash(), "root", recent.Root)
-		if err := m.trieDB.Commit(recent.Root, true, number); err != nil {
-			logger.Error("Failed to commit recent state trie", "err", err)
-		}
-		if snapBase != (common.Hash{}) {
-			logger.Info("Writing snapshot state to disk", "root", snapBase)
-			if err := m.trieDB.Commit(snapBase, true, number); err != nil {
-				logger.Error("Failed to commit recent state trie", "err", err)
-			}
-		}
-		for !m.triegc.Empty() {
-			m.trieDB.Dereference(m.triegc.PopItem().(common.Hash))
-		}
-		if size, _, _ := m.trieDB.Size(); size != 0 {
-			logger.Error("Dangling trie nodes after full cleanup")
-		}
+	number := head.Number.Uint64()
+	if m.cfg.ArchiveMode {
+		m.trieDB.Stop(number)
+		return nil
 	}
-	if m.trieDB.TrieNodeCache() != nil {
-		_ = m.trieDB.TrieNodeCache().Close()
+	if recent == nil {
+		m.trieDB.Stop(number)
+		return errors.New("recent block not found")
 	}
+	logger.Info("Writing cached state to disk", "block", recent.Number, "hash", recent.Hash(), "root", recent.Root)
+	if snapBase != (common.Hash{}) {
+		logger.Info("Writing snapshot state to disk", "root", snapBase)
+	}
+	m.trieDB.Stop(number, recent.Root, snapBase)
 	return nil
 }
 
@@ -548,71 +515,21 @@ func (m *Manager) Commit(header *types.Header, sdb *StateDB, mustCommit bool) er
 		return err
 	}
 	m.updateSnapshots(sdb, root)
-	m.trieDB.UpdateMetricNodes()
-
-	if m.cfg.ArchiveMode {
-		if err := m.trieDB.Commit(root, false, number); err != nil {
-			return err
-		}
-		m.startPreparedMigration(number, root)
-		m.SetLastCommitted(header)
-
-		if m.livePruning() {
-			m.chPrune <- number
-		}
+	written, err := m.trieDB.CommitState(root, number, mustCommit || m.migrationPrepared())
+	if err != nil {
+		return err
+	}
+	if !written {
 		return nil
 	}
-
-	m.trieDB.ReferenceRoot(root) // metadata reference to keep trie alive
-
-	// If we exceeded our memory allowance, flush matured singleton nodes to disk
-	var (
-		nodesSize, _, preimagesSize = m.trieDB.Size()
-		nodesSizeLimit              = common.StorageSize(m.cfg.CacheSize) * 1024 * 1024
-	)
-	trieDBNodesSizeBytesGauge.Update(int64(nodesSize))
-	trieDBPreimagesSizeGauge.Update(int64(preimagesSize))
-
-	if nodesSize > nodesSizeLimit || preimagesSize > 4*1024*1024 {
-		// NOTE-Kaia Not to change the original behavior, error is not returned.
-		// Error should be returned if it is thought to be safe in the future.
-		if err := m.trieDB.Cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
-			logger.Error("Error from trieDB.Cap", "err", err, "limit", nodesSizeLimit-database.IdealBatchSize)
+	m.SetLastCommitted(header)
+	if m.startPreparedMigration(number, root) && !m.cfg.ArchiveMode {
+		// flush referenced trie nodes out to new stateTrieDB
+		if err := m.trieDB.Cap(0); err != nil {
+			logger.Error("Error from trieDB.Cap by state migration", "err", err)
 		}
 	}
-
-	if mustCommit || m.commitRequiredAt(number) {
-		if err := m.trieDB.Commit(header.Root, true, number); err != nil {
-			return err
-		}
-		logger.Trace("Committed the state trie into the disk", "blocknum", number)
-
-		if m.startPreparedMigration(number, root) {
-			// flush referenced trie nodes out to new stateTrieDB
-			if err := m.trieDB.Cap(0); err != nil {
-				logger.Error("Error from trieDB.Cap by state migration", "err", err)
-			}
-		}
-		m.SetLastCommitted(header)
-
-		if m.livePruning() {
-			m.chPrune <- number
-		}
-
-		if dm := m.trieDB.FlatTrie(); dm != nil {
-			if err := dm.CommitWrites(); err != nil {
-				return err
-			}
-			logger.Info("Committed domains manager changes into the disk", "blocknum", number)
-		}
-	}
-
-	m.chGC <- gcRoot{root, number}
 	return nil
-}
-
-func (m *Manager) commitRequiredAt(number uint64) bool {
-	return m.migrationPrepared() || number%uint64(m.cfg.BlockInterval) == 0
 }
 
 // updateSnapshots adds the changes sdb committed as root to the snapshot as a
@@ -653,110 +570,25 @@ func (m *Manager) WritePreimages(header *types.Header, sdb *StateDB) {
 	m.trieDB.WritePreimages(header.Number.Uint64(), sdb.preimages)
 }
 
-// EnablePruning writes the live pruning flag to the database if the chain at
-// head has not advanced yet. Once written, the flag stays.
-func (m *Manager) EnablePruning(head uint64) error {
-	if m.trieDB.ReadPruningEnabled() {
-		return nil
-	}
-	if head > 0 {
-		return errors.New("cannot enable live pruning after chain has advanced")
-	}
-	logger.Info("Writing live pruning flag to database")
-	m.trieDB.WritePruningEnabled()
-	return nil
-}
-
 // SetUpPruning enables the live pruning if the config enables it. The live
 // pruning runs according to the flag in the database, regardless of the config,
 // unless the retention is zero.
 func (m *Manager) SetUpPruning(head uint64) error {
 	if m.cfg.LivePruning {
-		if err := m.EnablePruning(head); err != nil {
+		if err := m.trieDB.EnablePruning(head); err != nil {
 			return err
 		}
 	}
 
-	if m.trieDB.ReadPruningEnabled() && m.cfg.LivePruningRetention != 0 {
+	switch {
+	case m.trieDB.LivePruning():
 		logger.Info("Live pruning is enabled", "retention", m.cfg.LivePruningRetention)
-	} else if !m.trieDB.ReadPruningEnabled() {
+	case !m.trieDB.ReadPruningEnabled():
 		logger.Info("Live pruning is disabled because flag not stored in database")
-	} else if m.cfg.LivePruningRetention == 0 {
+	default:
 		logger.Info("Live pruning is disabled because retention is set to zero")
 	}
 	return nil
-}
-
-// livePruning reports whether the nodes a state made obsolete are deleted.
-func (m *Manager) livePruning() bool {
-	return m.trieDB.ReadPruningEnabled() && m.cfg.LivePruningRetention != 0
-}
-
-// gcLoop drops from memory the states older than TriesInMemory blocks.
-func (m *Manager) gcLoop() {
-	m.wg.Go(func() {
-		for {
-			select {
-			case block := <-m.chGC:
-				m.triegc.Push(block.root, -int64(block.number))
-				logger.Trace("Push GC block", "blkNum", block.number, "hash", block.root.String())
-
-				blkNum := block.number
-				if blkNum <= m.cfg.TriesInMemory {
-					continue
-				}
-
-				// Garbage collect anything below our required write retention
-				chosen := blkNum - m.cfg.TriesInMemory
-				cnt := 0
-				for !m.triegc.Empty() {
-					root, number := m.triegc.Pop()
-					if uint64(-number) > chosen {
-						m.triegc.Push(root, number)
-						break
-					}
-					m.trieDB.Dereference(root.(common.Hash))
-					cnt++
-				}
-				logger.Debug("GC cached node", "currentBlk", blkNum, "chosenBlk", chosen, "deferenceCnt", cnt)
-			case <-m.quit:
-				return
-			}
-		}
-	})
-}
-
-// pruneLoop deletes the nodes in the pruning marks older than
-// LivePruningRetention blocks.
-func (m *Manager) pruneLoop() {
-	// ReadPruningMarks(1, limit) is very slow because it iterates over the most of MiscDB.
-	// ReadPruningMarks(start, limit) is much faster because it only iterates a small range.
-	startNum := uint64(1)
-
-	m.wg.Go(func() {
-		for {
-			select {
-			case num := <-m.chPrune:
-				if num <= m.cfg.LivePruningRetention {
-					continue
-				}
-				limit := num - m.cfg.LivePruningRetention // Prune [1, latest - retention]
-
-				startTime := time.Now()
-				marks := m.trieDB.ReadPruningMarks(startNum, limit+1)
-				m.trieDB.PruneTrieNodes(marks)
-				m.trieDB.DeletePruningMarks(marks)
-				m.trieDB.WriteLastPrunedBlockNumber(limit)
-
-				logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
-					"count", len(marks), "elapsed", time.Since(startTime))
-
-				startNum = limit + 1
-			case <-m.quit:
-				return
-			}
-		}
-	})
 }
 
 // SaveTrieNodeCacheToDisk saves the trie node cache to its file in the
@@ -799,7 +631,7 @@ func (m *Manager) open(header *types.Header, use stateUse) (*StateDB, error) {
 	root := header.Root
 	switch use {
 	case forProcess:
-		if m.livePruning() {
+		if m.trieDB.LivePruning() {
 			return openState(root, m.trieDB, m.snaps, &statedb.TrieOpts{PruningBlockNumber: header.Number.Uint64()})
 		}
 	case forPrefetch:

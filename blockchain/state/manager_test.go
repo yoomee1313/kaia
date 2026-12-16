@@ -35,18 +35,18 @@ func TestManager_SetUpPruning(t *testing.T) {
 
 	m := NewManager(db, ManagerConfig{LivePruning: true, LivePruningRetention: 1})
 	assert.Error(t, m.SetUpPruning(1))
-	assert.False(t, m.livePruning())
+	assert.False(t, m.trieDB.LivePruning())
 
 	assert.NoError(t, m.SetUpPruning(0))
-	assert.True(t, m.livePruning())
+	assert.True(t, m.trieDB.LivePruning())
 
 	m = NewManager(db, ManagerConfig{LivePruningRetention: 1})
 	assert.NoError(t, m.SetUpPruning(1))
-	assert.True(t, m.livePruning())
+	assert.True(t, m.trieDB.LivePruning())
 
 	m = NewManager(db, ManagerConfig{})
 	assert.NoError(t, m.SetUpPruning(1))
-	assert.False(t, m.livePruning(), "zero retention")
+	assert.False(t, m.trieDB.LivePruning(), "zero retention")
 }
 
 // TestManager_TrieNodesByPath checks that the trie nodes of a state are served

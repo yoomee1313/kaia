@@ -38,6 +38,7 @@ import (
 	headergov_impl "github.com/kaiachain/kaia/kaiax/gov/headergov/impl"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/urfave/cli/v2"
 )
 
@@ -209,7 +210,7 @@ func initGenesis(ctx *cli.Context) error {
 		if livePruning {
 			cdb := blockchain.NewChainDB(chainDB)
 			head := cdb.ReadBlockByHash(cdb.ReadHeadBlockHash()).NumberU64()
-			if err := state.NewManager(chainDB, state.ManagerConfig{}).EnablePruning(head); err != nil {
+			if err := statedb.NewDatabase(chainDB).EnablePruning(head); err != nil {
 				logger.Crit("Failed to enable the live pruning", "err", err)
 			}
 		}

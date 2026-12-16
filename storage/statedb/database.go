@@ -32,6 +32,7 @@ import (
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/lru"
+	"github.com/kaiachain/kaia/common/prque"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
@@ -117,6 +118,13 @@ type Database struct {
 	savingTrieNodeCacheTriggered bool                 // Whether saving trie node cache has been triggered or not
 
 	code codeCache // Contract codes read from disk and their sizes
+
+	retention RetentionConfig     // How the states committed by CommitState are kept, set by SetRetention
+	inMemory  *prque.Prque        // The roots of the states kept in memory, by block number
+	chGC      chan committedState // The states committed to memory, to gcLoop
+	chPrune   chan uint64         // The blocks whose state was written to disk, to pruneLoop
+	quit      chan struct{}       // Stops the loops Start started; nil unless started
+	wg        sync.WaitGroup      // The loops Start started
 }
 
 // rawNode is a simple binary blob used to differentiate between collapsed trie
@@ -1264,4 +1272,228 @@ func (db *Database) ContractCodeSize(codeHash common.Hash) (int, error) {
 	}
 	code, err := db.ContractCode(codeHash)
 	return len(code), err
+}
+
+var (
+	trieDBNodesSizeBytesGauge = metrics.NewRegisteredGauge("klay/triedb/nodessizebytes", nil)
+	trieDBPreimagesSizeGauge  = metrics.NewRegisteredGauge("klay/triedb/preimagessizebytes", nil)
+)
+
+// RetentionConfig is how the states committed to memory are kept: when they
+// are written to disk, and when the trie nodes they made obsolete are deleted.
+type RetentionConfig struct {
+	ArchiveMode          bool   // every state is written to disk at once and none is kept in memory
+	CacheSize            int    // MiB of trie nodes in memory before the matured ones are written to disk
+	BlockInterval        uint   // the state of every BlockInterval-th block is written to disk
+	TriesInMemory        uint64 // the number of recent states kept in memory
+	LivePruningRetention uint64 // blocks before the nodes a state made obsolete are deleted; zero keeps them
+}
+
+// committedState is the state of a block.
+type committedState struct {
+	number uint64
+	root   common.Hash
+}
+
+// SetRetention sets how the states committed by CommitState are kept.
+func (db *Database) SetRetention(cfg RetentionConfig) { db.retention = cfg }
+
+// Start starts keeping the states committed by CommitState as SetRetention
+// sets: dropping the states leaving memory and deleting the trie nodes they
+// made obsolete. It also starts saving the trie node cache to its file
+// periodically if configured. Only the trie database of the chain is started,
+// not the ones Isolated and Unshared return. It does nothing if already
+// started.
+func (db *Database) Start() {
+	if db.quit != nil {
+		return
+	}
+	db.inMemory = prque.New()
+	db.chGC = make(chan committedState, 2048) // downloader.maxResultsProcess
+	db.chPrune = make(chan uint64, 2048)      // downloader.maxResultsProcess
+	db.quit = make(chan struct{})
+	db.wg.Go(db.gcLoop)
+	db.wg.Go(db.pruneLoop)
+
+	if c := db.trieNodeCacheConfig; c != nil && c.DumpPeriodically() {
+		logger.Info("LocalCache is used for trie node cache, start saving cache to file periodically",
+			"dir", c.FastCacheFileDir, "period", c.FastCacheSavePeriod)
+		db.wg.Go(func() { db.SaveCachePeriodically(c, db.quit) })
+	}
+}
+
+// Stop stops the loops Start started. It then writes the states of roots to
+// disk, skipping the zero hash, and drops every state kept in memory; with no
+// roots, it writes and drops nothing. number is the head block. Last, it
+// closes the trie node cache. It does nothing if not started.
+func (db *Database) Stop(number uint64, roots ...common.Hash) {
+	if db.quit == nil {
+		return
+	}
+	close(db.quit)
+	db.wg.Wait()
+	db.quit = nil
+	if len(roots) > 0 {
+		for _, root := range roots {
+			if root == (common.Hash{}) {
+				continue
+			}
+			if err := db.Commit(root, true, number); err != nil {
+				logger.Error("Failed to commit recent state trie", "err", err)
+			}
+		}
+		for !db.inMemory.Empty() {
+			db.Dereference(db.inMemory.PopItem().(common.Hash))
+		}
+		if size, _, _ := db.Size(); size != 0 {
+			logger.Error("Dangling trie nodes after full cleanup")
+		}
+	}
+	if db.trieNodeCache != nil {
+		_ = db.trieNodeCache.Close()
+	}
+}
+
+// CommitState keeps the state of root, committed to memory as the state of
+// block number. An archive database writes it to disk; otherwise it is kept in
+// memory and written to disk if must, every BlockInterval blocks, or as memory
+// runs out, and dropped from memory after TriesInMemory blocks. It reports
+// whether the state was written to disk. The database must be started.
+func (db *Database) CommitState(root common.Hash, number uint64, must bool) (bool, error) {
+	if db.quit == nil {
+		return false, errors.New("statedb: CommitState before Start")
+	}
+	db.UpdateMetricNodes()
+
+	if db.retention.ArchiveMode {
+		if err := db.Commit(root, false, number); err != nil {
+			return false, err
+		}
+	} else {
+		db.ReferenceRoot(root) // metadata reference to keep trie alive
+
+		// If we exceeded our memory allowance, flush matured singleton nodes to disk
+		var (
+			nodesSize, _, preimagesSize = db.Size()
+			nodesSizeLimit              = common.StorageSize(db.retention.CacheSize) * 1024 * 1024
+		)
+		trieDBNodesSizeBytesGauge.Update(int64(nodesSize))
+		trieDBPreimagesSizeGauge.Update(int64(preimagesSize))
+
+		if nodesSize > nodesSizeLimit || preimagesSize > 4*1024*1024 {
+			// NOTE-Kaia Not to change the original behavior, error is not returned.
+			// Error should be returned if it is thought to be safe in the future.
+			if err := db.Cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
+				logger.Error("Error from trieDB.Cap", "err", err, "limit", nodesSizeLimit-database.IdealBatchSize)
+			}
+		}
+
+		written := must || number%uint64(db.retention.BlockInterval) == 0
+		if written {
+			if err := db.Commit(root, true, number); err != nil {
+				return false, err
+			}
+			logger.Trace("Committed the state trie into the disk", "blocknum", number)
+
+			if dm := db.FlatTrie(); dm != nil {
+				if err := dm.CommitWrites(); err != nil {
+					return false, err
+				}
+				logger.Info("Committed domains manager changes into the disk", "blocknum", number)
+			}
+		}
+
+		db.chGC <- committedState{number, root}
+		if !written {
+			return false, nil
+		}
+	}
+
+	if db.LivePruning() {
+		db.chPrune <- number
+	}
+	return true, nil
+}
+
+// EnablePruning writes the live pruning flag to the database if the chain at
+// head has not advanced yet. Once written, the flag stays.
+func (db *Database) EnablePruning(head uint64) error {
+	if db.ReadPruningEnabled() {
+		return nil
+	}
+	if head > 0 {
+		return errors.New("cannot enable live pruning after chain has advanced")
+	}
+	logger.Info("Writing live pruning flag to database")
+	db.WritePruningEnabled()
+	return nil
+}
+
+// LivePruning reports whether the trie nodes the states written to disk made
+// obsolete are deleted.
+func (db *Database) LivePruning() bool {
+	return db.ReadPruningEnabled() && db.retention.LivePruningRetention != 0
+}
+
+// gcLoop drops from memory the states older than TriesInMemory blocks.
+func (db *Database) gcLoop() {
+	for {
+		select {
+		case block := <-db.chGC:
+			db.inMemory.Push(block.root, -int64(block.number))
+			logger.Trace("Push GC block", "blkNum", block.number, "hash", block.root.String())
+
+			blkNum := block.number
+			if blkNum <= db.retention.TriesInMemory {
+				continue
+			}
+
+			// Garbage collect anything below our required write retention
+			chosen := blkNum - db.retention.TriesInMemory
+			cnt := 0
+			for !db.inMemory.Empty() {
+				root, number := db.inMemory.Pop()
+				if uint64(-number) > chosen {
+					db.inMemory.Push(root, number)
+					break
+				}
+				db.Dereference(root.(common.Hash))
+				cnt++
+			}
+			logger.Debug("GC cached node", "currentBlk", blkNum, "chosenBlk", chosen, "deferenceCnt", cnt)
+		case <-db.quit:
+			return
+		}
+	}
+}
+
+// pruneLoop deletes the nodes in the pruning marks older than
+// LivePruningRetention blocks.
+func (db *Database) pruneLoop() {
+	// ReadPruningMarks(1, limit) is very slow because it iterates over the most of MiscDB.
+	// ReadPruningMarks(start, limit) is much faster because it only iterates a small range.
+	startNum := uint64(1)
+
+	for {
+		select {
+		case num := <-db.chPrune:
+			if num <= db.retention.LivePruningRetention {
+				continue
+			}
+			limit := num - db.retention.LivePruningRetention // Prune [1, latest - retention]
+
+			startTime := time.Now()
+			marks := db.ReadPruningMarks(startNum, limit+1)
+			db.PruneTrieNodes(marks)
+			db.DeletePruningMarks(marks)
+			db.WriteLastPrunedBlockNumber(limit)
+
+			logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
+				"count", len(marks), "elapsed", time.Since(startTime))
+
+			startNum = limit + 1
+		case <-db.quit:
+			return
+		}
+	}
 }
