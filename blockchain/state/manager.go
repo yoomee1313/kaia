@@ -49,9 +49,8 @@ type ManagerConfig struct {
 	LivePruning          bool   // the live pruning is enabled on a new database; once enabled, it stays enabled
 	LivePruningRetention uint64 // blocks before the nodes a state made obsolete are deleted; zero keeps them
 	TrieNodeCacheConfig  *statedb.TrieNodeCacheConfig
-	TrieNodeCache        statedb.TrieNodeCache // an existing trie node cache to use instead of one made by TrieNodeCacheConfig
-	SnapshotCacheSize    int                   // MB of snapshot entries cached in memory; zero opens no snapshot
-	SnapshotAsyncGen     bool                  // the snapshot is generated in the background
+	SnapshotCacheSize    int  // MB of snapshot entries cached in memory; zero opens no snapshot
+	SnapshotAsyncGen     bool // the snapshot is generated in the background
 }
 
 // Manager keeps the states of one chain: it opens them on the trie database
@@ -77,12 +76,7 @@ func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 	if cfg.TrieNodeCacheConfig == nil {
 		cfg.TrieNodeCacheConfig = statedb.GetEmptyTrieNodeCacheConfig()
 	}
-	var trieDB *statedb.Database
-	if cfg.TrieNodeCache != nil {
-		trieDB = statedb.NewDatabaseWithExistingCache(db, cfg.TrieNodeCache)
-	} else {
-		trieDB = statedb.NewDatabaseWithNewCache(db, cfg.TrieNodeCacheConfig)
-	}
+	trieDB := statedb.NewDatabaseWithNewCache(db, cfg.TrieNodeCacheConfig)
 	trieDB.SetRetention(statedb.RetentionConfig{
 		ArchiveMode:          cfg.ArchiveMode,
 		CacheSize:            cfg.CacheSize,

@@ -332,10 +332,10 @@ func NewDatabaseWithNewCache(diskDB database.Tables, cacheConfig *TrieNodeCacheC
 	}
 }
 
-// NewDatabaseWithExistingCache creates a new trie database to store ephemeral trie content
+// newDatabaseWithExistingCache creates a new trie database to store ephemeral trie content
 // before its written out to disk or garbage collected. It also acts as a read cache
 // for nodes loaded from disk.
-func NewDatabaseWithExistingCache(diskDB database.Tables, cache TrieNodeCache) *Database {
+func newDatabaseWithExistingCache(diskDB database.Tables, cache TrieNodeCache) *Database {
 	return &Database{
 		diskDB:        diskDB,
 		tables:        openTables(diskDB),
@@ -368,7 +368,7 @@ func (db *Database) Unshared() *Database {
 // Isolated returns a new trie database on the same disk database that shares
 // only the trie node cache, so that what is written to it stays out of db.
 func (db *Database) Isolated() *Database {
-	return NewDatabaseWithExistingCache(db.diskDB, db.trieNodeCache)
+	return newDatabaseWithExistingCache(db.diskDB, db.trieNodeCache)
 }
 
 // TrieNodeCache retrieves the trieNodeCache of the trie database.

@@ -109,7 +109,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 	defer close(logsCh)
 
 	// prepare Blockchain to be tested
-	bc := BlockChain{states: state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{TrieNodeCache: mockTrieNodeCache})}
+	bc := BlockChain{states: state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{}), trieNodeCache: mockTrieNodeCache}
 	bc.SubscribeChainEvent(chainCh)
 	bc.SubscribeLogsEvent(logsCh)
 

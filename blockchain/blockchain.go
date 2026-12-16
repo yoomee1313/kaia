@@ -146,8 +146,9 @@ type BlockChain struct {
 	chainConfig *params.ChainConfig // Chain & network configuration
 	cacheConfig *CacheConfig        // stateDB caching and trie caching/pruning configuration
 
-	db     *ChainDB       // The chain data
-	states *state.Manager // the states of the chain
+	db            *ChainDB              // The chain data
+	states        *state.Manager        // the states of the chain
+	trieNodeCache statedb.TrieNodeCache // the trie node cache of states, which KES publishes to and reads from
 
 	hc            *HeaderChain
 	rmLogsFeed    event.Feed
@@ -241,6 +242,7 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 		parallelDBWrite: db.GetDBConfig().ParallelDBWrite,
 		prefetchTxCh:    make(chan prefetchTx, MaxPrefetchTxs),
 	}
+	bc.trieNodeCache = bc.states.TrieNodeCache()
 
 	// set hardForkBlockNumberConfig which will be used as a global variable
 	if err := fork.SetHardForkBlockNumberConfig(bc.chainConfig); err != nil {
@@ -1272,7 +1274,7 @@ func (bc *BlockChain) writeBlockWithState(block *types.Block, receipts []*types.
 			logger.Error("failed to encode lastCommittedBlock", "blockNumber", block.NumberU64(), "err", err)
 		}
 
-		pubSub, ok := bc.states.TrieNodeCache().(statedb.BlockPubSub)
+		pubSub, ok := bc.trieNodeCache.(statedb.BlockPubSub)
 		if ok {
 			if err := pubSub.PublishBlock(hexutil.Encode(blockRlp)); err != nil {
 				logger.Error("failed to publish block to redis", "blockNumber", block.NumberU64(), "err", err)
@@ -1302,10 +1304,10 @@ func (bc *BlockChain) writeBlockLogsToRemoteCache(blockLogsKey []byte, receipts 
 		return
 	}
 	// TODO-Kaia-KES: refine this not to use trieNodeCache
-	cache, ok := bc.states.TrieNodeCache().(*statedb.HybridCache)
+	cache, ok := bc.trieNodeCache.(*statedb.HybridCache)
 	if !ok {
 		logger.Error("only HybridCache supports block logs writing",
-			"TrieNodeCacheType", reflect.TypeOf(bc.states.TrieNodeCache()))
+			"TrieNodeCacheType", reflect.TypeOf(bc.trieNodeCache))
 	} else {
 		cache.Remote().Set(blockLogsKey, encodedBlockLogs)
 	}
@@ -1841,7 +1843,7 @@ func (bc *BlockChain) BlockSubscriptionLoop(pool *TxPool) {
 	var ch <-chan *redis.Message
 	logger.Info("subscribe blocks from redis cache")
 
-	pubSub, ok := bc.states.TrieNodeCache().(statedb.BlockPubSub)
+	pubSub, ok := bc.trieNodeCache.(statedb.BlockPubSub)
 	if !ok || pubSub == nil {
 		logger.Crit("invalid block pub/sub configure", "trieNodeCacheConfig",
 			bc.cacheConfig.TrieNodeCacheConfig)
@@ -1900,7 +1902,7 @@ func (bc *BlockChain) sendKESSubscriptionData(block *types.Block) {
 
 	// TODO-Kaia-KES: refine this not to use trieNodeCache
 	logKey := append(kesCachePrefixBlockLogs, block.Number().Bytes()...)
-	encodedLogs := bc.states.TrieNodeCache().Get(logKey)
+	encodedLogs := bc.trieNodeCache.Get(logKey)
 	if encodedLogs == nil {
 		logger.Warn("cannot get a block log from the remote cache", "blockNum", block.NumberU64())
 
@@ -1938,7 +1940,7 @@ func (bc *BlockChain) sendKESSubscriptionData(block *types.Block) {
 
 // CloseBlockSubscriptionLoop closes BlockSubscriptionLoop.
 func (bc *BlockChain) CloseBlockSubscriptionLoop() {
-	pubSub, ok := bc.states.TrieNodeCache().(statedb.BlockPubSub)
+	pubSub, ok := bc.trieNodeCache.(statedb.BlockPubSub)
 	if ok {
 		if err := pubSub.UnsubscribeBlock(); err != nil {
 			logger.Error("failed to unsubscribe blocks", "err", err, "trieNodeCacheConfig",

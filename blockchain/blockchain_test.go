@@ -2201,18 +2201,17 @@ func TestBlockChain_writeBlockLogsToRemoteCache_WithMiniRedis(t *testing.T) {
 	receipts, _, encodedBlockLogs := getTestLogs(t)
 	key := []byte{1, 2, 3, 4}
 
-	blockchain := &BlockChain{
-		states: state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{TrieNodeCacheConfig: &statedb.TrieNodeCacheConfig{
-			CacheType:          statedb.CacheTypeHybrid,
-			LocalCacheSizeMiB:  100,
-			RedisEndpoints:     []string{mr.Addr()},
-			RedisClusterEnable: false,
-		}}),
-	}
+	states := state.NewManager(database.NewMemoryDBManager(), state.ManagerConfig{TrieNodeCacheConfig: &statedb.TrieNodeCacheConfig{
+		CacheType:          statedb.CacheTypeHybrid,
+		LocalCacheSizeMiB:  100,
+		RedisEndpoints:     []string{mr.Addr()},
+		RedisClusterEnable: false,
+	}})
+	blockchain := &BlockChain{states: states, trieNodeCache: states.TrieNodeCache()}
 
 	blockchain.writeBlockLogsToRemoteCache(key, receipts)
 
-	ret := blockchain.states.TrieNodeCache().Get(key)
+	ret := blockchain.trieNodeCache.Get(key)
 	if ret == nil {
 		t.Fatal("no cache")
 	}
