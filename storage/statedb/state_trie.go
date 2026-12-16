@@ -16,7 +16,11 @@
 
 package statedb
 
-import "github.com/kaiachain/kaia/common"
+import (
+	"fmt"
+
+	"github.com/kaiachain/kaia/common"
+)
 
 // StateTrie is the account or storage trie of a state.
 type StateTrie interface {
@@ -58,6 +62,45 @@ type StateTrie interface {
 	// DiffIterator returns an iterator over the leaves that are not in base, in
 	// the order of their hashed keys.
 	DiffIterator(base StateTrie) (*Iterator, error)
+}
+
+// OpenAccountTrie opens the account trie of root. With the flat trie, it sets
+// opts for the storage tries of the state to read through the account trie.
+func (db *Database) OpenAccountTrie(root common.Hash, opts *TrieOpts) (StateTrie, error) {
+	dm := db.FlatTrie()
+	if dm == nil {
+		return NewSecureTrie(root, db, opts)
+	}
+	tr, err := NewFlatAccountTrie(dm, root, opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts != nil {
+		opts.AccountTrie = tr
+	}
+	return tr, nil
+}
+
+// OpenStorageTrie opens the storage trie of root of the account of addr.
+func (db *Database) OpenStorageTrie(addr common.Address, root common.ExtHash, opts *TrieOpts) (StateTrie, error) {
+	if dm := db.FlatTrie(); dm != nil {
+		return NewFlatStorageTrie(dm, addr, root.Unextend(), opts)
+	}
+	return NewSecureStorageTrie(root, db, opts)
+}
+
+// CopyTrie returns an independent copy of t.
+func CopyTrie(t StateTrie) StateTrie {
+	switch t := t.(type) {
+	case *SecureTrie:
+		return t.Copy()
+	case *FlatAccountTrie:
+		return t
+	case *FlatStorageTrie:
+		return t
+	default:
+		panic(fmt.Errorf("unknown trie type %T", t))
+	}
 }
 
 // CheckMerkleState returns the error of opening the Merkle account trie of

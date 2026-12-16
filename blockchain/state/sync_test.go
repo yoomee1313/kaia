@@ -50,9 +50,14 @@ type testAccount struct {
 }
 
 // makeTestState create a sample test state to test node-wise reconstruction.
-func makeTestState(t *testing.T) (stateDatabase, common.Hash, []*testAccount) {
+func makeTestState(t *testing.T) (*statedb.Database, common.Hash, []*testAccount) {
+	return makeTestStateOn(t, database.NewMemoryDBManager())
+}
+
+// makeTestStateOn creates the sample test state on disk.
+func makeTestStateOn(t *testing.T, disk database.Tables) (*statedb.Database, common.Hash, []*testAccount) {
 	// Create an empty state
-	db := newDatabase(database.NewMemoryDBManager())
+	db := statedb.NewDatabase(disk)
 	statedb, err := openState(common.Hash{}, db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +115,7 @@ func makeTestState(t *testing.T) (stateDatabase, common.Hash, []*testAccount) {
 
 // checkStateAccounts cross references a reconstructed state with an expected
 // account array.
-func checkStateAccounts(t *testing.T, newDB stateDatabase, root common.Hash, accounts []*testAccount) {
+func checkStateAccounts(t *testing.T, newDB *statedb.Database, root common.Hash, accounts []*testAccount) {
 	// Check root availability and state contents
 	state, err := openState(root, newDB, nil, nil)
 	if err != nil {
@@ -165,9 +170,9 @@ func checkTrieConsistency(db *statedb.Database, root common.Hash) error {
 }
 
 // checkStateComplete checks that all data of a state root is present.
-func checkStateComplete(db stateDatabase, root common.Hash) error {
+func checkStateComplete(db *statedb.Database, root common.Hash) error {
 	// Create and iterate a state trie rooted in a sub-node
-	if _, err := db.TrieDB().ReadTrieNode(root.ExtendZero()); err != nil { // only works with hash32
+	if _, err := db.ReadTrieNode(root.ExtendZero()); err != nil { // only works with hash32
 		return nil // Consider a non existent state consistent.
 	}
 	it, err := newNodeIterator(db, root)
@@ -180,7 +185,7 @@ func checkStateComplete(db stateDatabase, root common.Hash) error {
 }
 
 // checkStateConsistency checks the consistency of all state/storage trie of given two state database.
-func checkStateConsistency(oldDB stateDatabase, newDB stateDatabase, root common.Hash, mapSize int, quit chan struct{}) error {
+func checkStateConsistency(oldDB *statedb.Database, newDB *statedb.Database, root common.Hash, mapSize int, quit chan struct{}) error {
 	// Create and iterate a state trie rooted in a sub-node
 	oldIt, err := newNodeIterator(oldDB, root)
 	if err != nil {
@@ -276,8 +281,9 @@ func checkStateConsistency(oldDB stateDatabase, newDB stateDatabase, root common
 func TestEmptyStateSync(t *testing.T) {
 	// only bloom
 	{
-		db := statedb.NewDatabase(database.NewMemoryDBManager())
-		sync := NewStateSync(types.EmptyRootHash, db, statedb.NewSyncBloom(1, db.DiskDB()), nil, nil)
+		disk := database.NewMemoryDBManager()
+		db := statedb.NewDatabase(disk)
+		sync := NewStateSync(types.EmptyRootHash, db, statedb.NewSyncBloom(1, disk), nil, nil)
 		if nodes, paths, codes := sync.Missing(1); len(nodes) != 0 || len(paths) != 0 || len(codes) != 0 {
 			t.Errorf("content requested for empty state: %v", sync)
 		}
@@ -286,8 +292,9 @@ func TestEmptyStateSync(t *testing.T) {
 	// only lru
 	{
 		lruCache, _ := lru.New(int(1 * units.MB / common.HashLength))
-		db := statedb.NewDatabase(database.NewMemoryDBManager())
-		sync := NewStateSync(types.EmptyRootHash, db, statedb.NewSyncBloom(1, db.DiskDB()), lruCache, nil)
+		disk := database.NewMemoryDBManager()
+		db := statedb.NewDatabase(disk)
+		sync := NewStateSync(types.EmptyRootHash, db, statedb.NewSyncBloom(1, disk), lruCache, nil)
 		if nodes, paths, codes := sync.Missing(1); len(nodes) != 0 || len(paths) != 0 || len(codes) != 0 {
 			t.Errorf("content requested for empty state: %v", sync)
 		}
@@ -344,14 +351,15 @@ func testIterativeStateSync(t *testing.T, count int, commit bool, bypath bool) {
 	// Create a random state to copy
 	srcState, srcRoot, srcAccounts := makeTestState(t)
 	if commit {
-		srcState.TrieDB().Commit(srcRoot, false, 0)
+		srcState.Commit(srcRoot, false, 0)
 	}
-	srcTrie, _ := statedb.NewTrie(srcRoot, srcState.TrieDB(), nil)
+	srcTrie, _ := statedb.NewTrie(srcRoot, srcState, nil)
 
 	// Create a destination state and sync with the scheduler
-	dstState := newDatabase(database.NewMemoryDBManager())
-	dstDiskDb := dstState.TrieDB()
-	sched := NewStateSync(srcRoot, dstDiskDb, statedb.NewSyncBloom(1, dstDiskDb.DiskDB()), nil, nil)
+	dstDisk := database.NewMemoryDBManager()
+	dstState := statedb.NewDatabase(dstDisk)
+	dstDiskDb := dstState
+	sched := NewStateSync(srcRoot, dstDiskDb, statedb.NewSyncBloom(1, dstDisk), nil, nil)
 
 	nodes, paths, codes := sched.Missing(count)
 	var (
@@ -367,7 +375,7 @@ func testIterativeStateSync(t *testing.T, count int, commit bool, bypath bool) {
 	for len(hashQueue)+len(pathQueue) > 0 {
 		results := make([]statedb.SyncResult, len(hashQueue)+len(pathQueue))
 		for i, hash := range hashQueue {
-			data, err := srcState.TrieDB().Node(hash.ExtendZero())
+			data, err := srcState.Node(hash.ExtendZero())
 			if err != nil {
 				data, err = srcState.ContractCode(hash)
 			}
@@ -393,7 +401,7 @@ func testIterativeStateSync(t *testing.T, count int, commit bool, bypath bool) {
 				if pacc == nil {
 					t.Errorf("failed to get contract")
 				}
-				stTrie, err := statedb.NewStorageTrie(pacc.GetStorageRoot(), srcState.TrieDB(), nil)
+				stTrie, err := statedb.NewStorageTrie(pacc.GetStorageRoot(), srcState, nil)
 				if err != nil {
 					t.Fatalf("failed to retriev storage trie for path %x: %v", path, err)
 				}
@@ -447,8 +455,8 @@ func TestCheckStateConsistencyMissNode(t *testing.T) {
 	srcState, srcRoot, srcAccounts := makeTestState(t)
 	newState, newRoot, _ := makeTestState(t)
 	// commit stateTrie to DB
-	srcState.TrieDB().Commit(srcRoot, false, 0)
-	newState.TrieDB().Commit(newRoot, false, 0)
+	srcState.Commit(srcRoot, false, 0)
+	newState.Commit(newRoot, false, 0)
 
 	isCode := func(hash common.Hash) bool {
 		for _, acc := range srcAccounts {
@@ -473,13 +481,13 @@ func TestCheckStateConsistencyMissNode(t *testing.T) {
 				code     = isCode(it.Hash)
 				err      error
 			)
-			srcDiskDB := srcState.TrieDB()
-			newDiskDB := newState.TrieDB()
+			srcDiskDB := srcState
+			newDiskDB := newState
 			// Delete trie nodes or codes
 			if code {
 				data = srcDiskDB.ReadCode(codehash)
-				srcState.deleteCode(codehash)
-				newState.deleteCode(codehash)
+				srcState.DeleteCode(codehash)
+				newState.DeleteCode(codehash)
 			} else {
 				data, _ = srcDiskDB.ReadTrieNode(nodehash)
 				srcDiskDB.DeleteTrieNode(nodehash)
@@ -516,12 +524,13 @@ func TestCheckStateConsistencyMissNode(t *testing.T) {
 func TestIterativeDelayedStateSync(t *testing.T) {
 	// Create a random state to copy
 	srcState, srcRoot, srcAccounts := makeTestState(t)
-	srcState.TrieDB().Commit(srcRoot, false, 0)
+	srcState.Commit(srcRoot, false, 0)
 
 	// Create a destination state and sync with the scheduler
-	dstState := newDatabase(database.NewMemoryDBManager())
-	dstDiskDB := dstState.TrieDB()
-	sched := NewStateSync(srcRoot, dstDiskDB, statedb.NewSyncBloom(1, dstDiskDB.DiskDB()), nil, nil)
+	dstDisk := database.NewMemoryDBManager()
+	dstState := statedb.NewDatabase(dstDisk)
+	dstDiskDB := dstState
+	sched := NewStateSync(srcRoot, dstDiskDB, statedb.NewSyncBloom(1, dstDisk), nil, nil)
 
 	nodes, _, codes := sched.Missing(0)
 	queue := append(append([]common.Hash{}, nodes...), codes...)
@@ -530,7 +539,7 @@ func TestIterativeDelayedStateSync(t *testing.T) {
 		// Sync only half of the scheduled nodes
 		results := make([]statedb.SyncResult, len(queue)/2+1)
 		for i, hash := range queue[:len(results)] {
-			data, err := srcState.TrieDB().Node(hash.ExtendZero())
+			data, err := srcState.Node(hash.ExtendZero())
 			if err != nil {
 				data, err = srcState.ContractCode(hash)
 			}
@@ -571,12 +580,13 @@ func TestIterativeRandomStateSyncBatched(t *testing.T)    { testIterativeRandomS
 func testIterativeRandomStateSync(t *testing.T, count int) {
 	// Create a random state to copy
 	srcState, srcRoot, srcAccounts := makeTestState(t)
-	srcState.TrieDB().Commit(srcRoot, false, 0)
+	srcState.Commit(srcRoot, false, 0)
 
 	// Create a destination state and sync with the scheduler
-	dstState := newDatabase(database.NewMemoryDBManager())
-	dstDb := dstState.TrieDB()
-	sched := NewStateSync(srcRoot, dstDb, statedb.NewSyncBloom(1, dstDb.DiskDB()), nil, nil)
+	dstDisk := database.NewMemoryDBManager()
+	dstState := statedb.NewDatabase(dstDisk)
+	dstDb := dstState
+	sched := NewStateSync(srcRoot, dstDb, statedb.NewSyncBloom(1, dstDisk), nil, nil)
 
 	queue := make(map[common.Hash]struct{})
 	nodes, _, codes := sched.Missing(count)
@@ -587,7 +597,7 @@ func testIterativeRandomStateSync(t *testing.T, count int) {
 		// Fetch all the queued nodes in a random order
 		results := make([]statedb.SyncResult, 0, len(queue))
 		for hash := range queue {
-			data, err := srcState.TrieDB().Node(hash.ExtendZero())
+			data, err := srcState.Node(hash.ExtendZero())
 			if err != nil {
 				data, err = srcState.ContractCode(hash)
 			}
@@ -628,12 +638,13 @@ func testIterativeRandomStateSync(t *testing.T, count int) {
 func TestIterativeRandomDelayedStateSync(t *testing.T) {
 	// Create a random state to copy
 	srcState, srcRoot, srcAccounts := makeTestState(t)
-	srcState.TrieDB().Commit(srcRoot, false, 0)
+	srcState.Commit(srcRoot, false, 0)
 
 	// Create a destination state and sync with the scheduler
-	dstState := newDatabase(database.NewMemoryDBManager())
-	dstDb := dstState.TrieDB()
-	sched := NewStateSync(srcRoot, dstDb, statedb.NewSyncBloom(1, dstDb.DiskDB()), nil, nil)
+	dstDisk := database.NewMemoryDBManager()
+	dstState := statedb.NewDatabase(dstDisk)
+	dstDb := dstState
+	sched := NewStateSync(srcRoot, dstDb, statedb.NewSyncBloom(1, dstDisk), nil, nil)
 
 	queue := make(map[common.Hash]struct{})
 	nodes, _, codes := sched.Missing(0)
@@ -646,7 +657,7 @@ func TestIterativeRandomDelayedStateSync(t *testing.T) {
 		for hash := range queue {
 			delete(queue, hash)
 
-			data, err := srcState.TrieDB().Node(hash.ExtendZero())
+			data, err := srcState.Node(hash.ExtendZero())
 			if err != nil {
 				data, err = srcState.ContractCode(hash)
 			}
@@ -693,7 +704,7 @@ func TestIterativeRandomDelayedStateSync(t *testing.T) {
 func TestIncompleteStateSync(t *testing.T) {
 	// Create a random state to copy
 	srcState, srcRoot, srcAccounts := makeTestState(t)
-	srcState.TrieDB().Commit(srcRoot, false, 0)
+	srcState.Commit(srcRoot, false, 0)
 
 	// isCode reports whether the hash is contract code hash.
 	isCode := func(hash common.Hash) bool {
@@ -704,12 +715,13 @@ func TestIncompleteStateSync(t *testing.T) {
 		}
 		return false
 	}
-	checkTrieConsistency(srcState.TrieDB(), srcRoot)
+	checkTrieConsistency(srcState, srcRoot)
 
 	// Create a destination state and sync with the scheduler
-	dstState := newDatabase(database.NewMemoryDBManager())
-	dstDb := dstState.TrieDB()
-	sched := NewStateSync(srcRoot, dstDb, statedb.NewSyncBloom(1, dstDb.DiskDB()), nil, nil)
+	dstDisk := database.NewMemoryDBManager()
+	dstState := statedb.NewDatabase(dstDisk)
+	dstDb := dstState
+	sched := NewStateSync(srcRoot, dstDb, statedb.NewSyncBloom(1, dstDisk), nil, nil)
 
 	var added []common.Hash
 
@@ -720,7 +732,7 @@ func TestIncompleteStateSync(t *testing.T) {
 		// Fetch a batch of state nodes
 		results := make([]statedb.SyncResult, len(queue))
 		for i, hash := range queue {
-			data, err := srcState.TrieDB().Node(hash.ExtendZero())
+			data, err := srcState.Node(hash.ExtendZero())
 			if err != nil {
 				data, err = srcState.ContractCode(hash)
 			}
@@ -769,7 +781,7 @@ func TestIncompleteStateSync(t *testing.T) {
 		)
 		if code {
 			val = dstDb.ReadCode(codehash)
-			dstState.deleteCode(codehash)
+			dstState.DeleteCode(codehash)
 		} else {
 			val, _ = dstDb.ReadTrieNode(nodehash)
 			dstDb.DeleteTrieNode(nodehash)

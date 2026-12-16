@@ -32,7 +32,7 @@ import (
 // nodeIterator is an iterator to traverse the entire state trie post-order,
 // including all of the contract code and contract state tries.
 type nodeIterator struct {
-	db   stateDatabase     // Database of the tries
+	db   *statedb.Database // Database of the tries
 	trie statedb.StateTrie // State trie being iterated, nil once the iteration ends
 
 	stateIt statedb.NodeIterator // Primary iterator for the global state trie
@@ -51,12 +51,8 @@ type nodeIterator struct {
 }
 
 // newNodeIterator creates an post-order state node iterator.
-func newNodeIterator(db stateDatabase, root common.Hash) (*nodeIterator, error) {
-	blockNum, err := blockNumberFromRoot(db.TrieDB(), root)
-	if err != nil {
-		return nil, err
-	}
-	tr, err := db.openTrie(root, &statedb.TrieOpts{BaseBlockNumber: blockNum})
+func newNodeIterator(db *statedb.Database, root common.Hash) (*nodeIterator, error) {
+	tr, err := db.OpenAccountTrie(root, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +122,7 @@ func (it *nodeIterator) step() error {
 
 	if pa := account.GetProgramAccount(obj); pa != nil {
 		// TODO-FlatTrie: Determine the account's address from the LeafKey.
-		dataTrie, err := it.db.openStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
+		dataTrie, err := it.db.OpenStorageTrie(common.Address{}, pa.GetStorageRoot(), nil)
 		if err != nil {
 			return err
 		}

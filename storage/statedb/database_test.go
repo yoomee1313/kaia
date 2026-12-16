@@ -37,7 +37,7 @@ func TestDatabase_Reference(t *testing.T) {
 	memDB := database.NewMemoryDBManager()
 	db := NewDatabaseWithNewCache(memDB, &TrieNodeCacheConfig{CacheType: CacheTypeLocal, LocalCacheSizeMiB: 128})
 
-	assert.Equal(t, memDB, db.DiskDB())
+	assert.Equal(t, memDB, db.diskDB)
 	assert.Equal(t, 1, len(db.nodes)) // {} : {}
 
 	db.Reference(childExtHash, parentExtHash)

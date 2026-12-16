@@ -162,7 +162,10 @@ func writeCode(w database.KeyValueWriter, hash common.Hash, code []byte) {
 	}
 }
 
+// DeleteCode deletes the contract code of the code hash from the code cache
+// and disk.
 func (db *Database) DeleteCode(hash common.Hash) {
+	db.code.get().codes.DeleteCode(hash)
 	if err := db.tables.codes.Delete(hash.Bytes()); err != nil {
 		logger.Crit("Failed to delete contract code", "err", err)
 	}

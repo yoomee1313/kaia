@@ -72,15 +72,13 @@ func Test_FlatTrie_Random(t *testing.T) {
 	defer dm.Close()
 
 	flatAccountTrie, err := NewFlatAccountTrie(dm, common.Hash{}, &TrieOpts{
-		BaseBlockNumber: 0,
-		CommitGenesis:   true,
+		CommitGenesis: true,
 	})
 	require.NoError(t, err)
 	fnNewFlatStorageTrie := func(addr common.Address) trieInterface {
 		flatStorageTrie, err := NewFlatStorageTrie(dm, addr, common.Hash{}, &TrieOpts{
-			BaseBlockNumber: 0,
-			CommitGenesis:   true,
-			AccountTrie:     flatAccountTrie,
+			CommitGenesis: true,
+			AccountTrie:   flatAccountTrie,
 		})
 		require.NoError(t, err)
 		return flatStorageTrie

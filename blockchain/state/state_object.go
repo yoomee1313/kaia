@@ -175,11 +175,11 @@ func (s *stateObject) touch() {
 	}
 }
 
-func (s *stateObject) openStorageTrie(addr common.Address, hash common.ExtHash, db stateDatabase) (statedb.StateTrie, error) {
-	return db.openStorageTrie(addr, hash, s.db.trieOpts)
+func (s *stateObject) openStorageTrie(addr common.Address, hash common.ExtHash, db *statedb.Database) (statedb.StateTrie, error) {
+	return db.OpenStorageTrie(addr, hash, s.db.trieOpts)
 }
 
-func (s *stateObject) getStorageTrie(db stateDatabase) statedb.StateTrie {
+func (s *stateObject) getStorageTrie(db *statedb.Database) statedb.StateTrie {
 	if s.storageTrie == nil {
 		if acc := account.GetProgramAccount(s.account); acc != nil {
 			var err error
@@ -197,7 +197,7 @@ func (s *stateObject) getStorageTrie(db stateDatabase) statedb.StateTrie {
 }
 
 // GetState retrieves a value from the account storage trie.
-func (s *stateObject) GetState(db stateDatabase, key common.Hash) common.Hash {
+func (s *stateObject) GetState(db *statedb.Database, key common.Hash) common.Hash {
 	// If we have a dirty value for this state entry, return it
 	value, dirty := s.dirtyStorage[key]
 	if dirty {
@@ -208,7 +208,7 @@ func (s *stateObject) GetState(db stateDatabase, key common.Hash) common.Hash {
 }
 
 // GetCommittedState retrieves a value from the committed account storage trie.
-func (s *stateObject) GetCommittedState(db stateDatabase, key common.Hash) common.Hash {
+func (s *stateObject) GetCommittedState(db *statedb.Database, key common.Hash) common.Hash {
 	// If we have the original value cached, return that
 	value, cached := s.originStorage[key]
 	if cached {
@@ -275,7 +275,7 @@ func (s *stateObject) GetCommittedState(db stateDatabase, key common.Hash) commo
 }
 
 // SetState updates a value in account trie.
-func (s *stateObject) SetState(db stateDatabase, key, value common.Hash) {
+func (s *stateObject) SetState(db *statedb.Database, key, value common.Hash) {
 	// If the new value is the same as old, don't set
 	prev := s.GetState(db, key)
 	if prev == value {
@@ -345,7 +345,7 @@ func (s *stateObject) UpdateKey(newKey accountkey.AccountKey, currentBlockNumber
 }
 
 // updateStorageTrie writes cached storage modifications into the object's storage trie.
-func (s *stateObject) updateStorageTrie(db stateDatabase) statedb.StateTrie {
+func (s *stateObject) updateStorageTrie(db *statedb.Database) statedb.StateTrie {
 	// Track the amount of time wasted on updating the storage trie
 	if EnabledExpensive {
 		defer func(start time.Time) { s.db.StorageUpdates += time.Since(start) }(time.Now())
@@ -387,7 +387,7 @@ func (s *stateObject) updateStorageTrie(db stateDatabase) statedb.StateTrie {
 }
 
 // updateStorageRoot sets the storage trie root to the newly updated one.
-func (s *stateObject) updateStorageRoot(db stateDatabase) {
+func (s *stateObject) updateStorageRoot(db *statedb.Database) {
 	if acc := account.GetProgramAccount(s.account); acc != nil {
 		// Track the amount of time wasted on hashing the storage trie
 		if EnabledExpensive {
@@ -416,7 +416,7 @@ func (s *stateObject) setStorageRoot(updateStorageRoot bool, objectsToUpdate map
 
 // CommitStorageTrie writes the storage trie of the object to db.
 // This updates the storage trie root.
-func (s *stateObject) CommitStorageTrie(db stateDatabase) error {
+func (s *stateObject) CommitStorageTrie(db *statedb.Database) error {
 	s.updateStorageTrie(db)
 	if s.dbErr != nil {
 		return s.dbErr
@@ -477,7 +477,7 @@ func (s *stateObject) ReturnGas(gas *big.Int) {}
 func (s *stateObject) deepCopy(db *StateDB) *stateObject {
 	stateObject := newObject(db, s.address, s.account.DeepCopy())
 	if s.storageTrie != nil {
-		stateObject.storageTrie = db.db.copyTrie(s.storageTrie)
+		stateObject.storageTrie = statedb.CopyTrie(s.storageTrie)
 	}
 	stateObject.code = s.code
 	stateObject.dirtyStorage = s.dirtyStorage.Copy()
@@ -498,7 +498,7 @@ func (s *stateObject) Address() common.Address {
 }
 
 // Code returns the contract code associated with this object, if any.
-func (s *stateObject) Code(db stateDatabase) []byte {
+func (s *stateObject) Code(db *statedb.Database) []byte {
 	if s.code != nil {
 		return s.code
 	}
@@ -516,14 +516,14 @@ func (s *stateObject) Code(db stateDatabase) []byte {
 // CodeSize returns the size of the contract code associated with this object,
 // or zero if none. This method is an almost mirror of Code, but uses a cache
 // inside the database to avoid loading codes seen recently.
-func (s *stateObject) CodeSize(db stateDatabase) int {
+func (s *stateObject) CodeSize(db *statedb.Database) int {
 	if s.code != nil {
 		return len(s.code)
 	}
 	if bytes.Equal(s.CodeHash(), emptyCodeHash) {
 		return 0
 	}
-	size, err := db.contractCodeSize(common.BytesToHash(s.CodeHash()))
+	size, err := db.ContractCodeSize(common.BytesToHash(s.CodeHash()))
 	if err != nil {
 		s.setError(fmt.Errorf("can't load code size %x: %v", s.CodeHash(), err))
 	}

@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/common/lru"
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
@@ -114,6 +115,8 @@ type Database struct {
 	trieNodeCache                TrieNodeCache        // GC friendly memory cache of trie node RLPs
 	trieNodeCacheConfig          *TrieNodeCacheConfig // Configuration of trieNodeCache
 	savingTrieNodeCacheTriggered bool                 // Whether saving trie node cache has been triggered or not
+
+	code codeCache // Contract codes read from disk and their sizes
 }
 
 // rawNode is a simple binary blob used to differentiate between collapsed trie
@@ -348,9 +351,10 @@ func getTrieNodeCacheSizeMiB() int {
 	}
 }
 
-// DiskDB retrieves the persistent database backing the trie database.
-func (db *Database) DiskDB() database.Tables {
-	return db.diskDB
+// Isolated returns a new trie database on the same disk database that shares
+// only the trie node cache, so that what is written to it stays out of db.
+func (db *Database) Isolated() *Database {
+	return NewDatabaseWithExistingCache(db.diskDB, db.trieNodeCache)
 }
 
 // TrieNodeCache retrieves the trieNodeCache of the trie database.
@@ -1170,4 +1174,88 @@ func (db *Database) CollectChildrenStats(node common.ExtHash, depth int, resultC
 	for _, child := range childrenNodes {
 		db.CollectChildrenStats(child, depth+1, resultCh)
 	}
+}
+
+const (
+	// Number of codehash->size associations to keep
+	codeSizeCacheSize = 100000
+
+	// Cache size granted for caching clean code.
+	codeCacheSize = 64 * 1024 * 1024
+
+	// Number of shards in cache
+	shardsCodeSizeCache = 4096
+)
+
+// codeCache caches the contract codes read from disk and their sizes. It is
+// made on first use, so that a Database that reads no code makes none.
+type codeCache struct {
+	once  sync.Once
+	codes *lru.SizeConstrainedCache[common.Hash, []byte]
+	sizes common.Cache
+}
+
+func (c *codeCache) get() *codeCache {
+	c.once.Do(func() {
+		c.codes = lru.NewSizeConstrainedCache[common.Hash, []byte](codeCacheSize)
+		c.sizes = getCodeSizeCache()
+	})
+	return c
+}
+
+func getCodeSizeCache() common.Cache {
+	var cacheConfig common.CacheConfiger
+	switch common.DefaultCacheType {
+	case common.LRUShardCacheType:
+		cacheConfig = common.LRUShardConfig{CacheSize: codeSizeCacheSize, NumShards: shardsCodeSizeCache}
+	case common.LRUCacheType:
+		cacheConfig = common.LRUConfig{CacheSize: codeSizeCacheSize}
+	case common.FIFOCacheType:
+		cacheConfig = common.FIFOCacheConfig{CacheSize: codeSizeCacheSize}
+	default:
+		cacheConfig = common.FIFOCacheConfig{CacheSize: codeSizeCacheSize}
+	}
+
+	return common.NewCache(cacheConfig)
+}
+
+// ContractCode retrieves a particular contract's code.
+func (db *Database) ContractCode(codeHash common.Hash) ([]byte, error) {
+	c := db.code.get()
+	if code, _ := c.codes.Get(codeHash); len(code) > 0 {
+		return code, nil
+	}
+	code := db.ReadCode(codeHash)
+	if len(code) > 0 {
+		c.codes.Add(codeHash, code)
+		c.sizes.Add(codeHash, len(code))
+		return code, nil
+	}
+	return nil, errors.New("not found")
+}
+
+// ContractCodeWithPrefix retrieves a particular contract's code. If the
+// code can't be found in the cache, then check the existence with **new**
+// db scheme.
+func (db *Database) ContractCodeWithPrefix(codeHash common.Hash) ([]byte, error) {
+	c := db.code.get()
+	if code, _ := c.codes.Get(codeHash); len(code) > 0 {
+		return code, nil
+	}
+	code := db.ReadCodeWithPrefix(codeHash)
+	if len(code) > 0 {
+		c.codes.Add(codeHash, code)
+		c.sizes.Add(codeHash, len(code))
+		return code, nil
+	}
+	return nil, errors.New("not found")
+}
+
+// ContractCodeSize retrieves a particular contracts code's size.
+func (db *Database) ContractCodeSize(codeHash common.Hash) (int, error) {
+	if cached, ok := db.code.get().sizes.Get(codeHash); ok {
+		return cached.(int), nil
+	}
+	code, err := db.ContractCode(codeHash)
+	return len(code), err
 }

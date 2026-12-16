@@ -40,9 +40,7 @@ type TrieOpts struct {
 	// This option is only viable when the pruning is enabled on database.
 	PruningBlockNumber uint64
 
-	// FlatTrie will read the states as of BaseBlockNumber.
-	BaseBlockNumber uint64
-	// If CommitGenesis is true, FlatTrie will commit to block 0. Otherwise, it will commit to (BaseBlockNumber+1).
+	// If CommitGenesis is true, FlatTrie will commit to block 0. Otherwise, it will commit to the block after the one of its root.
 	CommitGenesis bool
 	// Parent account trie, required for FlatStorageTrie.
 	AccountTrie *FlatAccountTrie

@@ -32,8 +32,9 @@ import (
 func TestNodeIteratorCoverage(t *testing.T) {
 	log.EnableLogForTest(log.LvlCrit, log.LvlCrit)
 	// Create some arbitrary test state to iterate
-	db, root, _ := makeTestState(t)
-	db.TrieDB().Commit(root, false, 0)
+	disk := database.NewMemoryDBManager()
+	db, root, _ := makeTestStateOn(t, disk)
+	db.Commit(root, false, 0)
 
 	nodeIt, err := newNodeIterator(db, root)
 	if err != nil {
@@ -50,14 +51,14 @@ func TestNodeIteratorCoverage(t *testing.T) {
 	// Cross check the iterated hashes and the database/nodepool content
 	// (TrieDB.Node + ContractCode) contains all iterated hashes
 	for itHash := range iterated {
-		_, err1 := db.TrieDB().Node(itHash.ExtendZero())
+		_, err1 := db.Node(itHash.ExtendZero())
 		_, err2 := db.ContractCode(itHash)
 		if err1 != nil && err2 != nil { // both failed
 			t.Errorf("failed to retrieve reported node %x", itHash)
 		}
 	}
 	// iterated hashes contains all TrieDB.Nodes
-	for _, exthash := range db.TrieDB().Nodes() {
+	for _, exthash := range db.Nodes() {
 		hash := exthash.Unextend()
 		if hash == emptyCode {
 			continue // skip emptyCode
@@ -68,7 +69,7 @@ func TestNodeIteratorCoverage(t *testing.T) {
 	}
 	// iterated hashes contains all DiskDB keys
 	// StateTrieDB contains preimages, codes and nodes
-	it := db.TrieDB().DiskDB().Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
+	it := disk.Table(database.TrieNodes).NewIterator(nil, nil) // the whole state trie directory
 	for it.Next() {
 		key := it.Key()
 		if bytes.HasPrefix(key, []byte("secure-key-")) {

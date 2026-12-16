@@ -66,7 +66,7 @@ var (
 // StateDBs within the Kaia protocol are used to cache stateObjects from Merkle Patricia Trie
 // and mediate the operations to them.
 type StateDB struct {
-	db       stateDatabase
+	db       *statedb.Database
 	trie     statedb.StateTrie
 	trieOpts *statedb.TrieOpts
 
@@ -124,26 +124,13 @@ type StateDB struct {
 }
 
 // openState opens the state of root on db.
-func openState(root common.Hash, db stateDatabase, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
-	// For FlatTrie, find the canonical block number from the state root. FlatTrie database is addressed by the block numbers, not state roots.
+func openState(root common.Hash, db *statedb.Database, snaps *snapshot.Tree, opts *statedb.TrieOpts) (*StateDB, error) {
 	if opts == nil {
 		opts = &statedb.TrieOpts{}
 	}
-	if blockNum, err := blockNumberFromRoot(db.TrieDB(), root); err != nil {
-		return nil, err
-	} else {
-		opts.BaseBlockNumber = blockNum
-	}
-
-	// Open the account trie.
-	tr, err := db.openTrie(root, opts)
+	tr, err := db.OpenAccountTrie(root, opts)
 	if err != nil {
 		return nil, err
-	}
-
-	// For FlatTrie, supply the account trie to the storage tries.
-	if at, ok := tr.(*statedb.FlatAccountTrie); ok {
-		opts.AccountTrie = at
 	}
 
 	sdb := &StateDB{
@@ -169,30 +156,6 @@ func openState(root common.Hash, db stateDatabase, snaps *snapshot.Tree, opts *s
 	return sdb, nil
 }
 
-func blockNumberFromRoot(db *statedb.Database, root common.Hash) (uint64, error) {
-	// Skip if not FlatTrie.
-	dm := db.FlatTrie()
-	if dm == nil {
-		return 0, nil
-	}
-
-	// Skip if empty (i.e. temporary) trie or at genesis block.
-	if common.EmptyHash(root) || root == types.EmptyRootHash {
-		return 0, nil
-	}
-
-	num, ok, err := dm.ReadBlockNumByRoot(root.Bytes())
-	if err != nil {
-		logger.Warn("cannot find block number from stateRoot", "root", root.Hex(), "err", err)
-		return 0, err
-	} else if ok {
-		return num, nil
-	} else {
-		logger.Warn("cannot find block number from stateRoot", "root", root.Hex(), "err", nil)
-		return 0, fmt.Errorf("block number not found for root %s", root.Hex())
-	}
-}
-
 // setError remembers the first non-nil error it is called with.
 func (s *StateDB) setError(err error) {
 	if s.dbErr == nil {
@@ -207,13 +170,7 @@ func (s *StateDB) Error() error {
 // Reset clears out all ephemeral state objects from the state db, but keeps
 // the underlying state trie to avoid reloading data for the next operations.
 func (s *StateDB) Reset(root common.Hash) error {
-	blockNum, err := blockNumberFromRoot(s.db.TrieDB(), root)
-	if err != nil {
-		return err
-	}
-	s.trieOpts.BaseBlockNumber = blockNum
-
-	tr, err := s.db.openTrie(root, s.trieOpts)
+	tr, err := s.db.OpenAccountTrie(root, s.trieOpts)
 	if err != nil {
 		return err
 	}
@@ -441,7 +398,7 @@ func (s *StateDB) GetKey(addr common.Address) accountkey.AccountKey {
 // NewMemory returns an empty state on a database in memory, for computing a
 // state apart from any chain.
 func NewMemory() *StateDB {
-	sdb, err := openState(common.Hash{}, newDatabase(database.NewMemoryDBManager()), nil, nil)
+	sdb, err := openState(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager()), nil, nil)
 	if err != nil {
 		panic(err) // an empty state opens without reading
 	}
@@ -975,7 +932,7 @@ func (s *StateDB) Set(src *StateDB) {
 func copyStateDB(dst, src *StateDB) {
 	// Copy all the basic fields, initialize the memory ones
 	dst.db = src.db
-	dst.trie = src.db.copyTrie(src.trie)
+	dst.trie = statedb.CopyTrie(src.trie)
 	dst.trieOpts = src.trieOpts
 
 	dst.stateObjects = make(map[common.Address]*stateObject, len(src.stateObjects))
@@ -1189,7 +1146,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 		case isDirty:
 			// Write any contract code associated with the state object.
 			if stateObject.code != nil && stateObject.dirtyCode {
-				s.db.TrieDB().WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
+				s.db.WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
 				stateObject.dirtyCode = false
 			}
 			// Write any storage changes in the state object to its storage trie.
@@ -1220,7 +1177,7 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (root common.Hash, err error) 
 		acc := serializer.GetAccount()
 		if pa := account.GetProgramAccount(acc); pa != nil {
 			if pa.GetStorageRoot().Unextend() != emptyState {
-				s.db.TrieDB().Reference(pa.GetStorageRoot(), parent)
+				s.db.Reference(pa.GetStorageRoot(), parent)
 			}
 		}
 		return nil
@@ -1268,7 +1225,7 @@ func (s *StateDB) GetProof(root common.Hash, addr common.Address, keys []common.
 		if err != nil {
 			return nil, nil, err
 		}
-		storageTrie, err := s.db.openStorageTrie(addr, storageRoot, nil)
+		storageTrie, err := s.db.OpenStorageTrie(addr, storageRoot, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1282,7 +1239,7 @@ func (s *StateDB) GetProof(root common.Hash, addr common.Address, keys []common.
 		}
 	}
 
-	trie, err := s.db.openTrie(root, nil)
+	trie, err := s.db.OpenAccountTrie(root, nil)
 	if err != nil {
 		return nil, nil, err
 	}

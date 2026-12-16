@@ -65,10 +65,10 @@ type ManagerConfig struct {
 // which states are written to disk, and when the states leaving memory are
 // dropped and the nodes they made obsolete are pruned.
 type Manager struct {
-	db    database.Tables
-	cfg   ManagerConfig
-	sdb   stateDatabase
-	snaps *snapshot.Tree
+	db     database.Tables
+	cfg    ManagerConfig
+	trieDB *statedb.Database
+	snaps  *snapshot.Tree
 
 	triegc  *prque.Prque // the roots in memory, by block number
 	chGC    chan gcRoot
@@ -94,16 +94,16 @@ func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 	if cfg.TrieNodeCacheConfig == nil {
 		cfg.TrieNodeCacheConfig = statedb.GetEmptyTrieNodeCacheConfig()
 	}
-	var sdb stateDatabase
+	var trieDB *statedb.Database
 	if cfg.TrieNodeCache != nil {
-		sdb = newDatabaseWithExistingCache(db, cfg.TrieNodeCache)
+		trieDB = statedb.NewDatabaseWithExistingCache(db, cfg.TrieNodeCache)
 	} else {
-		sdb = newDatabaseWithNewCache(db, cfg.TrieNodeCacheConfig)
+		trieDB = statedb.NewDatabaseWithNewCache(db, cfg.TrieNodeCacheConfig)
 	}
 	m := &Manager{
 		db:      db,
 		cfg:     cfg,
-		sdb:     sdb,
+		trieDB:  trieDB,
 		triegc:  prque.New(),
 		chGC:    make(chan gcRoot, 2048), // downloader.maxResultsProcess
 		chPrune: make(chan uint64, 2048), // downloader.maxResultsProcess
@@ -113,33 +113,33 @@ func NewManager(db database.Tables, cfg ManagerConfig) *Manager {
 }
 
 // TrieNodeCache returns the trie node cache of the state database.
-func (m *Manager) TrieNodeCache() statedb.TrieNodeCache { return m.sdb.TrieDB().TrieNodeCache() }
+func (m *Manager) TrieNodeCache() statedb.TrieNodeCache { return m.trieDB.TrieNodeCache() }
 
 // MemoryNodesSize returns the size of the trie nodes held in memory in front of
 // the disk.
 func (m *Manager) MemoryNodesSize() common.StorageSize {
-	size, _, _ := m.sdb.TrieDB().Size()
+	size, _, _ := m.trieDB.Size()
 	return size
 }
 
 // UpdateMetricNodes updates the metrics of the trie nodes in memory and the
 // trie node cache.
-func (m *Manager) UpdateMetricNodes() { m.sdb.TrieDB().UpdateMetricNodes() }
+func (m *Manager) UpdateMetricNodes() { m.trieDB.UpdateMetricNodes() }
 
 // NodeData returns the trie node or, failing that, the contract code of hash,
 // for serving the node data requests. It cannot retrieve the trie nodes keyed
 // with an ExtHash, nor the contract codes of the legacy scheme from disk.
 func (m *Manager) NodeData(hash common.Hash) ([]byte, error) {
-	entry, err := m.sdb.TrieDB().Node(hash.ExtendZero())
+	entry, err := m.trieDB.Node(hash.ExtendZero())
 	if len(entry) == 0 || err != nil {
 		// Read the contract code with prefix only to save unnecessary lookups.
-		entry, err = m.sdb.ContractCodeWithPrefix(hash)
+		entry, err = m.trieDB.ContractCodeWithPrefix(hash)
 	}
 	return entry, err
 }
 
 // ContractCode retrieves the contract code of hash from the cache or disk.
-func (m *Manager) ContractCode(hash common.Hash) ([]byte, error) { return m.sdb.ContractCode(hash) }
+func (m *Manager) ContractCode(hash common.Hash) ([]byte, error) { return m.trieDB.ContractCode(hash) }
 
 // AccountIterator steps over the accounts of a state in the order of their
 // hashes.
@@ -191,7 +191,7 @@ func (m *Manager) StorageIterator(root, accountHash, origin common.Hash) (Storag
 // ProveAccountRange returns the Merkle proof of the accounts at origin and,
 // unless it is zero, last in the state of root, for serving account ranges.
 func (m *Manager) ProveAccountRange(root, origin, last common.Hash) ([][]byte, error) {
-	tr, err := m.sdb.openTrie(root, nil)
+	tr, err := m.trieDB.OpenAccountTrie(root, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,7 @@ func (m *Manager) ProveAccountRange(root, origin, last common.Hash) ([][]byte, e
 // unless it is zero, last in the storage of the account of accountHash in the
 // state of root, for serving storage ranges.
 func (m *Manager) ProveStorageRange(root, accountHash, origin, last common.Hash) ([][]byte, error) {
-	accTrie, err := m.sdb.openTrie(root, nil)
+	accTrie, err := m.trieDB.OpenAccountTrie(root, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func (m *Manager) ProveStorageRange(root, accountHash, origin, last common.Hash)
 	if pacc == nil {
 		return nil, fmt.Errorf("account %x has no storage", accountHash)
 	}
-	stTrie, err := m.sdb.openStorageTrie(common.Address{}, pacc.GetStorageRoot(), nil)
+	stTrie, err := m.trieDB.OpenStorageTrie(common.Address{}, pacc.GetStorageRoot(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func accountByHash(tr statedb.StateTrie, hash common.Hash) (account.Account, err
 // expansions that count the database reads. It returns no node if the state of
 // root is not available.
 func (m *Manager) TrieNodesByPath(root common.Hash, pathsets [][][]byte, limit func(bytes uint64, loads int) bool) ([][]byte, error) {
-	accTrie, err := m.sdb.openTrie(root, nil)
+	accTrie, err := m.trieDB.OpenAccountTrie(root, nil)
 	if err != nil {
 		// We don't have the requested state available, bail out
 		return nil, nil
@@ -292,7 +292,7 @@ func (m *Manager) TrieNodesByPath(root common.Hash, pathsets [][][]byte, limit f
 			if pacc == nil {
 				break
 			}
-			stTrie, err := m.sdb.openStorageTrie(common.Address{}, pacc.GetStorageRoot(), nil)
+			stTrie, err := m.trieDB.OpenStorageTrie(common.Address{}, pacc.GetStorageRoot(), nil)
 			loads++ // always account database reads, even for failures
 			if err != nil {
 				break
@@ -333,11 +333,11 @@ func (m *Manager) DisableSnapshots() bool {
 // ModifiedAccounts returns the addresses of the accounts that differ between
 // the states of start and end.
 func (m *Manager) ModifiedAccounts(start, end common.Hash) ([]common.Address, error) {
-	oldTrie, err := m.sdb.openTrie(start, nil)
+	oldTrie, err := m.trieDB.OpenAccountTrie(start, nil)
 	if err != nil {
 		return nil, err
 	}
-	newTrie, err := m.sdb.openTrie(end, nil)
+	newTrie, err := m.trieDB.OpenAccountTrie(end, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -361,19 +361,19 @@ func (m *Manager) ModifiedAccounts(start, end common.Hash) ([]common.Address, er
 // trie of the contract at addr in the state of end that is not in the state of
 // start.
 func (m *Manager) ModifiedStorageNodes(addr common.Address, start, end common.Hash, visit func(hash common.Hash)) error {
-	startRoot, err := contractStorageRoot(start, m.sdb, addr)
+	startRoot, err := contractStorageRoot(start, m.trieDB, addr)
 	if err != nil {
 		return err
 	}
-	endRoot, err := contractStorageRoot(end, m.sdb, addr)
+	endRoot, err := contractStorageRoot(end, m.trieDB, addr)
 	if err != nil {
 		return err
 	}
-	oldTrie, err := m.sdb.openStorageTrie(addr, startRoot, nil)
+	oldTrie, err := m.trieDB.OpenStorageTrie(addr, startRoot, nil)
 	if err != nil {
 		return err
 	}
-	newTrie, err := m.sdb.openStorageTrie(addr, endRoot, nil)
+	newTrie, err := m.trieDB.OpenStorageTrie(addr, endRoot, nil)
 	if err != nil {
 		return err
 	}
@@ -393,7 +393,7 @@ func (m *Manager) ModifiedStorageNodes(addr common.Address, start, end common.Ha
 // and path is the hex path of the node in its trie. It returns the error of
 // opening the state of root, and the error that ended the walk early.
 func (m *Manager) ForEachTrieNode(root common.Hash, fn func(typ string, hash, parent common.Hash, path []byte)) (openErr, walkErr error) {
-	it, err := newNodeIterator(m.sdb.isolated(), root)
+	it, err := newNodeIterator(m.trieDB.Isolated(), root)
 	if err != nil {
 		return err, nil
 	}
@@ -406,7 +406,7 @@ func (m *Manager) ForEachTrieNode(root common.Hash, fn func(typ string, hash, pa
 // SubTrieRoots returns the hashes of the children of the root node of the
 // state trie of root, to walk the trie in parallel from each.
 func (m *Manager) SubTrieRoots(root common.Hash) ([]common.Hash, error) {
-	children, err := m.sdb.TrieDB().NodeChildren(root.ExtendZero())
+	children, err := m.trieDB.NodeChildren(root.ExtendZero())
 	if err != nil {
 		return nil, err
 	}
@@ -425,20 +425,20 @@ func OpenFlatTrie(dbm database.DBManager) error {
 
 // UsesFlatTrie reports whether the states use the flat trie.
 func (m *Manager) UsesFlatTrie() bool {
-	return m.sdb.TrieDB().FlatTrie() != nil
+	return m.trieDB.FlatTrie() != nil
 }
 
 // Preimage returns the preimage of hash written to disk, or nil if there is
 // none.
 func (m *Manager) Preimage(hash common.Hash) []byte {
-	return m.sdb.TrieDB().ReadPreimage(hash)
+	return m.trieDB.ReadPreimage(hash)
 }
 
 // VerifySnapshot checks the snapshot of the state of root against its trie,
 // opening the snapshot written to disk for the state of head without
 // regenerating it.
 func (m *Manager) VerifySnapshot(head, root common.Hash) error {
-	snaps, err := snapshot.New(m.db, m.sdb.TrieDB(), m.cfg.SnapshotCacheSize, head, false, false, false)
+	snaps, err := snapshot.New(m.db, m.trieDB, m.cfg.SnapshotCacheSize, head, false, false, false)
 	if err != nil {
 		logger.Error("Failed to open snapshot tree", "err", err)
 		return err
@@ -461,7 +461,7 @@ func (m *Manager) OpenSnapshots(head *types.Header) {
 		logger.Warn("Enabling snapshot recovery", "chainhead", head.Number.Uint64(), "diskbase", *layer)
 		recover = true
 	}
-	m.snaps, _ = snapshot.New(m.db, m.sdb.TrieDB(), m.cfg.SnapshotCacheSize, head.Root, m.cfg.SnapshotAsyncGen, true, recover)
+	m.snaps, _ = snapshot.New(m.db, m.trieDB, m.cfg.SnapshotCacheSize, head.Root, m.cfg.SnapshotAsyncGen, true, recover)
 }
 
 // RebuildSnapshots drops the snapshot and regenerates it for root in the
@@ -482,9 +482,8 @@ func (m *Manager) Start(chainLock sync.Locker) {
 	if cfg := m.cfg.TrieNodeCacheConfig; cfg.DumpPeriodically() {
 		logger.Info("LocalCache is used for trie node cache, start saving cache to file periodically",
 			"dir", cfg.FastCacheFileDir, "period", cfg.FastCacheSavePeriod)
-		trieDB := m.sdb.TrieDB()
 		m.wg.Go(func() {
-			trieDB.SaveCachePeriodically(cfg, m.quit)
+			m.trieDB.SaveCachePeriodically(cfg, m.quit)
 		})
 	}
 }
@@ -505,31 +504,30 @@ func (m *Manager) Stop(head, recent *types.Header) error {
 		}
 		m.snaps.Release()
 	}
-	triedb := m.sdb.TrieDB()
 	if !m.cfg.ArchiveMode {
 		if recent == nil {
 			return errors.New("recent block not found")
 		}
 		number := head.Number.Uint64()
 		logger.Info("Writing cached state to disk", "block", recent.Number, "hash", recent.Hash(), "root", recent.Root)
-		if err := triedb.Commit(recent.Root, true, number); err != nil {
+		if err := m.trieDB.Commit(recent.Root, true, number); err != nil {
 			logger.Error("Failed to commit recent state trie", "err", err)
 		}
 		if snapBase != (common.Hash{}) {
 			logger.Info("Writing snapshot state to disk", "root", snapBase)
-			if err := triedb.Commit(snapBase, true, number); err != nil {
+			if err := m.trieDB.Commit(snapBase, true, number); err != nil {
 				logger.Error("Failed to commit recent state trie", "err", err)
 			}
 		}
 		for !m.triegc.Empty() {
-			triedb.Dereference(m.triegc.PopItem().(common.Hash))
+			m.trieDB.Dereference(m.triegc.PopItem().(common.Hash))
 		}
-		if size, _, _ := triedb.Size(); size != 0 {
+		if size, _, _ := m.trieDB.Size(); size != 0 {
 			logger.Error("Dangling trie nodes after full cleanup")
 		}
 	}
-	if triedb.TrieNodeCache() != nil {
-		_ = triedb.TrieNodeCache().Close()
+	if m.trieDB.TrieNodeCache() != nil {
+		_ = m.trieDB.TrieNodeCache().Close()
 	}
 	return nil
 }
@@ -538,8 +536,8 @@ func (m *Manager) Stop(head, recent *types.Header) error {
 // nodes keep it in memory and write it every BlockInterval blocks, when the
 // chain requires it, or as memory runs out.
 func (m *Manager) Commit(header *types.Header, sdb *StateDB, mustCommit bool) error {
-	sdb.db.rLockGCCachedNode()
-	defer sdb.db.rUnlockGCCachedNode()
+	sdb.db.RLockGCCachedNode()
+	defer sdb.db.RUnlockGCCachedNode()
 
 	number := header.Number.Uint64()
 	root, err := sdb.Commit(true)
@@ -547,11 +545,10 @@ func (m *Manager) Commit(header *types.Header, sdb *StateDB, mustCommit bool) er
 		return err
 	}
 	m.updateSnapshots(sdb, root)
-	trieDB := m.sdb.TrieDB()
-	trieDB.UpdateMetricNodes()
+	m.trieDB.UpdateMetricNodes()
 
 	if m.cfg.ArchiveMode {
-		if err := trieDB.Commit(root, false, number); err != nil {
+		if err := m.trieDB.Commit(root, false, number); err != nil {
 			return err
 		}
 		m.startPreparedMigration(number, root)
@@ -563,11 +560,11 @@ func (m *Manager) Commit(header *types.Header, sdb *StateDB, mustCommit bool) er
 		return nil
 	}
 
-	trieDB.ReferenceRoot(root) // metadata reference to keep trie alive
+	m.trieDB.ReferenceRoot(root) // metadata reference to keep trie alive
 
 	// If we exceeded our memory allowance, flush matured singleton nodes to disk
 	var (
-		nodesSize, _, preimagesSize = trieDB.Size()
+		nodesSize, _, preimagesSize = m.trieDB.Size()
 		nodesSizeLimit              = common.StorageSize(m.cfg.CacheSize) * 1024 * 1024
 	)
 	trieDBNodesSizeBytesGauge.Update(int64(nodesSize))
@@ -576,20 +573,20 @@ func (m *Manager) Commit(header *types.Header, sdb *StateDB, mustCommit bool) er
 	if nodesSize > nodesSizeLimit || preimagesSize > 4*1024*1024 {
 		// NOTE-Kaia Not to change the original behavior, error is not returned.
 		// Error should be returned if it is thought to be safe in the future.
-		if err := trieDB.Cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
+		if err := m.trieDB.Cap(nodesSizeLimit - database.IdealBatchSize); err != nil {
 			logger.Error("Error from trieDB.Cap", "err", err, "limit", nodesSizeLimit-database.IdealBatchSize)
 		}
 	}
 
 	if mustCommit || m.commitRequiredAt(number) {
-		if err := trieDB.Commit(header.Root, true, number); err != nil {
+		if err := m.trieDB.Commit(header.Root, true, number); err != nil {
 			return err
 		}
 		logger.Trace("Committed the state trie into the disk", "blocknum", number)
 
 		if m.startPreparedMigration(number, root) {
 			// flush referenced trie nodes out to new stateTrieDB
-			if err := trieDB.Cap(0); err != nil {
+			if err := m.trieDB.Cap(0); err != nil {
 				logger.Error("Error from trieDB.Cap by state migration", "err", err)
 			}
 		}
@@ -599,7 +596,7 @@ func (m *Manager) Commit(header *types.Header, sdb *StateDB, mustCommit bool) er
 			m.chPrune <- number
 		}
 
-		if dm := trieDB.FlatTrie(); dm != nil {
+		if dm := m.trieDB.FlatTrie(); dm != nil {
 			if err := dm.CommitWrites(); err != nil {
 				return err
 			}
@@ -650,20 +647,20 @@ func (m *Manager) SetLastCommitted(header *types.Header) {
 // WritePreimages writes the preimages collected by sdb, the state of header,
 // to disk.
 func (m *Manager) WritePreimages(header *types.Header, sdb *StateDB) {
-	m.sdb.TrieDB().WritePreimages(header.Number.Uint64(), sdb.preimages)
+	m.trieDB.WritePreimages(header.Number.Uint64(), sdb.preimages)
 }
 
 // EnablePruning writes the live pruning flag to the database if the chain at
 // head has not advanced yet. Once written, the flag stays.
 func (m *Manager) EnablePruning(head uint64) error {
-	if m.sdb.TrieDB().ReadPruningEnabled() {
+	if m.trieDB.ReadPruningEnabled() {
 		return nil
 	}
 	if head > 0 {
 		return errors.New("cannot enable live pruning after chain has advanced")
 	}
 	logger.Info("Writing live pruning flag to database")
-	m.sdb.TrieDB().WritePruningEnabled()
+	m.trieDB.WritePruningEnabled()
 	return nil
 }
 
@@ -677,9 +674,9 @@ func (m *Manager) SetUpPruning(head uint64) error {
 		}
 	}
 
-	if m.sdb.TrieDB().ReadPruningEnabled() && m.cfg.LivePruningRetention != 0 {
+	if m.trieDB.ReadPruningEnabled() && m.cfg.LivePruningRetention != 0 {
 		logger.Info("Live pruning is enabled", "retention", m.cfg.LivePruningRetention)
-	} else if !m.sdb.TrieDB().ReadPruningEnabled() {
+	} else if !m.trieDB.ReadPruningEnabled() {
 		logger.Info("Live pruning is disabled because flag not stored in database")
 	} else if m.cfg.LivePruningRetention == 0 {
 		logger.Info("Live pruning is disabled because retention is set to zero")
@@ -689,13 +686,11 @@ func (m *Manager) SetUpPruning(head uint64) error {
 
 // livePruning reports whether the nodes a state made obsolete are deleted.
 func (m *Manager) livePruning() bool {
-	return m.sdb.TrieDB().ReadPruningEnabled() && m.cfg.LivePruningRetention != 0
+	return m.trieDB.ReadPruningEnabled() && m.cfg.LivePruningRetention != 0
 }
 
 // gcLoop drops from memory the states older than TriesInMemory blocks.
 func (m *Manager) gcLoop() {
-	trieDB := m.sdb.TrieDB()
-
 	m.wg.Go(func() {
 		for {
 			select {
@@ -717,7 +712,7 @@ func (m *Manager) gcLoop() {
 						m.triegc.Push(root, number)
 						break
 					}
-					trieDB.Dereference(root.(common.Hash))
+					m.trieDB.Dereference(root.(common.Hash))
 					cnt++
 				}
 				logger.Debug("GC cached node", "currentBlk", blkNum, "chosenBlk", chosen, "deferenceCnt", cnt)
@@ -745,10 +740,10 @@ func (m *Manager) pruneLoop() {
 				limit := num - m.cfg.LivePruningRetention // Prune [1, latest - retention]
 
 				startTime := time.Now()
-				marks := m.sdb.TrieDB().ReadPruningMarks(startNum, limit+1)
-				m.sdb.TrieDB().PruneTrieNodes(marks)
-				m.sdb.TrieDB().DeletePruningMarks(marks)
-				m.sdb.TrieDB().WriteLastPrunedBlockNumber(limit)
+				marks := m.trieDB.ReadPruningMarks(startNum, limit+1)
+				m.trieDB.PruneTrieNodes(marks)
+				m.trieDB.DeletePruningMarks(marks)
+				m.trieDB.WriteLastPrunedBlockNumber(limit)
 
 				logger.Info("Pruned trie nodes", "number", num, "start", startNum, "limit", limit,
 					"count", len(marks), "elapsed", time.Since(startTime))
@@ -764,17 +759,17 @@ func (m *Manager) pruneLoop() {
 // SaveTrieNodeCacheToDisk saves the trie node cache to its file in the
 // background.
 func (m *Manager) SaveTrieNodeCacheToDisk() error {
-	if err := m.sdb.TrieDB().CanSaveTrieNodeCacheToFile(); err != nil {
+	if err := m.trieDB.CanSaveTrieNodeCacheToFile(); err != nil {
 		return err
 	}
-	go m.sdb.TrieDB().SaveTrieNodeCacheToFile(m.cfg.TrieNodeCacheConfig.FastCacheFileDir, runtime.NumCPU()/2)
+	go m.trieDB.SaveTrieNodeCacheToFile(m.cfg.TrieNodeCacheConfig.FastCacheFileDir, runtime.NumCPU()/2)
 	return nil
 }
 
 // GenesisStateAt returns the state to write the genesis block on, on top of
 // the state of base.
 func (m *Manager) GenesisStateAt(base common.Hash) (*StateDB, error) {
-	return openState(base, m.sdb, nil, &statedb.TrieOpts{BaseBlockNumber: 0, CommitGenesis: true})
+	return openState(base, m.trieDB, nil, &statedb.TrieOpts{CommitGenesis: true})
 }
 
 // FlushState writes the trie of the state of root, committed to memory, and
@@ -782,7 +777,7 @@ func (m *Manager) GenesisStateAt(base common.Hash) (*StateDB, error) {
 // the chain, as for blocks made outside the chain. number is the block of the
 // state.
 func (m *Manager) FlushState(root common.Hash, number uint64) error {
-	return m.sdb.Commit(root, false, number)
+	return m.trieDB.Commit(root, false, number)
 }
 
 // stateUse is what a state is opened for, which decides where it reads from
@@ -802,18 +797,18 @@ func (m *Manager) open(header *types.Header, use stateUse) (*StateDB, error) {
 	switch use {
 	case forProcess:
 		if m.livePruning() {
-			return openState(root, m.sdb, m.snaps, &statedb.TrieOpts{PruningBlockNumber: header.Number.Uint64()})
+			return openState(root, m.trieDB, m.snaps, &statedb.TrieOpts{PruningBlockNumber: header.Number.Uint64()})
 		}
 	case forPrefetch:
 		var snaps *snapshot.Tree
 		if m.cfg.TrieNodeCacheConfig.UseSnapshotForPrefetch {
 			snaps = m.snaps
 		}
-		return openState(root, m.sdb, snaps, &statedb.TrieOpts{Prefetching: true})
+		return openState(root, m.trieDB, snaps, &statedb.TrieOpts{Prefetching: true})
 	case forReplay:
-		return openState(root, m.sdb.isolated(), nil, nil)
+		return openState(root, m.trieDB.Isolated(), nil, nil)
 	}
-	return openState(root, m.sdb, m.snaps, nil)
+	return openState(root, m.trieDB, m.snaps, nil)
 }
 
 // StateAt returns the state of header.
@@ -847,10 +842,10 @@ var errNotPersisted = errors.New("the node does not exist in cached node")
 
 // PersistentStateAt returns the state of header if its root node is on disk.
 func (m *Manager) PersistentStateAt(header *types.Header) (*StateDB, error) {
-	if !m.sdb.TrieDB().DoesExistNodeInPersistent(header.Root.ExtendZero()) {
+	if !m.trieDB.DoesExistNodeInPersistent(header.Root.ExtendZero()) {
 		return nil, errNotPersisted
 	}
-	return openState(header.Root, m.sdb, m.snaps, nil)
+	return openState(header.Root, m.trieDB, m.snaps, nil)
 }
 
 // PinnedStateAt returns the state of header, keeping its trie nodes in memory
@@ -860,7 +855,7 @@ func (m *Manager) PinnedStateAt(header *types.Header) (*StateDB, func(), error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	trieDB, root := m.sdb.TrieDB(), header.Root
+	trieDB, root := m.trieDB, header.Root
 	trieDB.ReferenceRoot(root)
 	return sdb, func() { trieDB.Dereference(root) }, nil
 }
@@ -878,7 +873,7 @@ func (m *Manager) AfterBlock(sdb *StateDB, block *types.Block, prev common.Hash)
 	if err != nil {
 		return nil, common.Hash{}, fmt.Errorf("state reset after block %d failed: %v", block.NumberU64(), err)
 	}
-	trieDB := sdb.db.TrieDB()
+	trieDB := sdb.db
 	trieDB.ReferenceRoot(root)
 	if !common.EmptyHash(prev) {
 		trieDB.Dereference(prev)
@@ -895,18 +890,18 @@ func (m *Manager) AfterBlock(sdb *StateDB, block *types.Block, prev common.Hash)
 // ReleaseState drops a reference to the state of root kept in memory by the
 // state database of sdb, such as the one AfterBlock or PinnedStateAt keeps.
 func (m *Manager) ReleaseState(sdb *StateDB, root common.Hash) {
-	sdb.db.TrieDB().Dereference(root)
+	sdb.db.Dereference(root)
 }
 
 // CheckMerkleState returns the error of opening the Merkle account trie of
 // root, which fast sync writes even if the flat trie is used.
 func (m *Manager) CheckMerkleState(root common.Hash) error {
-	return m.sdb.TrieDB().CheckMerkleState(root)
+	return m.trieDB.CheckMerkleState(root)
 }
 
 // HasState reports whether the state trie of root is available.
 func (m *Manager) HasState(root common.Hash) bool {
-	_, err := m.sdb.openTrie(root, nil)
+	_, err := m.trieDB.OpenAccountTrie(root, nil)
 	return err == nil
 }
 
@@ -916,7 +911,7 @@ func (m *Manager) CheckRewind(head uint64) error {
 	// With the live pruning enabled, an attempt to SetHead into a state-pruned block number
 	// may result in an infinite loop, trying to find the existing block (probably the genesis block).
 	// If the target `head` is below the surviving block numbers, SetHead early exits with an error.
-	if lastPruned, err := m.sdb.TrieDB().ReadLastPrunedBlockNumber(); err == nil && head <= lastPruned {
+	if lastPruned, err := m.trieDB.ReadLastPrunedBlockNumber(); err == nil && head <= lastPruned {
 		return fmt.Errorf("[SetHead] Cannot rewind to a state-pruned block number. lastPrunedBlock=%d targetHead=%d",
 			lastPruned, head)
 	}
@@ -1022,13 +1017,13 @@ func migrationCommit(s *statedb.TrieSync, batch database.TablesBatch) (int, erro
 	return written, nil
 }
 
-func concurrentRead(db stateDatabase, quitCh chan struct{}, hashCh chan common.Hash, resultCh chan statedb.SyncResult) {
+func concurrentRead(db *statedb.Database, quitCh chan struct{}, hashCh chan common.Hash, resultCh chan statedb.SyncResult) {
 	for {
 		select {
 		case <-quitCh:
 			return
 		case hash := <-hashCh:
-			data, err := db.TrieDB().NodeFromOld(hash.ExtendZero())
+			data, err := db.NodeFromOld(hash.ExtendZero())
 			if err != nil {
 				data, err = db.ContractCode(hash)
 			}
@@ -1126,7 +1121,7 @@ func (m *Manager) endTask() {
 // ResumeMigration continues the migration the node was stopped in, at the
 // block headerByNumber returns for its number.
 func (m *Manager) ResumeMigration(headerByNumber func(number uint64) *types.Header) {
-	number, ok := m.sdb.TrieDB().MigrationStatus()
+	number, ok := m.trieDB.MigrationStatus()
 	if !ok {
 		m.db.RemoveLeftovers()
 		return
@@ -1148,11 +1143,11 @@ func (m *Manager) ResumeMigration(headerByNumber func(number uint64) *types.Head
 
 // PrepareMigration makes the migration start at the next state written to disk.
 func (m *Manager) PrepareMigration(head uint64) error {
-	if m.sdb.TrieDB().ReadPruningEnabled() {
+	if m.trieDB.ReadPruningEnabled() {
 		return errors.New("state migration not supported with live pruning enabled")
 	}
 
-	if m.sdb.TrieDB().InMigration() {
+	if m.trieDB.InMigration() {
 		return errors.New("migration already started")
 	}
 	if _, err := m.beginTask(preparedMigrationTask); err != nil {
@@ -1185,7 +1180,7 @@ func (m *Manager) startPreparedMigration(number uint64, root common.Hash) bool {
 	}
 	logger.Info("State migration is started", "block", number, "root", root)
 
-	if err := m.sdb.TrieDB().StartMigration(number); err != nil {
+	if err := m.trieDB.StartMigration(number); err != nil {
 		logger.Error("Failed to start state migration", "err", err)
 		m.endTask()
 		return true
@@ -1215,7 +1210,7 @@ func (m *Manager) migrateState(rootHash common.Hash, stop <-chan struct{}) (retu
 		if returnErr != errQuitBySignal {
 			// lock to prevent from a conflict of state DB close and state DB write
 			m.chainLock.Lock()
-			m.sdb.TrieDB().FinishMigration(returnErr == nil)
+			m.trieDB.FinishMigration(returnErr == nil)
 			m.chainLock.Unlock()
 		}
 		m.mu.Lock()
@@ -1226,12 +1221,12 @@ func (m *Manager) migrateState(rootHash common.Hash, stop <-chan struct{}) (retu
 
 	start := time.Now()
 
-	srcState := m.sdb
-	dstState := newDatabase(m.db)
+	srcState := m.trieDB
+	dstState := statedb.NewDatabase(m.db)
 
 	// NOTE: lruCache is mandatory when state migration and block processing are executed simultaneously
 	lruCache, _ := lru.New(int(2 * units.Giga / common.HashLength)) // 2GB for 62,500,000 common.Hash key values
-	trieSync := NewStateSync(rootHash, dstState.TrieDB(), nil, lruCache, nil)
+	trieSync := NewStateSync(rootHash, dstState, nil, lruCache, nil)
 	var queue []common.Hash
 
 	quitCh := make(chan struct{})
@@ -1246,7 +1241,7 @@ func (m *Manager) migrateState(rootHash common.Hash, stop <-chan struct{}) (retu
 		go concurrentRead(srcState, quitCh, hashCh, resultCh)
 	}
 
-	stateTrieBatch := dstState.TrieDB().NewBatch()
+	stateTrieBatch := dstState.NewBatch()
 	defer stateTrieBatch.Release()
 	stats := migrationStats{initialStartTime: start, startTime: mclock.Now()}
 
@@ -1353,18 +1348,18 @@ var (
 )
 
 // checkStateConsistencyParallel checks the consistency of all state/storage trie of given two state databases in parallel.
-func checkStateConsistencyParallel(oldDB stateDatabase, newDB stateDatabase, root common.Hash, quitCh chan struct{}) error {
+func checkStateConsistencyParallel(oldDB *statedb.Database, newDB *statedb.Database, root common.Hash, quitCh chan struct{}) error {
 	// Check if the tries can be called
-	_, err := oldDB.openTrie(root, nil)
+	_, err := oldDB.OpenAccountTrie(root, nil)
 	if err != nil {
 		return fmt.Errorf("can not open oldDB trie: %w", err)
 	}
-	_, err = newDB.openTrie(root, nil)
+	_, err = newDB.OpenAccountTrie(root, nil)
 	if err != nil {
 		return fmt.Errorf("can not open newDB trie: %w", err)
 	}
 	// get children hash
-	children, err := oldDB.TrieDB().NodeChildren(root.ExtendZero()) // does not work with Live Pruning
+	children, err := oldDB.NodeChildren(root.ExtendZero()) // does not work with Live Pruning
 	if err != nil {
 		logger.Error("cannot start CheckStateConsistencyParallel", "err", err)
 		return fmt.Errorf("cannot get children before consistency check: %w", err)
@@ -1414,7 +1409,7 @@ func checkStateConsistencyParallel(oldDB stateDatabase, newDB stateDatabase, roo
 // concurrentIterator checks the consistency of all state/storage trie of given two state database
 // and pass the result via the channel. The 'root' here can be a subtrie root.
 // Does not work with Live Pruning.
-func concurrentIterator(oldDB stateDatabase, newDB stateDatabase, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
+func concurrentIterator(oldDB *statedb.Database, newDB *statedb.Database, root common.ExtHash, quit chan struct{}, resultCh chan struct{}, finishCh chan error) (resultErr error) {
 	defer func() {
 		finishCh <- resultErr
 	}()
@@ -1497,7 +1492,7 @@ func (m *Manager) setMigrationProgress(stats *migrationStats, pending int) {
 
 // StopMigration stops the running migration.
 func (m *Manager) StopMigration() error {
-	if !m.sdb.TrieDB().InMigration() {
+	if !m.trieDB.InMigration() {
 		return errors.New("not in migration")
 	}
 
@@ -1510,7 +1505,7 @@ func (m *Manager) StopMigration() error {
 // MigrationStatus returns if it is in migration, the block number of in migration,
 // number of committed blocks and number of pending blocks
 func (m *Manager) MigrationStatus() (bool, uint64, int, int, int, float64, error) {
-	number, inMigration := m.sdb.TrieDB().MigrationStatus()
+	number, inMigration := m.trieDB.MigrationStatus()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return inMigration, number, m.mig.read, m.mig.committed, m.mig.pending, m.mig.progress, m.mig.err
@@ -1633,7 +1628,7 @@ func (m *Manager) StartWarmUp(minLoad uint) error {
 		return err
 	}
 	// retrieve children nodes of state trie root node
-	children, err := db.TrieDB().NodeChildren(block.Root.ExtendZero())
+	children, err := db.NodeChildren(block.Root.ExtendZero())
 	if err != nil {
 		return err
 	}
@@ -1678,12 +1673,12 @@ func (m *Manager) StartCollectingTrieStats(contractAddr common.Address) error {
 		return err
 	}
 
-	mainTrieDB := m.sdb.TrieDB()
+	mainTrieDB := m.trieDB
 	cache := mainTrieDB.TrieNodeCache()
 	if cache == nil {
 		return fmt.Errorf("target cache is nil")
 	}
-	db := m.sdb.isolated()
+	db := m.trieDB.Isolated()
 
 	startNode := block.Root.ExtendZero()
 	// If the contractAddr is given, start collecting stats from the root of storage trie
@@ -1698,7 +1693,7 @@ func (m *Manager) StartCollectingTrieStats(contractAddr common.Address) error {
 		}
 	}
 
-	children, err := db.TrieDB().NodeChildren(startNode)
+	children, err := db.NodeChildren(startNode)
 	if err != nil {
 		logger.Error("Failed to retrieve the children of start node", "err", err)
 		return err
@@ -1712,15 +1707,15 @@ func (m *Manager) StartCollectingTrieStats(contractAddr common.Address) error {
 }
 
 // collectChildrenStats wraps CollectChildrenStats, in order to send finish signal to resultCh.
-func collectChildrenStats(db stateDatabase, child common.ExtHash, resultCh chan<- statedb.NodeInfo) {
-	db.TrieDB().CollectChildrenStats(child, 2, resultCh)
+func collectChildrenStats(db *statedb.Database, child common.ExtHash, resultCh chan<- statedb.NodeInfo) {
+	db.CollectChildrenStats(child, 2, resultCh)
 	resultCh <- statedb.NodeInfo{Finished: true}
 }
 
 // collectTrieStats is the main function of collecting trie statistics.
 // It spawns goroutines for the upper-most children and iterates each sub-trie.
-func collectTrieStats(db stateDatabase, startNode common.ExtHash) {
-	children, err := db.TrieDB().NodeChildren(startNode)
+func collectTrieStats(db *statedb.Database, startNode common.ExtHash) {
+	children, err := db.NodeChildren(startNode)
 	if err != nil {
 		logger.Error("Failed to retrieve the children of start node", "err", err)
 	}
@@ -1780,7 +1775,7 @@ func printDepthStats(depthCounter map[int]int) {
 	}
 }
 
-func contractStorageRoot(root common.Hash, db stateDatabase, contractAddr common.Address) (common.ExtHash, error) {
+func contractStorageRoot(root common.Hash, db *statedb.Database, contractAddr common.Address) (common.ExtHash, error) {
 	stateDB, err := openState(root, db, nil, nil)
 	if err != nil {
 		return common.ExtHash{}, fmt.Errorf("failed to get StateDB - %w", err)
@@ -1800,22 +1795,22 @@ func (m *Manager) lastCommittedHeader() (*types.Header, error) {
 }
 
 // prepareWarmUp creates and returns resources needed for state warm-up.
-func (m *Manager) prepareWarmUp() (*types.Header, stateDatabase, *statedb.Database, error) {
+func (m *Manager) prepareWarmUp() (*types.Header, *statedb.Database, *statedb.Database, error) {
 	block, err := m.lastCommittedHeader()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	mainTrieDB := m.sdb.TrieDB()
+	mainTrieDB := m.trieDB
 	cache := mainTrieDB.TrieNodeCache()
 	if cache == nil {
 		return nil, nil, nil, fmt.Errorf("target cache is nil")
 	}
-	db := m.sdb.isolated()
+	db := m.trieDB.Isolated()
 	return block, db, mainTrieDB, nil
 }
 
-func prepareContractWarmUp(root common.Hash, db stateDatabase, contractAddr common.Address) (common.ExtHash, statedb.StateTrie, error) {
+func prepareContractWarmUp(root common.Hash, db *statedb.Database, contractAddr common.Address) (common.ExtHash, statedb.StateTrie, error) {
 	stateDB, err := openState(root, db, nil, nil)
 	if err != nil {
 		return common.ExtHash{}, nil, fmt.Errorf("failed to get StateDB, err: %w", err)
@@ -1824,7 +1819,7 @@ func prepareContractWarmUp(root common.Hash, db stateDatabase, contractAddr comm
 	if err != nil {
 		return common.ExtHash{}, nil, err
 	}
-	storageTrie, err := db.openStorageTrie(contractAddr, storageTrieRoot, nil)
+	storageTrie, err := db.OpenStorageTrie(contractAddr, storageTrieRoot, nil)
 	if err != nil {
 		return common.ExtHash{}, nil, err
 	}
@@ -1844,7 +1839,7 @@ func (m *Manager) StartContractWarmUp(contractAddr common.Address, minLoad uint)
 		return fmt.Errorf("failed to prepare contract warm-up, err: %w", err)
 	}
 	// retrieve children nodes of contract storage trie root node
-	children, err := db.TrieDB().NodeChildren(storageTrieRoot)
+	children, err := db.NodeChildren(storageTrieRoot)
 	if err != nil {
 		return err
 	}

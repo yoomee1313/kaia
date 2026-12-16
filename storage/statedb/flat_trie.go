@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 
 	"github.com/erigontech/erigon-lib/kaiatrie"
+	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/rlp"
@@ -62,6 +63,26 @@ func (db *Database) FlatTrie() *kaiatrie.DomainsManager {
 	return flatTrie(db.diskDB)
 }
 
+// blockNumberFromRoot returns the number of the block of the state root, which
+// the flat trie reads the state as of.
+func blockNumberFromRoot(dm *kaiatrie.DomainsManager, root common.Hash) (uint64, error) {
+	// Skip if empty (i.e. temporary) trie or at genesis block.
+	if common.EmptyHash(root) || root == types.EmptyRootHash {
+		return 0, nil
+	}
+
+	num, ok, err := dm.ReadBlockNumByRoot(root.Bytes())
+	if err != nil {
+		logger.Warn("cannot find block number from stateRoot", "root", root.Hex(), "err", err)
+		return 0, err
+	} else if ok {
+		return num, nil
+	} else {
+		logger.Warn("cannot find block number from stateRoot", "root", root.Hex(), "err", nil)
+		return 0, fmt.Errorf("block number not found for root %s", root.Hex())
+	}
+}
+
 // flatTrie returns the flat trie attached to db, or nil if there is none.
 func flatTrie(db database.Tables) *kaiatrie.DomainsManager {
 	dm, _ := db.Attach(flatTrieKey{}, func() any { return noFlatTrie{} }).(*kaiatrie.DomainsManager)
@@ -79,12 +100,18 @@ type FlatAccountTrie struct {
 	baseNum uint64
 }
 
+// NewFlatAccountTrie opens the account trie of root, which reads the state as
+// of the block of root.
 func NewFlatAccountTrie(dm *kaiatrie.DomainsManager, root common.Hash, opts *TrieOpts) (*FlatAccountTrie, error) {
 	if opts == nil {
 		opts = &TrieOpts{}
 	}
-	dt := kaiatrie.NewDeferredAccountTrie(dm, root.Bytes(), opts.BaseBlockNumber, opts.CommitGenesis)
-	return &FlatAccountTrie{dm: dm, dt: dt, baseNum: opts.BaseBlockNumber}, nil
+	blockNum, err := blockNumberFromRoot(dm, root)
+	if err != nil {
+		return nil, err
+	}
+	dt := kaiatrie.NewDeferredAccountTrie(dm, root.Bytes(), blockNum, opts.CommitGenesis)
+	return &FlatAccountTrie{dm: dm, dt: dt, baseNum: blockNum}, nil
 }
 
 func (t *FlatAccountTrie) GetKey(key []byte) []byte {
@@ -182,7 +209,7 @@ func NewFlatStorageTrie(dm *kaiatrie.DomainsManager, addr common.Address, storag
 		return nil, errors.New("account trie is not set")
 	}
 	dt := kaiatrie.NewDeferredStorageTrie(opts.AccountTrie.dt, addr.Bytes(), storageRoot.Bytes())
-	return &FlatStorageTrie{dm: dm, dt: dt, addr: addr, baseNum: opts.BaseBlockNumber}, nil
+	return &FlatStorageTrie{dm: dm, dt: dt, addr: addr, baseNum: opts.AccountTrie.baseNum}, nil
 }
 
 func (t *FlatStorageTrie) GetKey(key []byte) []byte {
