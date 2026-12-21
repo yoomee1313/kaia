@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"net"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -40,51 +39,6 @@ func getTestRedisConfig() *TrieNodeCacheConfig {
 		RedisEndpoints:     []string{"redis:6379"},
 		RedisClusterEnable: false,
 	}
-}
-
-func TestSubscription(t *testing.T) {
-	storage.SkipLocalTest(t)
-
-	msg1 := "testMessage1"
-	msg2 := "testMessage2"
-
-	wg := sync.WaitGroup{}
-
-	wg.Go(func() {
-		cache, err := newRedisCache(getTestRedisConfig())
-		assert.Nil(t, err)
-
-		ch := cache.SubscribeBlockCh()
-
-		select {
-		case actualMsg := <-ch:
-			assert.Equal(t, msg1, actualMsg.Payload)
-		case <-time.After(time.Second):
-			panic("timeout")
-		}
-
-		select {
-		case actualMsg := <-ch:
-			assert.Equal(t, msg2, actualMsg.Payload)
-		case <-time.After(time.Second):
-			panic("timeout")
-		}
-
-	})
-	time.Sleep(sleepDurationForAsyncBehavior)
-
-	cache, err := newRedisCache(getTestRedisConfig())
-	assert.Nil(t, err)
-
-	if err := cache.PublishBlock(msg1); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := cache.PublishBlock(msg2); err != nil {
-		t.Fatal(err)
-	}
-
-	wg.Wait()
 }
 
 // TestRedisCache tests basic operations of redis cache
@@ -250,7 +204,7 @@ func TestRedisCache_Timeout(t *testing.T) {
 		ReadTimeout:  redisCacheTimeout,
 		WriteTimeout: redisCacheTimeout,
 		MaxRetries:   0,
-	}), nil, nil}
+	}), nil}
 
 	key, value := randBytes(32), randBytes(500)
 

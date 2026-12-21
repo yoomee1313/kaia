@@ -20,18 +20,19 @@ package blockchain
 
 import (
 	"os"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v7"
 	"github.com/influxdata/influxdb/pkg/deep"
-	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
-	mock_statedb "github.com/kaiachain/kaia/storage/statedb/mocks"
+	"github.com/stretchr/testify/assert"
 )
 
 func getTestBlock(t *testing.T) types.Block {
@@ -99,9 +100,7 @@ func getTestLogs(t *testing.T) ([]*types.Receipt, []*types.LogForStorage, []byte
 }
 
 func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
-	defer mockCtrl.Finish()
-	mockTrieNodeCache := mock_statedb.NewMockTrieNodeCache(mockCtrl)
+	kes := &testKESStore{}
 
 	chainCh := make(chan ChainEvent)
 	logsCh := make(chan []*types.Log)
@@ -109,7 +108,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 	defer close(logsCh)
 
 	// prepare Blockchain to be tested
-	bc := BlockChain{stateCache: state.NewDatabaseWithExistingCache(database.NewMemoryDBManager(), mockTrieNodeCache)}
+	bc := BlockChain{kes: kes}
 	bc.SubscribeChainEvent(chainCh)
 	bc.SubscribeLogsEvent(logsCh)
 
@@ -154,7 +153,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 
 	// in normal case, block logs are retrieved by remote cache
 	{
-		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return(encodedBlockLogs).Times(1)
+		kes.logs = map[string][]byte{string(blockLogsKey): encodedBlockLogs}
 		bc.db = nil
 
 		go checkSubscribedData()
@@ -169,7 +168,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 
 	// if remote cache has invalid block logs, block logs are retrieved by database
 	{
-		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return([]byte{0x1, 0x2}).Times(1)
+		kes.logs = map[string][]byte{string(blockLogsKey): []byte{0x1, 0x2}}
 		bc.db = database.NewMemoryDBManager()
 		bc.db.WriteReceipts(block.Hash(), block.NumberU64(), receipts)
 
@@ -185,7 +184,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 
 	// if remote cache doesn't have block logs, block logs are retrieved by database
 	{
-		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return(nil).Times(1)
+		kes.logs = map[string][]byte{string(blockLogsKey): nil}
 		bc.db = database.NewMemoryDBManager()
 		bc.db.WriteReceipts(block.Hash(), block.NumberU64(), receipts)
 
@@ -198,4 +197,64 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 			t.Fatal("timeout")
 		}
 	}
+}
+
+type testKESStore struct {
+	logs map[string][]byte
+}
+
+func (s *testKESStore) publishBlock(msg string) error          { return nil }
+func (s *testKESStore) subscribeBlocks() <-chan *redis.Message { return nil }
+func (s *testKESStore) unsubscribeBlocks() error               { return nil }
+func (s *testKESStore) setBlockLogs(key, logs []byte)          { s.logs[string(key)] = logs }
+func (s *testKESStore) blockLogs(key []byte) []byte            { return s.logs[string(key)] }
+func (s *testKESStore) close() error                           { return nil }
+
+func TestRedisKESStore_Subscription(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mr.Close()
+
+	config := KESConfig{RedisEndpoints: []string{mr.Addr()}}
+	msg1 := "testMessage1"
+	msg2 := "testMessage2"
+
+	wg := sync.WaitGroup{}
+
+	wg.Go(func() {
+		kes, err := newRedisKESStore(config)
+		assert.Nil(t, err)
+
+		ch := kes.subscribeBlocks()
+
+		select {
+		case actualMsg := <-ch:
+			assert.Equal(t, msg1, actualMsg.Payload)
+		case <-time.After(time.Second):
+			panic("timeout")
+		}
+
+		select {
+		case actualMsg := <-ch:
+			assert.Equal(t, msg2, actualMsg.Payload)
+		case <-time.After(time.Second):
+			panic("timeout")
+		}
+	})
+	time.Sleep(100 * time.Millisecond)
+
+	kes, err := newRedisKESStore(config)
+	assert.Nil(t, err)
+
+	if err := kes.publishBlock(msg1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := kes.publishBlock(msg2); err != nil {
+		t.Fatal(err)
+	}
+
+	wg.Wait()
 }

@@ -136,6 +136,7 @@ type Config struct {
 	SenderTxHashIndexing bool
 	ParallelDBWrite      bool
 	TrieNodeCacheConfig  statedb.TrieNodeCacheConfig
+	KES                  blockchain.KESConfig
 	SnapshotCacheSize    int
 	SnapshotAsyncGen     bool
 

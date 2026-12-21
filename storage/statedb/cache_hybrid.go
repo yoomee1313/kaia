@@ -18,8 +18,6 @@
 
 package statedb
 
-import "github.com/go-redis/redis/v7"
-
 func newHybridCache(config *TrieNodeCacheConfig) (TrieNodeCache, error) {
 	redis, err := newRedisCache(config)
 	if err != nil {
@@ -44,11 +42,6 @@ func (cache *HybridCache) Local() TrieNodeCache {
 	return cache.local
 }
 
-func (cache *HybridCache) Remote() *RedisCache {
-	return cache.remote
-}
-
-// Set writes data to local cache synchronously and to remote cache asynchronously.
 func (cache *HybridCache) Set(k, v []byte) {
 	cache.local.Set(k, v)
 	cache.remote.SetAsync(k, v)
@@ -89,18 +82,6 @@ func (cache *HybridCache) SaveToFile(filePath string, concurrency int) error {
 		return err
 	}
 	return nil
-}
-
-func (cache *HybridCache) PublishBlock(msg string) error {
-	return cache.remote.PublishBlock(msg)
-}
-
-func (cache *HybridCache) SubscribeBlockCh() <-chan *redis.Message {
-	return cache.remote.SubscribeBlockCh()
-}
-
-func (cache *HybridCache) UnsubscribeBlock() error {
-	return cache.remote.UnsubscribeBlock()
 }
 
 func (cache *HybridCache) Close() error {
