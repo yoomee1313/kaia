@@ -30,9 +30,6 @@ import (
 const (
 	// Channel size for aync item set. If average item size is 400Byte, 4MB could be used.
 	redisSetItemChannelSize = 10000
-	// Channel size for block subscription. If average block size is 10KB, 10MB could be used.
-	redisSubscriptionChannelSize  = 1000
-	redisSubscriptionChannelBlock = "latestBlock"
 )
 
 var (
@@ -45,7 +42,6 @@ var (
 type RedisCache struct {
 	client    redis.UniversalClient
 	setItemCh chan setItem
-	pubSub    *redis.PubSub
 }
 
 type setItem struct {
@@ -53,7 +49,7 @@ type setItem struct {
 	value []byte
 }
 
-func newRedisClient(endpoints []string, isCluster bool) (redis.UniversalClient, error) {
+func NewRedisClient(endpoints []string, isCluster bool) (redis.UniversalClient, error) {
 	if endpoints == nil {
 		return nil, errRedisNoEndpoint
 	}
@@ -80,10 +76,10 @@ func newRedisClient(endpoints []string, isCluster bool) (redis.UniversalClient, 
 	}), nil
 }
 
-// newRedisCache creates a redis cache containing redis client, setItemCh and pubSub.
+// newRedisCache creates a redis cache containing redis client and setItemCh.
 // It generates worker goroutines to process Set commands asynchronously.
 func newRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
-	cli, err := newRedisClient(config.RedisEndpoints, config.RedisClusterEnable)
+	cli, err := NewRedisClient(config.RedisEndpoints, config.RedisClusterEnable)
 	if err != nil {
 		logger.Error("failed to create a redis client", "err", err, "endpoint", config.RedisEndpoints,
 			"isCluster", config.RedisClusterEnable)
@@ -93,7 +89,6 @@ func newRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
 	cache := &RedisCache{
 		client:    cli,
 		setItemCh: make(chan setItem, redisSetItemChannelSize),
-		pubSub:    cli.Subscribe(),
 	}
 
 	workerNum := runtime.NumCPU()/2 + 1
@@ -146,31 +141,6 @@ func (cache *RedisCache) Has(k []byte) ([]byte, bool) {
 	return val, true
 }
 
-func (cache *RedisCache) publish(channel string, msg string) error {
-	return cache.client.Publish(channel, msg).Err()
-}
-
-// subscribe subscribes the redis client to the given channel.
-// It returns an existing *redis.PubSub subscribing previously registered channels also.
-func (cache *RedisCache) subscribe(channel string) *redis.PubSub {
-	if err := cache.pubSub.Subscribe(channel); err != nil {
-		logger.Error("failed to subscribe channel", "err", err, "channel", channel)
-	}
-	return cache.pubSub
-}
-
-func (cache *RedisCache) PublishBlock(msg string) error {
-	return cache.publish(redisSubscriptionChannelBlock, msg)
-}
-
-func (cache *RedisCache) SubscribeBlockCh() <-chan *redis.Message {
-	return cache.subscribe(redisSubscriptionChannelBlock).ChannelSize(redisSubscriptionChannelSize)
-}
-
-func (cache *RedisCache) UnsubscribeBlock() error {
-	return cache.pubSub.Unsubscribe(redisSubscriptionChannelBlock)
-}
-
 func (cache *RedisCache) UpdateStats() interface{} {
 	return nil
 }
@@ -180,7 +150,6 @@ func (cache *RedisCache) SaveToFile(filePath string, concurrency int) error {
 }
 
 func (cache *RedisCache) Close() error {
-	cache.pubSub.Close()
 	close(cache.setItemCh)
 	return cache.client.Close()
 }

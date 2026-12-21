@@ -22,24 +22,20 @@ import (
 	"errors"
 	"strings"
 	"time"
-
-	"github.com/go-redis/redis/v7"
 )
 
 type TrieNodeCacheType string
 
 // TrieNodeCacheConfig contains configuration values of all TrieNodeCache.
 type TrieNodeCacheConfig struct {
-	CacheType                 TrieNodeCacheType
-	NumFetcherPrefetchWorker  int           // Number of workers used to prefetch a block when fetcher works
-	UseSnapshotForPrefetch    bool          // Enable snapshot functionality while prefetching
-	LocalCacheSizeMiB         int           // Memory allowance (MiB) to use for caching trie nodes in fast cache
-	FastCacheFileDir          string        // Directory where the persistent fastcache data is stored
-	FastCacheSavePeriod       time.Duration // Period of saving in memory trie cache to file if fastcache is used
-	RedisEndpoints            []string      // Endpoints of redis cache
-	RedisClusterEnable        bool          // Enable cluster-enabled mode of redis cache
-	RedisPublishBlockEnable   bool          // Enable publishing every inserted block to the redis server
-	RedisSubscribeBlockEnable bool          // Enable subscribing blocks from the redis server
+	CacheType                TrieNodeCacheType
+	NumFetcherPrefetchWorker int           // Number of workers used to prefetch a block when fetcher works
+	UseSnapshotForPrefetch   bool          // Enable snapshot functionality while prefetching
+	LocalCacheSizeMiB        int           // Memory allowance (MiB) to use for caching trie nodes in fast cache
+	FastCacheFileDir         string        // Directory where the persistent fastcache data is stored
+	FastCacheSavePeriod      time.Duration // Period of saving in memory trie cache to file if fastcache is used
+	RedisEndpoints           []string      // Endpoints of redis cache
+	RedisClusterEnable       bool          // Enable cluster-enabled mode of redis cache
 }
 
 func (c *TrieNodeCacheConfig) DumpPeriodically() bool {
@@ -59,12 +55,6 @@ type TrieNodeCache interface {
 	UpdateStats() interface{}
 	SaveToFile(filePath string, concurrency int) error
 	Close() error
-}
-
-type BlockPubSub interface {
-	PublishBlock(msg string) error
-	SubscribeBlockCh() <-chan *redis.Message
-	UnsubscribeBlock() error
 }
 
 const (

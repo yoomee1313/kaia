@@ -286,6 +286,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 			TriesInMemory:        config.TriesInMemory,
 			LivePruningRetention: config.LivePruningRetention,
 			TrieNodeCacheConfig:  &config.TrieNodeCacheConfig,
+			KES:                  config.KES,
 			SenderTxHashIndexing: config.SenderTxHashIndexing,
 			SnapshotCacheSize:    config.SnapshotCacheSize,
 			SnapshotAsyncGen:     config.SnapshotAsyncGen,
@@ -466,7 +467,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 	}
 
 	// Only for KES nodes
-	if config.TrieNodeCacheConfig.RedisSubscribeBlockEnable {
+	if config.KES.SubscribeBlock {
 		go cn.blockchain.BlockSubscriptionLoop(cn.txPool.(*blockchain.TxPool))
 	}
 
