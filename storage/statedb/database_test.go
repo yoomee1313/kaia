@@ -19,7 +19,11 @@
 package statedb
 
 import (
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/storage/database"
@@ -128,4 +132,31 @@ func TestCache(t *testing.T) {
 		assert.Equal(t, true, found)
 		assert.Equal(t, value, rValue)
 	}
+}
+
+// TestDatabase_SaveCachePeriodically tests that the periodic saving goes on
+// after a turn that falls while the cache is being saved.
+func TestDatabase_SaveCachePeriodically(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fastcache")
+	cfg := &TrieNodeCacheConfig{
+		CacheType: CacheTypeLocal, LocalCacheSizeMiB: 10,
+		FastCacheFileDir: file, FastCacheSavePeriod: 20 * time.Millisecond,
+	}
+	db := NewDatabaseWithNewCache(database.NewMemoryDBManager(), cfg)
+	assert.NoError(t, db.BeginSavingTrieNodeCache())
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { db.SaveCachePeriodically(cfg, stop) })
+	defer wg.Wait()
+	defer close(stop)
+
+	time.Sleep(5 * cfg.FastCacheSavePeriod)
+	assert.NoDirExists(t, file, "saved while being saved")
+
+	db.savingTrieNodeCache.Store(false)
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(file)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "the periodic saving stopped")
 }

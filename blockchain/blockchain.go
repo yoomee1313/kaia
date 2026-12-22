@@ -2852,7 +2852,7 @@ func (bc *BlockChain) IsSenderTxHashIndexingEnabled() bool {
 }
 
 func (bc *BlockChain) SaveTrieNodeCacheToDisk() error {
-	if err := bc.stateCache.TrieDB().CanSaveTrieNodeCacheToFile(); err != nil {
+	if err := bc.stateCache.TrieDB().BeginSavingTrieNodeCache(); err != nil {
 		return err
 	}
 	go bc.stateCache.TrieDB().SaveTrieNodeCacheToFile(bc.cacheConfig.TrieNodeCacheConfig.FastCacheFileDir, runtime.NumCPU()/2)

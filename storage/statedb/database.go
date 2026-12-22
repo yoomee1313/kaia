@@ -28,6 +28,7 @@ import (
 	"io"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kaiachain/kaia/common"
@@ -110,9 +111,9 @@ type Database struct {
 
 	lock sync.RWMutex
 
-	trieNodeCache                TrieNodeCache        // GC friendly memory cache of trie node RLPs
-	trieNodeCacheConfig          *TrieNodeCacheConfig // Configuration of trieNodeCache
-	savingTrieNodeCacheTriggered bool                 // Whether saving trie node cache has been triggered or not
+	trieNodeCache       TrieNodeCache        // GC friendly memory cache of trie node RLPs
+	trieNodeCacheConfig *TrieNodeCacheConfig // Configuration of trieNodeCache
+	savingTrieNodeCache atomic.Bool          // Whether the trie node cache is being saved to file
 }
 
 // rawNode is a simple binary blob used to differentiate between collapsed trie
@@ -1102,19 +1103,22 @@ var (
 	errSavingTrieNodeCacheInProgress = errors.New("saving trie node cache has been triggered already")
 )
 
-func (db *Database) CanSaveTrieNodeCacheToFile() error {
+// BeginSavingTrieNodeCache lets the caller save the trie node cache with
+// SaveTrieNodeCacheToFile, unless there is none or it is being saved.
+func (db *Database) BeginSavingTrieNodeCache() error {
 	if db.trieNodeCache == nil {
 		return errDisabledTrieNodeCache
 	}
-	if db.savingTrieNodeCacheTriggered {
+	if !db.savingTrieNodeCache.CompareAndSwap(false, true) {
 		return errSavingTrieNodeCacheInProgress
 	}
 	return nil
 }
 
-// SaveTrieNodeCacheToFile saves the current cached trie nodes to file to reuse when the node restarts
+// SaveTrieNodeCacheToFile saves the current cached trie nodes to file to reuse when the node restarts.
+// The caller has begun the saving with BeginSavingTrieNodeCache.
 func (db *Database) SaveTrieNodeCacheToFile(filePath string, concurrency int) {
-	db.savingTrieNodeCacheTriggered = true
+	defer db.savingTrieNodeCache.Store(false)
 	start := time.Now()
 	logger.Info("start saving cache to file",
 		"filePath", filePath, "concurrency", concurrency)
@@ -1125,7 +1129,6 @@ func (db *Database) SaveTrieNodeCacheToFile(filePath string, concurrency int) {
 		logger.Info("successfully saved cache to file",
 			"filePath", filePath, "elapsed", time.Since(start))
 	}
-	db.savingTrieNodeCacheTriggered = false
 }
 
 // DumpPeriodically atomically saves fast cache data to the given dir with the specified interval.
@@ -1140,11 +1143,11 @@ func (db *Database) SaveCachePeriodically(c *TrieNodeCacheConfig, stopCh <-chan 
 	for {
 		select {
 		case <-timer.C:
-			if err := db.CanSaveTrieNodeCacheToFile(); err != nil {
+			if err := db.BeginSavingTrieNodeCache(); err != nil {
 				logger.Warn("failed to trigger periodic cache saving", "err", err)
-				continue
+			} else {
+				db.SaveTrieNodeCacheToFile(c.FastCacheFileDir, 1)
 			}
-			db.SaveTrieNodeCacheToFile(c.FastCacheFileDir, 1)
 			timer.Reset(c.FastCacheSavePeriod)
 		case <-stopCh:
 			return
