@@ -46,6 +46,8 @@ const (
 var (
 	stopWarmUpErr           = errors.New("warm-up terminate by StopWarmUp")
 	blockChainStopWarmUpErr = errors.New("warm-up terminate as blockchain stopped")
+
+	errStopStateMigration = errors.New("stop state migration")
 )
 
 func (bc *BlockChain) stateMigrationCommit(s *statedb.TrieSync, batch database.Batch) (int, error) {
@@ -89,7 +91,9 @@ func (bc *BlockChain) concurrentRead(db state.Database, quitCh chan struct{}, ha
 //
 // Before this function is called, StateTrieMigrationDB should be set.
 // After the migration finish, the original StateTrieDB is removed and StateTrieMigrationDB becomes a new StateTrieDB.
-func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
+//
+// Closing stop, or quitting the chain, ends the migration early.
+func (bc *BlockChain) migrateState(rootHash common.Hash, stop <-chan struct{}) (returnErr error) {
 	bc.migrationErr = nil
 	defer func() {
 		bc.migrationErr = returnErr
@@ -101,6 +105,20 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 			bc.mu.Unlock()
 		}
 	}()
+
+	// interrupted returns why the migration has to end early, or nil.
+	interrupted := func() error {
+		select {
+		case <-bc.quit:
+			logger.Info("State migration stopped by quit signal; should continue on node restart")
+			return ErrQuitBySignal
+		case <-stop:
+			logger.Info("State migration terminated by request")
+			return errStopStateMigration
+		default:
+			return nil
+		}
+	}
 
 	start := time.Now()
 
@@ -181,14 +199,8 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		// Report progress
 		stats.stateMigrationReport(false, trieSync.Pending(), trieSync.CalcProgressPercentage())
 
-		select {
-		case <-bc.stopStateMigration:
-			logger.Info("State migration terminated by request")
-			return errors.New("stop state migration")
-		case <-bc.quit:
-			logger.Info("State migration stopped by quit signal; should continue on node restart")
-			return ErrQuitBySignal
-		default:
+		if err := interrupted(); err != nil {
+			return err
 		}
 
 		bc.readCnt, bc.committedCnt, bc.pendingCnt, bc.progress = stats.totalRead, stats.totalCommitted, trieSync.Pending(), stats.progress
@@ -212,14 +224,55 @@ func (bc *BlockChain) migrateState(rootHash common.Hash) (returnErr error) {
 		"totalRead", stats.totalRead, "totalCommitted", stats.totalCommitted,
 		"totalElapsed", elapsed, "committed per second", speed)
 
+	if err := interrupted(); err != nil {
+		return err
+	}
 	startCheck := time.Now()
-	if err := state.CheckStateConsistencyParallel(srcState, dstState, rootHash, bc.quit); err != nil {
+	if err := bc.checkMigratedState(srcState, dstState, rootHash, stop); err != nil {
+		if err := interrupted(); err != nil {
+			return err
+		}
 		logger.Error("State migration : copied stateDB is invalid", "err", err)
 		return err
 	}
 	checkElapsed := time.Since(startCheck)
 	logger.Info("State migration is completed", "copyElapsed", elapsed, "checkElapsed", checkElapsed)
 	return nil
+}
+
+// checkMigratedState checks that dstState has the whole state of rootHash. It
+// returns an error if stop is closed or the chain quits before the check ends.
+func (bc *BlockChain) checkMigratedState(srcState, dstState state.Database, rootHash common.Hash, stop <-chan struct{}) error {
+	quit, done := make(chan struct{}), make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-stop:
+			close(quit)
+		case <-bc.quit:
+			close(quit)
+		case <-done:
+		}
+	}()
+	return state.CheckStateConsistencyParallel(srcState, dstState, rootHash, quit)
+}
+
+// runStateMigration runs the migration of the state of root in the background.
+func (bc *BlockChain) runStateMigration(root common.Hash) {
+	stop := make(chan struct{})
+	bc.migrationMu.Lock()
+	bc.stopStateMigration = stop
+	bc.migrationMu.Unlock()
+
+	bc.wg.Go(func() {
+		bc.migrateState(root, stop)
+
+		bc.migrationMu.Lock()
+		defer bc.migrationMu.Unlock()
+		if bc.stopStateMigration == stop {
+			bc.stopStateMigration = nil
+		}
+	})
 }
 
 // migrationStats tracks and reports on state migration.
@@ -303,9 +356,7 @@ func (bc *BlockChain) restartStateMigration() {
 		root := block.Root()
 		logger.Warn("State migration : Restarted", "blockNumber", number, "root", root.String())
 
-		bc.wg.Go(func() {
-			bc.migrateState(root)
-		})
+		bc.runStateMigration(root)
 	} else if dbPath := bc.db.MigrationOldDBPath(); dbPath != "" {
 		// Remove the old database if it exists.
 		// This can happen when the node is stopped while removing the old database.
@@ -378,19 +429,24 @@ func (bc *BlockChain) StartStateMigration(number uint64, root common.Hash) error
 		return err
 	}
 
-	bc.wg.Go(func() {
-		bc.migrateState(root)
-	})
+	bc.runStateMigration(root)
 
 	return nil
 }
 
+// StopStateMigration stops the running migration, without waiting for its end.
 func (bc *BlockChain) StopStateMigration() error {
 	if !bc.db.InMigration() {
 		return errors.New("not in migration")
 	}
 
-	bc.stopStateMigration <- struct{}{}
+	bc.migrationMu.Lock()
+	defer bc.migrationMu.Unlock()
+	if bc.stopStateMigration == nil {
+		return errors.New("state migration is not running")
+	}
+	close(bc.stopStateMigration)
+	bc.stopStateMigration = nil
 
 	return nil
 }

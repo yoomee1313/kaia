@@ -20,7 +20,9 @@ package blockchain
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +32,8 @@ import (
 	"github.com/kaiachain/kaia/log"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func createLocalTestDB(t *testing.T) (string, database.DBManager) {
@@ -89,4 +93,69 @@ func TestBlockChain_migrateState(t *testing.T) {
 	if actualCode == nil || bytes.Compare(expectedCode, actualCode) != 0 {
 		t.Fatalf("mismatch bytecodes: (expected: %v, actual: %v)", common.Bytes2Hex(expectedCode), common.Bytes2Hex(actualCode))
 	}
+}
+
+// newMigrationTestChain returns a chain on a local database.
+func newMigrationTestChain(t *testing.T) *BlockChain {
+	testdb := database.NewDBManager(&database.DBConfig{Dir: t.TempDir(), DBType: database.LevelDB, LevelDBCacheSize: 128, OpenFilesLimit: 128})
+	t.Cleanup(testdb.Close)
+	gspec := &Genesis{Config: params.TestChainConfig}
+	gspec.MustCommit(testdb)
+	chain, err := NewBlockChain(testdb, nil, gspec.Config, faker.NewFaker(), vm.Config{})
+	require.NoError(t, err)
+	t.Cleanup(chain.Stop)
+	return chain
+}
+
+// stopStateMigration stops the migration of chain, and fails if it hangs.
+func stopStateMigration(t *testing.T, chain *BlockChain) error {
+	result := make(chan error, 1)
+	go func() { result <- chain.StopStateMigration() }()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(3 * time.Second):
+		t.Fatal("StopStateMigration hangs")
+		return nil
+	}
+}
+
+func waitMigrationEnds(t *testing.T, chain *BlockChain) {
+	require.Eventually(t, func() bool { return !chain.db.InMigration() }, 5*time.Second, 10*time.Millisecond)
+}
+
+// TestBlockChain_StopStateMigration_AfterCopy tests that a migration stops after
+// it has copied the state, and that the stop does not reach the next migration.
+func TestBlockChain_StopStateMigration_AfterCopy(t *testing.T) {
+	chain := newMigrationTestChain(t)
+	b := chain.CurrentBlock()
+
+	// The genesis state is empty, so the migration has nothing left to copy.
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	chain.testMigrationHook = func() { <-hold }
+	require.NoError(t, chain.StartStateMigration(1, b.Root()))
+	assert.NoError(t, stopStateMigration(t, chain))
+	release()
+	waitMigrationEnds(t, chain)
+	assert.Eventually(t, func() bool { return errors.Is(migrationErr(chain), errStopStateMigration) }, time.Second, 10*time.Millisecond)
+
+	require.NoError(t, chain.StartStateMigration(2, b.Root()))
+	waitMigrationEnds(t, chain)
+	assert.NoError(t, migrationErr(chain), "stopped by the stop of the last migration")
+}
+
+// TestBlockChain_StopStateMigration_NotRunning tests that stopping fails when
+// the database is in migration but no migration runs, as after a restart that
+// could not find the migration block.
+func TestBlockChain_StopStateMigration_NotRunning(t *testing.T) {
+	chain := newMigrationTestChain(t)
+	require.NoError(t, chain.db.CreateMigrationDBAndSetStatus(100))
+	assert.Error(t, stopStateMigration(t, chain))
+}
+
+func migrationErr(chain *BlockChain) error {
+	_, _, _, _, _, _, err := chain.StateMigrationStatus()
+	return err
 }

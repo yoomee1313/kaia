@@ -345,6 +345,10 @@ func testIterativeStateSync(t *testing.T, count int, commit bool, bypath bool) {
 	close(quit)
 	err = CheckStateConsistency(srcState, dstState, srcRoot, 100, quit)
 	assert.Error(t, err, errStopByQuit)
+
+	// A check that quits before its end must not pass for a finished one.
+	assert.NoError(t, CheckStateConsistencyParallel(srcState, dstState, srcRoot, nil))
+	assert.ErrorIs(t, CheckStateConsistencyParallel(srcState, dstState, srcRoot, quit), errStopByQuit)
 }
 
 func TestCheckStateConsistencyMissNode(t *testing.T) {

@@ -22,6 +22,7 @@ package state
 import (
 	"bytes"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/kaiachain/kaia/blockchain/types/account"
@@ -188,6 +189,7 @@ func (it *NodeIterator) retrieve() bool {
 }
 
 // CheckStateConsistencyParallel checks the consistency of all state/storage trie of given two state databases in parallel.
+// It returns an error if quitCh is closed before the check ends.
 func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.Hash, quitCh chan struct{}) error {
 	// Check if the tries can be called
 	_, err := oldDB.OpenTrie(root, nil)
@@ -209,11 +211,18 @@ func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.H
 
 	iteratorQuitCh := make(chan struct{})
 	resultHashCh := make(chan struct{}, 10000)
-	resultErrCh := make(chan error)
+	resultErrCh := make(chan error, len(children))
+
+	// The caller may close the databases, so leave no iterator behind.
+	var wg sync.WaitGroup
+	defer func() {
+		close(iteratorQuitCh)
+		wg.Wait()
+	}()
 
 	// checks the consistency for each child in parallel
 	for _, child := range children {
-		go concurrentIterator(oldDB, newDB, child, iteratorQuitCh, resultHashCh, resultErrCh)
+		wg.Go(func() { concurrentIterator(oldDB, newDB, child, iteratorQuitCh, resultHashCh, resultErrCh) })
 	}
 
 	var resultErr error
@@ -230,15 +239,13 @@ func CheckStateConsistencyParallel(oldDB Database, newDB Database, root common.H
 		case err := <-resultErrCh:
 			if err != nil {
 				logger.Warn("CheckStateConsistencyParallel got an error", "err", err)
-				close(iteratorQuitCh)
 				return err
 			}
 
 			finishCnt++
 			logger.Debug("CheckStateConsistencyParallel is being finished", "finishCnt", finishCnt, "err", err)
 		case <-quitCh:
-			close(iteratorQuitCh)
-			return nil
+			return errStopByQuit
 		}
 	}
 	logger.Info("CheckStateConsistencyParallel is done", "cnt", cnt, "err", resultErr)
@@ -301,15 +308,10 @@ func concurrentIterator(oldDB Database, newDB Database, root common.ExtHash, qui
 			}
 		}
 
-		resultCh <- struct{}{}
-
-		if quit != nil {
-			select {
-			case <-quit:
-				logger.Warn("CheckStateConsistency is stop")
-				return errStopByQuit
-			default:
-			}
+		select {
+		case resultCh <- struct{}{}:
+		case <-quit:
+			return errStopByQuit
 		}
 	}
 
