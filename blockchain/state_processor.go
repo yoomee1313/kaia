@@ -190,7 +190,7 @@ func ProcessParentBlockHash(header *types.Header, vmenv *vm.EVM, statedb vm.Stat
 	vmenv.Reset(NewEVMTxContext(msg, header, vmenv.ChainConfig()), statedb)
 	statedb.AddAddressToAccessList(params.HistoryStorageAddress)
 	vmenv.Call(vm.AccountRef(from), *msg.To(), msg.Data(), gasLimit, common.Big0)
-	statedb.Finalise(true, true)
+	statedb.Finalise(true)
 	return nil
 }
 
@@ -207,6 +207,6 @@ func SystemTxCall(
 	vmenv.Reset(NewEVMTxContext(msg, header, vmenv.ChainConfig()), statedb)
 	statedb.AddAddressToAccessList(*msg.To())
 	ret, _, err := vmenv.Call(vm.AccountRef(from), *msg.To(), msg.Data(), gasLimit, common.Big0)
-	statedb.Finalise(true, true)
+	statedb.Finalise(true)
 	return ret, err
 }

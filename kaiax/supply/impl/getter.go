@@ -24,6 +24,7 @@ import (
 
 	"github.com/kaiachain/kaia/accounts/abi/bind"
 	"github.com/kaiachain/kaia/accounts/abi/bind/backends"
+	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/contracts/bindings/rebalance"
 	"github.com/kaiachain/kaia/kaiax/supply"
@@ -91,15 +92,13 @@ func (s *SupplyModule) totalSupplyFromState(num uint64) (*big.Int, error) {
 	if err != nil {
 		return nil, err
 	}
-	dump := stateDB.RawDump()
 
 	totalSupply := new(big.Int)
-	for _, account := range dump.Accounts {
-		balance, ok := new(big.Int).SetString(account.Balance, 10)
-		if !ok {
-			return nil, errors.New("malformed state dump")
-		}
-		totalSupply.Add(totalSupply, balance)
+	stateDB.ForEachAccount(func(_ common.Address, acc account.Account) {
+		totalSupply.Add(totalSupply, acc.GetBalance())
+	})
+	if err := stateDB.Error(); err != nil {
+		return nil, err
 	}
 	return totalSupply, nil
 }

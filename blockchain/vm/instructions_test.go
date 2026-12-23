@@ -86,8 +86,8 @@ func TestOpTstore(t *testing.T) {
 	)
 
 	// Add a stateObject for the caller and the contract being called
-	statedb.GetOrNewStateObject(caller)
-	statedb.GetOrNewStateObject(to)
+	statedb.AddBalance(caller, common.Big0)
+	statedb.AddBalance(to, common.Big0)
 
 	env.interpreter = evmInterpreter
 	pc := uint64(0)

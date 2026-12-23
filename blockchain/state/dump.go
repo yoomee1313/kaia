@@ -29,7 +29,6 @@ import (
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
-	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/statedb"
 )
 
@@ -47,6 +46,9 @@ type Dump struct {
 	Accounts map[string]DumpAccount `json:"accounts"`
 }
 
+// RawDump returns the accounts in the account trie with their storage. It has the
+// changes to self only once the root is computed. If the dump is incomplete, Error
+// returns why.
 func (self *StateDB) RawDump() Dump {
 	dump := Dump{
 		Root:     fmt.Sprintf("%x", self.trie.Hash()),
@@ -56,13 +58,16 @@ func (self *StateDB) RawDump() Dump {
 	it := statedb.NewIterator(self.trie.NodeIterator(nil))
 	for it.Next() {
 		addr := self.trie.GetKey(it.Key)
-		serializer := account.NewAccountSerializer()
-		if err := rlp.DecodeBytes(it.Value, serializer); err != nil {
-			panic(err)
+		data, err := decodeAccount(it.Value)
+		if err != nil {
+			self.setError(err)
+			break
 		}
-		data := serializer.GetAccount()
-
-		obj := self.getStateObject(common.BytesToAddress(addr))
+		// Only a live object has the storage that is not committed yet.
+		obj := self.stateObjects[common.BytesToAddress(addr)]
+		if obj == nil {
+			obj = newObject(self, common.BytesToAddress(addr), data)
+		}
 		acc := DumpAccount{
 			Balance:  data.GetBalance().String(),
 			Nonce:    data.GetNonce(),
@@ -84,15 +89,17 @@ func (self *StateDB) RawDump() Dump {
 		for storageIt.Next() {
 			acc.Storage[common.Bytes2Hex(storageTrie.GetKey(storageIt.Key))] = common.Bytes2Hex(storageIt.Value)
 		}
+		self.setError(storageIt.Err)
 		dump.Accounts[common.Bytes2Hex(addr)] = acc
 	}
+	self.setError(it.Err)
 	return dump
 }
 
 func (self *StateDB) Dump() []byte {
 	json, err := json.MarshalIndent(self.RawDump(), "", "    ")
 	if err != nil {
-		fmt.Println("dump err", err)
+		logger.Error("Failed to encode the state dump", "err", err)
 	}
 
 	return json

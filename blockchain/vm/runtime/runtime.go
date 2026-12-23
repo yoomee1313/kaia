@@ -176,11 +176,11 @@ func Call(address common.Address, input []byte, cfg *Config) ([]byte, uint64, er
 	setDefaults(cfg)
 
 	var (
-		vmenv         = NewEnv(cfg)
-		senderAccount = cfg.State.GetOrNewStateObject(cfg.Origin)
-		sender        = types.NewAccountRefWithFeePayer(senderAccount.Address(), senderAccount.Address())
-		rules         = cfg.ChainConfig.Rules(vmenv.Context.BlockNumber)
+		vmenv  = NewEnv(cfg)
+		sender = types.NewAccountRefWithFeePayer(cfg.Origin, cfg.Origin)
+		rules  = cfg.ChainConfig.Rules(vmenv.Context.BlockNumber)
 	)
+	cfg.State.AddBalance(cfg.Origin, common.Big0) // creates the sender if there is none
 
 	cfg.State.Prepare(rules, cfg.Origin, common.Address{}, cfg.Coinbase, &address, vm.ActivePrecompiles(rules), nil)
 	// Call the code with the given configuration.

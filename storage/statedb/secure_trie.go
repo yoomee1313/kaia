@@ -24,6 +24,7 @@ package statedb
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
@@ -40,10 +41,9 @@ import (
 //
 // secureTrie is not safe for concurrent use.
 type secureTrie struct {
-	trie             merkleTrie
-	hashKeyBuf       [common.HashLength]byte
-	secKeyCache      map[string][]byte
-	secKeyCacheOwner *secureTrie // Pointer to self, replace the key cache on mismatch
+	trie        merkleTrie
+	hashKeyBuf  [common.HashLength]byte
+	secKeyCache map[string][]byte // Preimages of the hashed keys written since the last commit
 }
 
 // newSecureTrie creates a trie with an existing root node from a backing database
@@ -127,18 +127,10 @@ func (t *secureTrie) TryUpdate(key, value []byte) error {
 	if err != nil {
 		return err
 	}
-	t.getSecKeyCache()[string(hk)] = common.CopyBytes(key)
-	return nil
-}
-
-// TryUpdateWithKeys does basically same thing that TryUpdate does.
-// Only difference is that it uses pre-encoded hashKey and hexKey.
-func (t *secureTrie) TryUpdateWithKeys(key, hashKey, hexKey, value []byte) error {
-	err := t.trie.TryUpdateWithHexKey(hexKey, value)
-	if err != nil {
-		return err
+	if t.secKeyCache == nil {
+		t.secKeyCache = make(map[string][]byte)
 	}
-	t.getSecKeyCache()[string(hashKey)] = common.CopyBytes(key)
+	t.secKeyCache[string(hk)] = common.CopyBytes(key)
 	return nil
 }
 
@@ -153,14 +145,14 @@ func (t *secureTrie) Delete(key []byte) {
 // If a node was not found in the database, a MissingNodeError is returned.
 func (t *secureTrie) TryDelete(key []byte) error {
 	hk := t.hashKey(key)
-	delete(t.getSecKeyCache(), string(hk))
+	delete(t.secKeyCache, string(hk))
 	return t.trie.TryDelete(hk)
 }
 
 // GetKey returns the sha3 preimage of a hashed key that was
 // previously used to store a value.
 func (t *secureTrie) GetKey(shaKey []byte) []byte {
-	if key, ok := t.getSecKeyCache()[string(shaKey)]; ok {
+	if key, ok := t.secKeyCache[string(shaKey)]; ok {
 		return key
 	}
 	key := t.trie.db.preimage(common.BytesToHash(shaKey))
@@ -191,14 +183,14 @@ func (t *secureTrie) CommitExt(onleaf LeafCallback) (root common.ExtHash, err er
 
 // commitPreimages writes all the pre-images to the actual disk database
 func (t *secureTrie) commitPreimages() {
-	if len(t.getSecKeyCache()) > 0 {
+	if len(t.secKeyCache) > 0 {
 		t.trie.db.lock.Lock()
 		for hk, key := range t.secKeyCache {
 			t.trie.db.insertPreimage(common.BytesToHash([]byte(hk)), key)
 		}
 		t.trie.db.lock.Unlock()
 
-		t.secKeyCache = make(map[string][]byte)
+		t.secKeyCache = nil
 	}
 }
 
@@ -225,10 +217,9 @@ func (t *secureTrie) OpenStorage(_ common.Address, acc account.ProgramAccount) (
 // that the nodes its changes make obsolete are not marked in the original.
 func (t *secureTrie) Copy() StateTrie {
 	cpy := *t
+	cpy.secKeyCache = maps.Clone(t.secKeyCache)
 	cpy.trie.pruningMarksCache = make(map[common.ExtHash]uint64, len(t.trie.pruningMarksCache))
-	for hash, number := range t.trie.pruningMarksCache {
-		cpy.trie.pruningMarksCache[hash] = number
-	}
+	maps.Copy(cpy.trie.pruningMarksCache, t.trie.pruningMarksCache)
 	return &cpy
 }
 
@@ -259,15 +250,4 @@ func (t *secureTrie) hashKey(key []byte) []byte {
 	buf := h.sha.Sum(t.hashKeyBuf[:0])
 	returnHasherToPool(h)
 	return buf
-}
-
-// getSecKeyCache returns the current secure key cache, creating a new one if
-// ownership changed (i.e. the current secure trie is a copy of another owning
-// the actual cache).
-func (t *secureTrie) getSecKeyCache() map[string][]byte {
-	if t != t.secKeyCacheOwner {
-		t.secKeyCacheOwner = t
-		t.secKeyCache = make(map[string][]byte)
-	}
-	return t.secKeyCache
 }

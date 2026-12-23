@@ -165,7 +165,7 @@ func benchmarkEVM_Create(bench *testing.B, code string) {
 		receiver = common.BytesToAddress([]byte("receiver"))
 	)
 
-	statedb.GetOrNewStateObject(sender)
+	statedb.AddBalance(sender, common.Big0)
 	statedb.SetCode(receiver, common.FromHex(code))
 	runtimeConfig := Config{
 		Origin:      sender,

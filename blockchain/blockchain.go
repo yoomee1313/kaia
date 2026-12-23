@@ -73,7 +73,6 @@ var (
 	storageReadTimer   = kaiametrics.NewRegisteredHybridTimer("state/storage/reads", nil)
 	storageHashTimer   = kaiametrics.NewRegisteredHybridTimer("state/storage/hashes", nil)
 	storageUpdateTimer = kaiametrics.NewRegisteredHybridTimer("state/storage/updates", nil)
-	storageCommitTimer = kaiametrics.NewRegisteredHybridTimer("state/storage/commits", nil)
 
 	snapshotAccountReadTimer = metrics.NewRegisteredTimer("state/snapshot/account/reads", nil)
 	snapshotStorageReadTimer = metrics.NewRegisteredTimer("state/snapshot/storage/reads", nil)
@@ -1828,14 +1827,12 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 		storageReadTimer.Update(stateDB.StorageReads)
 		storageHashTimer.Update(stateDB.StorageHashes)
 		storageUpdateTimer.Update(stateDB.StorageUpdates)
-		storageCommitTimer.Update(stateDB.StorageCommits)
 
 		snapshotAccountReadTimer.Update(stateDB.SnapshotAccountReads)
 		snapshotStorageReadTimer.Update(stateDB.SnapshotStorageReads)
 		snapshotCommitTimer.Update(stateDB.SnapshotCommits)
 
-		trieAccess := stateDB.AccountReads + stateDB.AccountHashes + stateDB.AccountUpdates + stateDB.AccountCommits
-		trieAccess += stateDB.StorageReads + stateDB.StorageHashes + stateDB.StorageUpdates + stateDB.StorageCommits
+		stateRead := stateDB.AccountReads + stateDB.StorageReads + stateDB.SnapshotAccountReads + stateDB.SnapshotStorageReads
 
 		blockAgeTimer.Update(time.Since(time.Unix(int64(block.Time().Uint64()), 0)))
 
@@ -1854,7 +1851,7 @@ func (bc *BlockChain) insertChain(chain types.Blocks) (int, []interface{}, []*ty
 			// procStats come from Process() in both paths (speculative or
 			// inline), so these timers are valid on every block.
 			blockProcessTimer.Update(time.Duration(processTxsTime))
-			blockExecutionTimer.Update(time.Duration(processTxsTime) - trieAccess)
+			blockExecutionTimer.Update(time.Duration(processTxsTime) - stateRead)
 			blockFinalizeTimer.Update(time.Duration(processFinalizeTime))
 			blockValidateTimer.Update(time.Duration(validateTime))
 
@@ -2569,7 +2566,7 @@ func (bc *BlockChain) ApplyTransaction(chainConfig *params.ChainConfig, author *
 		}
 	}
 	// Update the state with pending changes
-	statedb.Finalise(true, false)
+	statedb.Finalise(true)
 	*usedGas += result.UsedGas
 
 	receipt := types.NewReceipt(result.VmExecutionStatus, tx.Hash(), result.UsedGas)

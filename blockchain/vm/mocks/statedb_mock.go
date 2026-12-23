@@ -190,27 +190,15 @@ func (mr *MockStateDBMockRecorder) Exist(arg0 interface{}) *gomock.Call {
 }
 
 // Finalise mocks base method.
-func (m *MockStateDB) Finalise(arg0, arg1 bool) {
+func (m *MockStateDB) Finalise(arg0 bool) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Finalise", arg0, arg1)
+	m.ctrl.Call(m, "Finalise", arg0)
 }
 
 // Finalise indicates an expected call of Finalise.
-func (mr *MockStateDBMockRecorder) Finalise(arg0, arg1 interface{}) *gomock.Call {
+func (mr *MockStateDBMockRecorder) Finalise(arg0 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Finalise", reflect.TypeOf((*MockStateDB)(nil).Finalise), arg0, arg1)
-}
-
-// ForEachStorage mocks base method.
-func (m *MockStateDB) ForEachStorage(arg0 common.Address, arg1 func(common.Hash, common.Hash) bool) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "ForEachStorage", arg0, arg1)
-}
-
-// ForEachStorage indicates an expected call of ForEachStorage.
-func (mr *MockStateDBMockRecorder) ForEachStorage(arg0, arg1 interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ForEachStorage", reflect.TypeOf((*MockStateDB)(nil).ForEachStorage), arg0, arg1)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Finalise", reflect.TypeOf((*MockStateDB)(nil).Finalise), arg0)
 }
 
 // GetAccount mocks base method.

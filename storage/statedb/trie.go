@@ -377,12 +377,6 @@ func (t *merkleTrie) Update(key, value []byte) {
 // If a node was not found in the database, a MissingNodeError is returned.
 func (t *merkleTrie) TryUpdate(key, value []byte) error {
 	hexKey := keybytesToHex(key)
-	return t.TryUpdateWithHexKey(hexKey, value)
-}
-
-// TryUpdateWithHexKey uses pre-generated hexKey.
-// It is both called from TryUpdate and secureTrie.TryUpdateWithKeys.
-func (t *merkleTrie) TryUpdateWithHexKey(hexKey, value []byte) error {
 	if len(value) != 0 {
 		_, n, err := t.insert(t.root, nil, hexKey, valueNode(value))
 		if err != nil {
@@ -716,17 +710,6 @@ func (t *merkleTrie) commitPruningMarks() {
 
 		t.pruningMarksCache = make(map[common.ExtHash]uint64)
 	}
-}
-
-func GetHashAndHexKey(key []byte) ([]byte, []byte) {
-	var hashKeyBuf [common.HashLength]byte
-	h := newHasher(nil)
-	h.sha.Reset()
-	h.sha.Write(key)
-	hashKey := h.sha.Sum(hashKeyBuf[:0])
-	returnHasherToPool(h)
-	hexKey := keybytesToHex(hashKey)
-	return hashKey, hexKey
 }
 
 // TrieBuilder builds the account trie or a storage trie of a state, or a part of

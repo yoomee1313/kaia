@@ -114,7 +114,7 @@ func TestEIP2200(t *testing.T) {
 		statedb.CreateSmartContractAccount(address, params.CodeFormatEVM, params.Rules{IsIstanbul: true})
 		statedb.SetCode(address, hexutil.MustDecode(tt.input))
 		statedb.SetState(address, common.Hash{}, common.BytesToHash([]byte{tt.original}))
-		statedb.Finalise(true, false) // Push the state into the "original" slot
+		statedb.Finalise(true) // Push the state into the "original" slot
 
 		vmctx := BlockContext{
 			CanTransfer: func(StateDB, common.Address, *big.Int) bool { return true },
@@ -170,7 +170,7 @@ func TestCreateGas(t *testing.T) {
 			statedb := state.NewMemory()
 			statedb.CreateSmartContractAccount(address, params.CodeFormatEVM, params.Rules{IsIstanbul: true})
 			statedb.SetCode(address, hexutil.MustDecode(tt.code))
-			statedb.Finalise(true, false)
+			statedb.Finalise(true)
 
 			vmctx := BlockContext{
 				CanTransfer: func(StateDB, common.Address, *big.Int) bool { return true },

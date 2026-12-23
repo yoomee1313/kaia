@@ -25,6 +25,7 @@ package state
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -37,9 +38,11 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
+	"github.com/kaiachain/kaia/blockchain/types/accountkey"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
@@ -106,6 +109,20 @@ func TestObjectReadErrorSurfaces(t *testing.T) {
 	if state.Error() == nil {
 		t.Fatal("a code read failure must surface in StateDB.Error()")
 	}
+}
+
+// TestBrokenAccountSurfaces checks that an account that cannot be decoded is
+// reported and fails the commit, and is not taken for a missing one.
+func TestBrokenAccountSurfaces(t *testing.T) {
+	s, err := New(types.EmptyRootHash, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
+	require.NoError(t, err)
+	addr := common.HexToAddress("0x1")
+	require.NoError(t, s.trie.TryUpdate(addr[:], []byte("not an account")))
+
+	assert.False(t, s.Exist(addr))
+	assert.ErrorContains(t, s.Error(), "can't decode account")
+	_, err = s.Commit(false)
+	assert.Error(t, err)
 }
 
 // Tests that no intermediate state of an object is stored into the database,
@@ -181,11 +198,11 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	t.Run("deleted object", func(t *testing.T) {
 		stateDB := newState()
 		stateDB.AddBalance(addr, big.NewInt(100))
-		stateDB.Finalise(true, false)
-		assert.Contains(t, stateDB.stateObjectsDirtyStorage, addr)
+		stateDB.Finalise(true)
+		assert.Equal(t, needsTrieUpdate, stateDB.stateObjects[addr].writeState)
 
 		stateDB.SubBalance(addr, big.NewInt(100))
-		stateDB.Finalise(true, false)
+		stateDB.Finalise(true)
 		assert.Nil(t, stateDB.getStateObject(addr))
 
 		root := stateDB.IntermediateRoot(true)
@@ -198,12 +215,12 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 	t.Run("recreated object", func(t *testing.T) {
 		stateDB := newState()
 		stateDB.AddBalance(addr, big.NewInt(100))
-		stateDB.Finalise(true, false)
+		stateDB.Finalise(true)
 		stateDB.SubBalance(addr, big.NewInt(100))
-		stateDB.Finalise(true, false)
+		stateDB.Finalise(true)
 
 		stateDB.AddBalance(addr, big.NewInt(1))
-		stateDB.Finalise(true, false)
+		stateDB.Finalise(true)
 
 		root := stateDB.IntermediateRoot(true)
 		committedRoot, err := stateDB.Commit(true)
@@ -221,11 +238,11 @@ func TestCopy(t *testing.T) {
 	orig, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 
 	for i := range byte(255) {
-		obj := orig.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
+		obj := orig.getOrNewStateObject(common.BytesToAddress([]byte{i}))
 		obj.AddBalance(big.NewInt(int64(i)))
 		orig.updateStateObject(obj)
 	}
-	orig.Finalise(false, true)
+	orig.IntermediateRoot(false)
 
 	// Copy the state, modify both in-memory
 	copy := orig.Copy()
@@ -234,9 +251,9 @@ func TestCopy(t *testing.T) {
 	ccopy := copy.Copy()
 
 	for i := range byte(255) {
-		origObj := orig.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
-		copyObj := copy.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
-		ccopyObj := ccopy.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
+		origObj := orig.getOrNewStateObject(common.BytesToAddress([]byte{i}))
+		copyObj := copy.getOrNewStateObject(common.BytesToAddress([]byte{i}))
+		ccopyObj := ccopy.getOrNewStateObject(common.BytesToAddress([]byte{i}))
 
 		origObj.AddBalance(big.NewInt(2 * int64(i)))
 		copyObj.AddBalance(big.NewInt(3 * int64(i)))
@@ -250,7 +267,7 @@ func TestCopy(t *testing.T) {
 	// Finalise the changes on all concurrently
 	finalise := func(wg *sync.WaitGroup, db *StateDB) {
 		defer wg.Done()
-		db.Finalise(true, true)
+		db.IntermediateRoot(true)
 	}
 
 	var wg sync.WaitGroup
@@ -262,9 +279,9 @@ func TestCopy(t *testing.T) {
 
 	// Verify that the two states have been updated independently
 	for i := range byte(255) {
-		origObj := orig.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
-		copyObj := copy.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
-		ccopyObj := ccopy.GetOrNewStateObject(common.BytesToAddress([]byte{i}))
+		origObj := orig.getOrNewStateObject(common.BytesToAddress([]byte{i}))
+		copyObj := copy.getOrNewStateObject(common.BytesToAddress([]byte{i}))
+		ccopyObj := ccopy.getOrNewStateObject(common.BytesToAddress([]byte{i}))
 
 		if want := big.NewInt(3 * int64(i)); origObj.Balance().Cmp(want) != 0 {
 			t.Errorf("orig obj %d: balance mismatch: have %v, want %v", i, origObj.Balance(), want)
@@ -276,6 +293,25 @@ func TestCopy(t *testing.T) {
 			t.Errorf("ccopy obj %d: balance mismatch: have %v, want %v", i, ccopyObj.Balance(), want)
 		}
 	}
+}
+
+// TestCopyKeepsPreimages checks that a copy taken after the root is computed
+// commits the preimages of the keys written before it.
+func TestCopyKeepsPreimages(t *testing.T) {
+	s := NewMemory()
+	addr, slot := common.HexToAddress("0x1"), common.HexToHash("0x2")
+	s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+	s.SetNonce(addr, 1)
+	s.SetState(addr, slot, slot)
+	s.IntermediateRoot(true)
+
+	cpy := s.Copy()
+	root, err := cpy.Commit(true)
+	require.NoError(t, err)
+	reopened, err := New(root, cpy.db, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, addr[:], reopened.trie.GetKey(crypto.Keccak256(addr[:])))
+	assert.Equal(t, slot[:], reopened.trie.GetKey(crypto.Keccak256(slot[:])))
 }
 
 func TestSnapshotRandom(t *testing.T) {
@@ -297,7 +333,7 @@ func TestStateObjects(t *testing.T) {
 	// Update each account, it will update StateDB.stateObjects.
 	for i := range byte(128) {
 		addr := common.BytesToAddress([]byte{i})
-		stateObj := stateDB.GetOrNewStateObject(addr)
+		stateObj := stateDB.getOrNewStateObject(addr)
 
 		stateObj.AddBalance(big.NewInt(int64(i)))
 		stateDB.updateStateObject(stateObj)
@@ -650,7 +686,7 @@ func (test *snapshotTest) checkEqual(state, checkstate *StateDB) error {
 // This test is to check the functionality of restoring with dirties of journal.
 // Snapshot must remember the exact number of dirties.
 func (s *StateSuite) TestSnapshotWithJournalDirties(c *check.C) {
-	s.state.GetOrNewStateObject(common.Address{})
+	s.state.getOrNewStateObject(common.Address{})
 	root, _ := s.state.Commit(false)
 	s.state, _ = New(root, s.state.db, nil, nil)
 
@@ -994,7 +1030,7 @@ func TestSetCodeToEOARevertMatchesRoot(t *testing.T) {
 	commitRoot := func(setCode bool) common.Hash {
 		s, _ := New(common.Hash{}, statedb.NewDatabase(database.NewMemoryDBManager(), nil), nil, nil)
 		s.AddBalance(authority, common.Big1)
-		s.Finalise(true, false)
+		s.Finalise(true)
 		if setCode {
 			snap := s.Snapshot()
 			s.IncNonce(authority)
@@ -1048,4 +1084,304 @@ func TestFlatTrieStorage(t *testing.T) {
 	require.NoError(t, statedb.OpenFlatTrie(flat))
 	merkle := run(statedb.NewDatabase(database.NewMemoryDBManager(), nil))
 	require.Equal(t, merkle, run(statedb.NewDatabase(flat, nil)))
+}
+
+// TestUpdateTriesOnce checks that a state that writes its tries only when the root
+// is computed, and reads through the snapshot, reads the same values and gets the
+// same root as one that writes them after every transaction.
+func TestUpdateTriesOnce(t *testing.T) {
+	const blocks, txs, ops, addrs, slots = 20, 6, 12, 6, 5
+	for seed := range int64(20) {
+		r := rand.New(rand.NewSource(seed))
+		perTxDB := statedb.NewDatabase(database.NewMemoryDBManager(), nil)
+		onceDisk := database.NewMemoryDBManager()
+		onceDB := statedb.NewDatabase(onceDisk, &statedb.Config{Retention: statedb.RetentionConfig{ArchiveMode: true}})
+		require.NoError(t, onceDB.Start(0))
+		snaps := snapshot.New(onceDisk, onceDB, 1)
+		snaps.Open(types.EmptyRootHash, 0, false) // wait until it is built
+
+		root := types.EmptyRootHash
+		for block := range uint64(blocks) {
+			perTx, err := New(root, perTxDB, nil, nil)
+			require.NoError(t, err)
+			once, err := New(root, onceDB, snaps, nil)
+			require.NoError(t, err)
+			require.NotNil(t, once.snap)
+
+			for range txs {
+				revision := [2]int{perTx.Snapshot(), once.Snapshot()}
+				for range ops {
+					addr := common.BytesToAddress([]byte{byte(1 + r.Intn(addrs))})
+					slot := common.BytesToHash([]byte{byte(1 + r.Intn(slots))})
+					value := common.BytesToHash([]byte{byte(r.Intn(4))})
+					op := r.Intn(10)
+					for _, s := range []*StateDB{perTx, once} {
+						switch {
+						case op == 0:
+							s.SelfDestruct(addr)
+						case op == 1 && s.GetNonce(addr) == 0:
+							s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+						case op == 2 && !s.Exist(addr):
+							s.CreateEOA(addr, false, accountkey.NewAccountKeyLegacy())
+							s.AddBalance(addr, common.Big1)
+						case op > 2 && s.IsProgramAccount(addr):
+							s.SetNonce(addr, 1)
+							s.SetState(addr, slot, value)
+						}
+					}
+					require.Equal(t, perTx.Exist(addr), once.Exist(addr))
+					require.Equal(t, perTx.GetBalance(addr), once.GetBalance(addr))
+					require.Equal(t, perTx.GetState(addr, slot), once.GetState(addr, slot))
+					require.Equal(t, perTx.GetCommittedState(addr, slot), once.GetCommittedState(addr, slot))
+				}
+				if r.Intn(3) == 0 {
+					perTx.RevertToSnapshot(revision[0])
+					once.RevertToSnapshot(revision[1])
+				}
+				perTx.IntermediateRoot(true)
+				once.Finalise(true)
+				if r.Intn(4) == 0 {
+					// The changes of the original must not reach the copy.
+					dropped := once
+					once = once.Copy()
+					for i := range byte(addrs) {
+						dropped.SelfDestruct(common.BytesToAddress([]byte{1 + i}))
+					}
+					dropped.IntermediateRoot(true)
+				}
+			}
+			root = once.IntermediateRoot(true)
+			require.Equal(t, perTx.IntermediateRoot(true), root, "seed %d block %d", seed, block)
+
+			committed, err := perTx.Commit(true)
+			require.NoError(t, err)
+			require.Equal(t, root, committed)
+			require.NoError(t, once.CommitBlock(block, false))
+			require.NoError(t, snaps.Verify(root), "seed %d block %d", seed, block)
+		}
+		onceDB.Stop(blocks)
+	}
+}
+
+// uncoveredSnapshot is a snapshot whose generation has not reached any account.
+type uncoveredSnapshot struct{ snapshot.Snapshot }
+
+func (uncoveredSnapshot) Account(common.Hash) (account.Account, error) {
+	return nil, snapshot.ErrNotCoveredYet
+}
+
+func (uncoveredSnapshot) Storage(common.Hash, common.Hash) ([]byte, error) {
+	return nil, snapshot.ErrNotCoveredYet
+}
+
+// TestReadUncoveredSnapshot checks that what the snapshot does not cover is read
+// from the tries.
+func TestReadUncoveredSnapshot(t *testing.T) {
+	db := statedb.NewDatabase(database.NewMemoryDBManager(), nil)
+	s, err := New(types.EmptyRootHash, db, nil, nil)
+	require.NoError(t, err)
+	addr, slot, value := common.HexToAddress("0x1"), common.HexToHash("0x2"), common.HexToHash("0x3")
+	s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+	s.SetNonce(addr, 7)
+	s.SetState(addr, slot, value)
+	root, err := s.Commit(false)
+	require.NoError(t, err)
+
+	s, err = New(root, db, nil, nil)
+	require.NoError(t, err)
+	s.snap = uncoveredSnapshot{}
+	assert.Equal(t, uint64(7), s.GetNonce(addr))
+	assert.Equal(t, value, s.GetState(addr, slot))
+	assert.False(t, s.Exist(common.HexToAddress("0x4")))
+	assert.NoError(t, s.Error())
+}
+
+// writeCountingTrie counts the writes to a trie, and fails them with err if it is set.
+type writeCountingTrie struct {
+	statedb.StateTrie
+	writes int
+	err    error
+}
+
+func (t *writeCountingTrie) TryUpdate(key, value []byte) error {
+	t.writes++
+	if t.err != nil {
+		return t.err
+	}
+	return t.StateTrie.TryUpdate(key, value)
+}
+
+// TestCommitWritesOnce checks that a commit writes into the tries only what the
+// root computed before it has not.
+func TestCommitWritesOnce(t *testing.T) {
+	s := NewMemory()
+	tr := &writeCountingTrie{StateTrie: s.trie}
+	s.trie = tr
+	for i := range byte(10) {
+		s.AddBalance(common.BytesToAddress([]byte{1 + i}), common.Big1)
+	}
+	s.IntermediateRoot(true)
+	assert.Equal(t, 10, tr.writes)
+
+	s.AddBalance(common.HexToAddress("0x1"), common.Big1)
+	_, _, accounts, err := s.prepareCommit(true)
+	require.NoError(t, err)
+	assert.Equal(t, 11, tr.writes)
+	assert.Len(t, accounts, 10)
+}
+
+// TestCommitFailedWrite checks that a commit fails if it cannot write into the tries.
+func TestCommitFailedWrite(t *testing.T) {
+	s := NewMemory()
+	s.trie = &writeCountingTrie{StateTrie: s.trie, err: errors.New("missing node")}
+	s.AddBalance(common.HexToAddress("0x1"), common.Big1)
+	_, err := s.Commit(true)
+	assert.ErrorContains(t, err, "missing node")
+}
+
+// TestCommitKeepsDeleted checks that a commit does not write back an empty account
+// that a finished transaction deleted.
+func TestCommitKeepsDeleted(t *testing.T) {
+	s := NewMemory()
+	s.AddBalance(common.HexToAddress("0x1"), common.Big1)
+	s.AddBalance(common.HexToAddress("0x2"), common.Big0)
+	root := s.IntermediateRoot(true)
+	committed, err := s.Commit(false)
+	require.NoError(t, err)
+	assert.Equal(t, root, committed)
+}
+
+// TestCopyInTransaction checks that a copy taken during a transaction commits the
+// same state as the original.
+func TestCopyInTransaction(t *testing.T) {
+	s := NewMemory()
+	contract, destructed := common.HexToAddress("0x1"), common.HexToAddress("0x2")
+	s.CreateSmartContractAccount(contract, params.CodeFormatEVM, params.Rules{})
+	s.CreateSmartContractAccount(destructed, params.CodeFormatEVM, params.Rules{})
+	s.Finalise(true)
+	s.SetState(contract, common.HexToHash("0x1"), common.HexToHash("0x2"))
+	s.SelfDestruct(destructed)
+	s.AddBalance(common.HexToAddress("0x3"), common.Big0)
+
+	cpy := s.Copy()
+	root, err := s.Commit(true)
+	require.NoError(t, err)
+	copied, err := cpy.Commit(true)
+	require.NoError(t, err)
+	assert.Equal(t, root, copied)
+}
+
+// TestCopyAfterCommit checks that a copy of a committed state does not read the
+// snapshot of the state before the commit.
+func TestCopyAfterCommit(t *testing.T) {
+	disk := database.NewMemoryDBManager()
+	db := statedb.NewDatabase(disk, &statedb.Config{Retention: statedb.RetentionConfig{ArchiveMode: true}})
+	require.NoError(t, db.Start(0))
+	defer db.Stop(0)
+	snaps := snapshot.New(disk, db, 1)
+	snaps.Open(types.EmptyRootHash, 0, false)
+
+	s, err := New(types.EmptyRootHash, db, snaps, nil)
+	require.NoError(t, err)
+	require.NotNil(t, s.snap)
+	addr := common.HexToAddress("0x1")
+	s.AddBalance(addr, common.Big1)
+	_, err = s.Commit(true)
+	require.NoError(t, err)
+	assert.Equal(t, common.Big1, s.Copy().GetBalance(addr))
+}
+
+// TestForEachStorage checks that the slots changed by the finished transactions and
+// the current one are visited, and that the visit stops when it is told to.
+func TestForEachStorage(t *testing.T) {
+	var (
+		s     = NewMemory()
+		addr  = common.HexToAddress("0x1")
+		slot  = func(i byte) common.Hash { return common.BytesToHash([]byte{i}) }
+		visit = func() Storage {
+			slots := make(Storage)
+			s.ForEachStorage(addr, func(key, value common.Hash) bool {
+				slots[key] = value
+				return true
+			})
+			return slots
+		}
+	)
+	s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+	s.SetNonce(addr, 1)
+	s.SetState(addr, slot(1), slot(1))
+	s.SetState(addr, slot(2), slot(1))
+	s.IntermediateRoot(true)
+	s.SetState(addr, slot(2), slot(2))
+	s.Finalise(true)
+	s.SetState(addr, slot(1), common.Hash{})
+	s.SetState(addr, slot(3), slot(3))
+	assert.Equal(t, Storage{slot(2): slot(2), slot(3): slot(3)}, visit())
+
+	visited := 0
+	s.ForEachStorage(addr, func(_, _ common.Hash) bool {
+		visited++
+		return false
+	})
+	assert.Equal(t, 1, visited)
+}
+
+// TestDumpKeepsNoObjects checks that a dump does not load the accounts into the state.
+func TestDumpKeepsNoObjects(t *testing.T) {
+	s := NewMemory()
+	addr := common.HexToAddress("0x1")
+	s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+	s.SetNonce(addr, 1)
+	s.SetState(addr, common.HexToHash("0x1"), common.HexToHash("0x2"))
+	s.IntermediateRoot(true)
+	pending := s.RawDump()
+	require.Len(t, pending.Accounts[common.Bytes2Hex(addr[:])].Storage, 1)
+
+	root, err := s.Commit(true)
+	require.NoError(t, err)
+	s, err = New(root, s.db, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, pending, s.RawDump())
+	assert.Empty(t, s.stateObjects)
+}
+
+// brokenTrie is a trie whose iterators cannot read their first node.
+type brokenTrie struct{ statedb.StateTrie }
+
+type brokenIterator struct{ statedb.NodeIterator }
+
+func (brokenTrie) NodeIterator([]byte) statedb.NodeIterator { return brokenIterator{} }
+func (t brokenTrie) Copy() statedb.StateTrie                { return t }
+func (brokenIterator) Next(bool) bool                       { return false }
+func (brokenIterator) Error() error                         { return errors.New("missing node") }
+
+// TestBrokenIterationSurfaces checks that an iteration that cannot read the whole
+// trie leaves an error.
+func TestBrokenIterationSurfaces(t *testing.T) {
+	addr := common.HexToAddress("0x1")
+	for name, visit := range map[string]func(*StateDB) error{
+		"accounts": func(s *StateDB) error {
+			s.ForEachAccount(func(common.Address, account.Account) {})
+			return s.Error()
+		},
+		"storage": func(s *StateDB) error {
+			s.ForEachStorage(addr, func(_, _ common.Hash) bool { return true })
+			return s.Error()
+		},
+		"range": func(s *StateDB) error {
+			_, _, err := s.StorageRange(addr, nil, 10)
+			return err
+		},
+		"dump": func(s *StateDB) error {
+			s.RawDump()
+			return s.Error()
+		},
+	} {
+		s := NewMemory()
+		s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+		s.trie = brokenTrie{s.trie}
+		so := s.getStateObject(addr)
+		so.storageTrie = brokenTrie{so.getStorageTrie()}
+		assert.ErrorContains(t, visit(s), "missing node", name)
+	}
 }

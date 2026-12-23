@@ -463,7 +463,7 @@ func (api *CommonAPI) traceChain(ctx context.Context, start, end *types.Block, c
 						}
 						break
 					}
-					task.statedb.Finalise(true, true)
+					task.statedb.Finalise(true)
 					task.results[i] = &txTraceResult{TxHash: tx.Hash(), Result: res}
 				}
 				// Tracing state is used up, queue it for de-referencing
@@ -796,8 +796,7 @@ func (api *CommonAPI) traceBlock(ctx context.Context, block *types.Block, config
 			failed = err
 			break
 		}
-		// Finalize the state so any modifications are written to the trie
-		statedb.Finalise(true, true)
+		statedb.Finalise(true)
 	}
 	close(jobs)
 	pend.Wait()
@@ -901,8 +900,7 @@ func (api *CommonAPI) standardTraceBlockToFile(ctx context.Context, block *types
 		if err != nil {
 			return dumps, err
 		}
-		// Finalize the state so any modifications are written to the trie
-		statedb.Finalise(true, true)
+		statedb.Finalise(true)
 
 		// If we've traced the transaction we were looking for, abort
 		if tx.Hash() == txHash {

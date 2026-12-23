@@ -36,7 +36,6 @@ Related functions and variables are defined in the files listed below
   - dump.go                  : Functions to dump the contents of StateDB both in raw format and indented format
   - journal.go               : journal and state changes to track the list of state modifications since the last state commit
   - state_object.go          : Implementation of stateObject
-  - state_object_encoder.go  : stateObjectEncoder is used to encode stateObject in parallel manner
   - statedb.go               : Implementation of StateDB
 */
 package state

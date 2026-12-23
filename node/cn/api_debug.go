@@ -58,7 +58,7 @@ func (api *DebugCNAPI) DumpBlock(ctx context.Context, blockNrOrHash rpc.BlockNum
 		if stateDb == nil {
 			return state.Dump{}, errors.New("pending block is not prepared yet")
 		}
-		return stateDb.RawDump(), nil
+		return stateDb.RawDump(), stateDb.Error()
 	}
 
 	var block *types.Block
@@ -79,7 +79,7 @@ func (api *DebugCNAPI) DumpBlock(ctx context.Context, blockNrOrHash rpc.BlockNum
 	if err != nil {
 		return state.Dump{}, err
 	}
-	return stateDb.RawDump(), nil
+	return stateDb.RawDump(), stateDb.Error()
 }
 
 type Trie struct {

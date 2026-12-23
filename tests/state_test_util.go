@@ -35,6 +35,7 @@ import (
 	"github.com/kaiachain/kaia/blockchain"
 	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/blockchain/types/accountkey"
 	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
@@ -566,30 +567,40 @@ func calculateEthMiningReward(gasPrice, maxFeePerGas, maxPriorityFeePerGas, envB
 	return fee.Mul(fee, effectiveTip)
 }
 
-func useEthGenesisState(statedb *state.StateDB) (common.Hash, error) {
-	return useEthStateRootWithOption(statedb, false)
+func useEthGenesisState(st *state.StateDB) (common.Hash, error) {
+	return useEthStateRootWithOption(st, false)
 }
 
-func useEthState(statedb *state.StateDB) (common.Hash, error) {
-	return useEthStateRootWithOption(statedb, true)
+func useEthState(st *state.StateDB) (common.Hash, error) {
+	return useEthStateRootWithOption(st, true)
 }
 
-func useEthStateRootWithOption(statedb *state.StateDB, deleteEmptyObjects bool) (common.Hash, error) {
-	newState := state.NewMemory()
-
-	for addr, acc := range statedb.RawDump().Accounts {
+func useEthStateRootWithOption(st *state.StateDB, deleteEmptyObjects bool) (common.Hash, error) {
+	tr, err := statedb.NewDatabase(database.NewMemoryDBManager(), nil).OpenAccountTrie(common.Hash{}, nil)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	for addr, acc := range st.RawDump().Accounts {
 		b, ok := new(big.Int).SetString(acc.Balance, 10)
 		if !ok {
 			return common.Hash{}, errors.New("balance is not decimal")
 		}
-		newState.SetLegacyAccountForTest(
-			common.HexToAddress(addr),
-			acc.Nonce,
-			b,
-			common.HexToHash(acc.Root),
-			common.HexToHash(acc.CodeHash).Bytes(),
-		)
+		legacy := &account.LegacyAccount{
+			Nonce:    acc.Nonce,
+			Balance:  b,
+			Root:     common.HexToHash(acc.Root),
+			CodeHash: common.HexToHash(acc.CodeHash).Bytes(),
+		}
+		if deleteEmptyObjects && legacy.Empty() {
+			continue
+		}
+		enc, err := rlp.EncodeToBytes(legacy)
+		if err != nil {
+			return common.Hash{}, err
+		}
+		if err := tr.TryUpdate(common.HexToAddress(addr).Bytes(), enc); err != nil {
+			return common.Hash{}, err
+		}
 	}
-
-	return newState.IntermediateRoot(deleteEmptyObjects), nil
+	return tr.Hash(), nil
 }

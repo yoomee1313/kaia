@@ -245,7 +245,7 @@ func (cn *CN) stateAtTransaction(ctx context.Context, block *types.Block, txInde
 		}
 		// Ensure any modifications are committed to the state
 		// Since Kaia is forked after EIP158/161 (a.k.a Spurious Dragon), deleting empty object is always effective
-		statedb.Finalise(true, true)
+		statedb.Finalise(true)
 	}
 	return nil, vm.BlockContext{}, vm.TxContext{}, nil, nil, fmt.Errorf("transaction index %d out of range for block %#x", txIndex, block.Hash())
 }

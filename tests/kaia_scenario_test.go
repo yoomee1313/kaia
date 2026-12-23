@@ -1955,10 +1955,6 @@ func TestTxBundle(t *testing.T) {
 			//  2. Transfer (anon -> validator) using a legacy transaction two times.
 			//     Create a mock TxBundlingModule and create a bundle for each two tx.
 			//     At that point, tx0 and tx1 are bundled, and then tx1 fails due to nonceTooHigh, so it is reverted.
-			//
-			// This test confirms that miners with live pruning cannot process failing bundles.
-			// All nodes marked as pruning during executing the bundle will be left in state db even though the bundle is reverted.
-			// This is because the state.Finalise() will store nodes as pruning before restoring the state.
 			name:            "TestTxBundleWithLivePruningByMiner",
 			runScenario:     makeTestTxBundleLivePruningScenario(true),
 			bundleFuncMaker: bundleEachTwoTxs,
@@ -2293,7 +2289,6 @@ func makeTestTxBundleLivePruningScenario(livePruningEnabled bool) func(*testing.
 			// tx0 and tx1 are bundled, and then tx1 fails due to nonceTooHigh, so it is reverted.
 			expectedFailTxHashes := []common.Hash{txs[0].Hash(), txs[1].Hash()}
 			err := bcdata.GenABlockWithTransactionsWithBundle(accountMap, txs, expectedFailTxHashes, prof, txBundlingModules)
-
 			// The nodes marked as obsolete while executing the bundle are not
 			// marked once the bundle is reverted, so the state stays intact.
 			if err != nil {

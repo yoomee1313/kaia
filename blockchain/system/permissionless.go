@@ -529,5 +529,5 @@ func extractAlloc(statedb *state.StateDB, exclude map[common.Address]bool) (map[
 		alloc[addr] = ga
 	})
 
-	return alloc, nil
+	return alloc, statedb.Error()
 }

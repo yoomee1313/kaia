@@ -400,7 +400,7 @@ func (b *SimulatedBackend) PendingNonceAt(_ context.Context, account common.Addr
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	return b.pendingState.GetOrNewStateObject(account).Nonce(), nil
+	return b.pendingState.GetNonce(account), nil
 }
 
 // SuggestGasPrice implements ContractTransactor.SuggestGasPrice.
@@ -491,10 +491,9 @@ func (b *SimulatedBackend) callContract(_ context.Context, call kaia.CallMsg, bl
 		call.Value = new(big.Int)
 	}
 	// Set infinite balance to the fake caller account.
-	from := stateDB.GetOrNewStateObject(call.From)
-	from.SetBalance(math.MaxBig256)
+	stateDB.SetBalance(call.From, math.MaxBig256)
 	// Execute the call.
-	nonce := from.Nonce()
+	nonce := stateDB.GetNonce(call.From)
 	var accessList types.AccessList
 	if call.AccessList != nil {
 		accessList = *call.AccessList

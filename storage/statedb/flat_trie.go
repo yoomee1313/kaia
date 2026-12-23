@@ -145,10 +145,6 @@ func (t *flatAccountTrie) TryUpdate(key, value []byte) error {
 	return t.dt.Put(key, value)
 }
 
-func (t *flatAccountTrie) TryUpdateWithKeys(key, hashKey, hexKey, value []byte) error {
-	return t.TryUpdate(key, value)
-}
-
 func (t *flatAccountTrie) TryDelete(key []byte) error {
 	// Wipe contract storage
 	if err := t.dt.DeleteAccountStorage(key); err != nil {
@@ -241,10 +237,6 @@ func (t *flatStorageTrie) TryUpdate(key, value []byte) error {
 		return fmt.Errorf("failed to rlp decode: %w", err)
 	}
 	return t.dt.Put(key, slot)
-}
-
-func (t *flatStorageTrie) TryUpdateWithKeys(key, hashKey, hexKey, value []byte) error {
-	return t.TryUpdate(key, value)
 }
 
 func (t *flatStorageTrie) TryDelete(key []byte) error {

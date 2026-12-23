@@ -90,7 +90,6 @@ var (
 	storageReadTimer   = metrics.NewRegisteredTimer("miner/block/storage/reads", nil)
 	storageHashTimer   = metrics.NewRegisteredTimer("miner/block/storage/hashes", nil)
 	storageUpdateTimer = metrics.NewRegisteredTimer("miner/block/storage/updates", nil)
-	storageCommitTimer = metrics.NewRegisteredTimer("miner/block/storage/commits", nil)
 
 	snapshotAccountReadTimer = metrics.NewRegisteredTimer("miner/snapshot/account/reads", nil)
 	snapshotStorageReadTimer = metrics.NewRegisteredTimer("miner/snapshot/storage/reads", nil)
@@ -552,14 +551,12 @@ func (self *worker) handleFinalizedBlock(result *consensus.ExecutionResult) {
 		storageReadTimer.Update(work.state.StorageReads)
 		storageHashTimer.Update(work.state.StorageHashes)
 		storageUpdateTimer.Update(work.state.StorageUpdates)
-		storageCommitTimer.Update(work.state.StorageCommits)
 
 		snapshotAccountReadTimer.Update(work.state.SnapshotAccountReads)
 		snapshotStorageReadTimer.Update(work.state.SnapshotStorageReads)
 		snapshotCommitTimer.Update(work.state.SnapshotCommits)
 
-		trieAccess := work.state.AccountReads + work.state.AccountHashes + work.state.AccountUpdates + work.state.AccountCommits
-		trieAccess += work.state.StorageReads + work.state.StorageHashes + work.state.StorageUpdates + work.state.StorageCommits
+		stateRead := work.state.AccountReads + work.state.StorageReads + work.state.SnapshotAccountReads + work.state.SnapshotStorageReads
 
 		tCountGauge.Update(int64(work.tcount))
 		blockMiningTime := time.Since(tstart)
@@ -570,7 +567,7 @@ func (self *worker) handleFinalizedBlock(result *consensus.ExecutionResult) {
 		blobsGauge.Update(int64(work.blobs))
 		blockMiningTimer.Update(blockMiningTime)
 		blockMiningCommitTxTimer.Update(result.ExecuteTime)
-		blockMiningExecuteTxTimer.Update(result.ExecuteTime - trieAccess)
+		blockMiningExecuteTxTimer.Update(result.ExecuteTime - stateRead)
 		blockMiningFinalizeTimer.Update(result.FinalizeTime)
 	}
 

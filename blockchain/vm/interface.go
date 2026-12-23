@@ -102,13 +102,11 @@ type StateDB interface {
 	IsProgramAccount(address common.Address) bool
 	IsContractAvailable(address common.Address) bool
 
-	ForEachStorage(common.Address, func(common.Hash, common.Hash) bool)
-
 	GetTxHash() common.Hash
 
 	GetKey(address common.Address) accountkey.AccountKey
 
 	GetAccount(address common.Address) account.Account
 
-	Finalise(bool, bool)
+	Finalise(bool)
 }
