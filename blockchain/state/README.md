@@ -21,7 +21,7 @@ Everything else in this package keeps this promise while making it fast and smal
 
 The promise needs a hash over the whole state, so the state is kept in tries. A trie is slow to read and costly to write, so the package puts it in three parts:
 
-1. **Working copy**: `StateDB`. Transactions read and write it; the tries see the result once per tx.
+1. **Working copy**: `StateDB`. Transactions read and write it; the tries see the result once per block.
 2. **Read cache**: the snapshot, a flat copy of the recent states. One lookup per key instead of a walk down a trie.
 3. **Trie storage**: the tries, their trie nodes in the trie database in memory, and `statetrie` on disk. The tries go to disk only now and then.
 
@@ -64,17 +64,17 @@ A `StateDB` is a **view**: `state(N)` of one block with the changes made on it s
 
 **As a view**, it holds:
 
-- One `stateObject` per account touched: the account, its code once read, its storage trie once a slot is read, the slots as they were at the start of the tx (`originStorage`), and the slots the tx changed (`dirtyStorage`).
+- One `stateObject` per account touched: the account, its code once read, its storage trie once a slot is read, the slots as they are in the storage trie (`originStorage`), the slots changed in the storage trie (`snapStorage`, for the next snapshot diff layer), the slots the finished txs changed (`pendingStorage`), and the slots the current tx changed (`dirtyStorage`). Its `writeState` tells whether its changes are still to be written into the tries, or to be committed.
 - The journal of the current tx, so that a failed call is undone; the refund, logs, access list and transient storage of the tx.
-- The account trie of the state, and the changes for the next snapshot diff layer.
+- The account trie of the state.
 
-A tx reads and writes the same keys many times. Doing that on objects in memory, and moving the result into the tries once per tx, keeps the tries out of the hot path and makes undo cheap. Changes are made in nested units:
+A tx reads and writes the same keys many times. Doing that on objects in memory, and moving the result into the tries once per block, keeps the tries out of the hot path and makes undo cheap. Changes are made in nested units:
 
 | Unit | Ends with | After it |
 |---|---|---|
 | call | return | undone through the journal if the call fails |
-| tx | `Finalise` | in the trie objects; empty accounts deleted; no undo |
-| block | `Commit` | in the trie database; the root returned |
+| tx | `Finalise` | in the `stateObject`s, as changes of a finished tx; empty accounts deleted; no undo |
+| block | `IntermediateRoot`, then `Commit` | in the trie database; the root returned |
 
 - **Errors.** Reads return no error. The first error of reading the database is kept, and `Error()` and `Commit` return it.
 - **Copies.** A `StateDB` is for one goroutine. `Copy` gives one that changes apart from the original; the proposer copies the state before a bundle, and sets it back to the copy if the bundle is reverted.
@@ -158,14 +158,15 @@ Where a read goes, stopping at the first place that has the data:
 | `GetBalance`, `GetNonce`, `GetCodeHash`, `Exist` | `stateObject.account`. Only on the first touch of the account: snapshot diff layers → disk layer cache → `snapshot/`; or, if the snapshot does not cover the block, the account trie → trie node cache → trie nodes not yet on disk → `statetrie/`. `GetCodeHash` reads no code. |
 | `GetCode` | `stateObject.code` → code cache → `statetrie/` (bare key, then `"c"` key) |
 | `GetCodeSize` | `stateObject.code` → code size cache → as `GetCode` |
-| `GetState` | `dirtyStorage` → `originStorage` → snapshot, as above; or, if not covered, the storage trie, as above |
+| `GetState` | `dirtyStorage` → `pendingStorage` → `originStorage` → snapshot, as above; or, if not covered, the storage trie, as above |
 
 How far a write goes:
 
 | Step | Memory | Disk |
 |---|---|---|
 | `SetState`, `AddBalance`, `SetCode`, ... during a tx | `stateObject` and the journal | — |
-| `Finalise`, at the end of each tx | the changed trie nodes, in the trie objects | — |
+| `Finalise`, at the end of each tx | `pendingStorage` of the `stateObject` | — |
+| `IntermediateRoot`, at the end of the block | the changed trie nodes, in the trie objects | — |
 | `CommitBlock`, at the end of the block | the new trie nodes into the trie database; a new snapshot diff layer | the new code, at once; past 128 diff layers, the oldest into `snapshot/` |
 | later, by the [retention strategy](#retention-strategy) | the trie nodes of states older than `TriesInMemory` released | the trie nodes of every `BlockInterval`-th state |
 

@@ -63,16 +63,11 @@ type StateDB struct {
 	db   *statedb.Database
 	trie statedb.StateTrie
 
-	snaps         *snapshot.Tree
-	snap          snapshot.Snapshot
-	snapDestructs map[common.Hash]struct{}
-	snapAccounts  map[common.Hash][]byte
-	snapStorage   map[common.Hash]map[common.Hash][]byte
+	snaps *snapshot.Tree
+	snap  snapshot.Snapshot // nil if the snapshot does not cover the state
 
 	// This map holds 'live' objects, which will get modified while processing a state transition.
-	stateObjects             map[common.Address]*stateObject
-	stateObjectsDirty        map[common.Address]struct{}
-	stateObjectsDirtyStorage map[common.Address]struct{}
+	stateObjects map[common.Address]*stateObject
 
 	// DB error.
 	// State objects are used by the consensus core and VM which are
@@ -125,24 +120,17 @@ func New(root common.Hash, db *statedb.Database, snaps *snapshot.Tree, opts *sta
 	}
 
 	sdb := &StateDB{
-		db:                       db,
-		trie:                     tr,
-		stateObjects:             make(map[common.Address]*stateObject),
-		stateObjectsDirtyStorage: make(map[common.Address]struct{}),
-		stateObjectsDirty:        make(map[common.Address]struct{}),
-		logs:                     make(map[common.Hash][]*types.Log),
-		preimages:                make(map[common.Hash][]byte),
-		accessList:               newAccessList(),
-		transientStorage:         make(map[common.Address]Storage),
-		journal:                  newJournal(),
+		db:               db,
+		trie:             tr,
+		stateObjects:     make(map[common.Address]*stateObject),
+		logs:             make(map[common.Hash][]*types.Log),
+		preimages:        make(map[common.Hash][]byte),
+		accessList:       newAccessList(),
+		transientStorage: make(map[common.Address]Storage),
+		journal:          newJournal(),
 	}
 	if snaps != nil {
-		if sdb.snap = snaps.Snapshot(root); sdb.snap != nil {
-			sdb.snaps = snaps
-			sdb.snapDestructs = make(map[common.Hash]struct{})
-			sdb.snapAccounts = make(map[common.Hash][]byte)
-			sdb.snapStorage = make(map[common.Hash]map[common.Hash][]byte)
-		}
+		sdb.snaps, sdb.snap = snaps, snaps.Snapshot(root)
 	}
 	return sdb, nil
 }
@@ -411,6 +399,7 @@ func (s *StateDB) storageTrie(addr common.Address) statedb.StateTrie {
 		return nil
 	}
 	cpy := stateObject.deepCopy(s)
+	cpy.finalise()
 	return cpy.updateStorageTrie()
 }
 
@@ -622,14 +611,14 @@ func (s *StateDB) GetTransientState(addr common.Address, key common.Hash) common
 // Setting, updating & deleting state object methods.
 //
 
-// updateStateObject writes the given object to the statedb.
-func (s *StateDB) updateStateObject(stateObject *stateObject) {
+// updateStateObject writes the account of the given object into the account trie,
+// and returns the encoded account.
+func (s *StateDB) updateStateObject(stateObject *stateObject) []byte {
 	// Track the amount of time wasted on updating the account from the trie
 	if EnabledExpensive {
 		defer func(start time.Time) { s.AccountUpdates += time.Since(start) }(time.Now())
 	}
 	addr := stateObject.Address()
-	var snapshotData []byte
 	if data := stateObject.encoded.Load(); data != nil {
 		encodedData := data.(*encodedData)
 		if encodedData.err != nil {
@@ -638,23 +627,14 @@ func (s *StateDB) updateStateObject(stateObject *stateObject) {
 		s.setError(s.trie.TryUpdateWithKeys(addr[:],
 			encodedData.trieHashKey, encodedData.trieHexKey, encodedData.data))
 		stateObject.encoded = atomic.Value{}
-		snapshotData = encodedData.data
-	} else {
-		data, err := rlp.EncodeToBytes(stateObject)
-		if err != nil {
-			panic(fmt.Errorf("can't encode object at %x: %v", addr[:], err))
-		}
-		s.setError(s.trie.TryUpdate(addr[:], data))
-		snapshotData = data
+		return encodedData.data
 	}
-
-	// If state snapshotting is active, cache the data til commit. Note, this
-	// update mechanism is not symmetric to the deletion, because whereas it is
-	// enough to track account updates at commit time, deletions need tracking
-	// at transaction boundary level to ensure we capture state clearing.
-	if s.snap != nil {
-		s.snapAccounts[stateObject.addrHash] = snapshotData
+	data, err := rlp.EncodeToBytes(stateObject)
+	if err != nil {
+		panic(fmt.Errorf("can't encode object at %x: %v", addr[:], err))
 	}
+	s.setError(s.trie.TryUpdate(addr[:], data))
+	return data
 }
 
 // deleteStateObject removes the given object from the state trie.
@@ -760,13 +740,6 @@ func (s *StateDB) getOrNewSmartContract(addr common.Address) *stateObject {
 func (s *StateDB) createObject(addr common.Address) (newobj, prev *stateObject) {
 	prev = s.getDeletedStateObject(addr) // Note, prev might have been deleted, we need that!
 
-	var prevdestruct bool
-	if s.snap != nil && prev != nil {
-		_, prevdestruct = s.snapDestructs[prev.addrHash]
-		if !prevdestruct {
-			s.snapDestructs[prev.addrHash] = struct{}{}
-		}
-	}
 	acc, err := account.NewAccountWithType(account.ExternallyOwnedAccountType)
 	if err != nil {
 		logger.Error("An error occurred on call NewAccountWithType", "err", err)
@@ -776,7 +749,8 @@ func (s *StateDB) createObject(addr common.Address) (newobj, prev *stateObject) 
 	if prev == nil {
 		s.journal.append(createObjectChange{account: &addr})
 	} else {
-		s.journal.append(resetObjectChange{prev: prev, prevdestruct: prevdestruct})
+		newobj.recreated = true
+		s.journal.append(resetObjectChange{prev: prev})
 	}
 
 	s.setStateObject(newobj)
@@ -794,13 +768,6 @@ func (s *StateDB) createObjectWithMap(addr common.Address, accountType account.A
 ) (newobj, prev *stateObject) {
 	prev = s.getDeletedStateObject(addr) // Note, prev might have been deleted, we need that!
 
-	var prevdestruct bool
-	if s.snap != nil && prev != nil {
-		_, prevdestruct = s.snapDestructs[prev.addrHash]
-		if !prevdestruct {
-			s.snapDestructs[prev.addrHash] = struct{}{}
-		}
-	}
 	acc, err := account.NewAccountWithMap(accountType, values)
 	if err != nil {
 		logger.Error("An error occurred on call NewAccountWithMap", "err", err)
@@ -810,7 +777,8 @@ func (s *StateDB) createObjectWithMap(addr common.Address, accountType account.A
 	if prev == nil {
 		s.journal.append(createObjectChange{account: &addr})
 	} else {
-		s.journal.append(resetObjectChange{prev: prev, prevdestruct: prevdestruct})
+		newobj.recreated = true
+		s.journal.append(resetObjectChange{prev: prev})
 	}
 
 	s.setStateObject(newobj)
@@ -915,10 +883,9 @@ func copyStateDB(dst, src *StateDB) {
 	// Copy all the basic fields, initialize the memory ones
 	dst.db = src.db
 	dst.trie = src.trie.Copy()
+	dst.snaps, dst.snap = src.snaps, src.snap
 
 	dst.stateObjects = make(map[common.Address]*stateObject, len(src.stateObjects))
-	dst.stateObjectsDirty = make(map[common.Address]struct{}, len(src.stateObjectsDirty))
-	dst.stateObjectsDirtyStorage = make(map[common.Address]struct{}, len(src.stateObjectsDirtyStorage))
 
 	dst.dbErr = src.dbErr
 	dst.refund = src.refund
@@ -943,28 +910,18 @@ func copyStateDB(dst, src *StateDB) {
 	}
 	dst.journal = newJournal()
 
-	// Copy the dirty states, logs, and preimages
-	for addr := range src.journal.dirties {
-		// As documented [here](https://github.com/ethereum/go-ethereum/pull/16485#issuecomment-380438527),
-		// and in the Finalise-method, there is a case where an object is in the journal but not
-		// in the stateObjects: OOG after touch on ripeMD prior to Byzantium. Thus, we need to check for
-		// nil
-		if object, exist := src.stateObjects[addr]; exist {
-			dst.stateObjects[addr] = object.deepCopy(dst)
-			dst.stateObjectsDirty[addr] = struct{}{}
+	// Copy the objects changed by the finished transactions and the current one. The
+	// journal is not copied, so the state of the object tells the latter to commit.
+	for addr, object := range src.stateObjects {
+		_, dirty := src.journal.dirties[addr]
+		if !dirty && object.writeState == unchanged {
+			continue
 		}
-	}
-	// Above, we don't copy the actual journal. This means that if the copy is copied, the
-	// loop above will be a no-op, since the copy's journal is empty.
-	// Thus, here we iterate over stateObjects, to enable copies of copies
-	for addr := range src.stateObjectsDirty {
-		if _, exist := dst.stateObjects[addr]; !exist {
-			dst.stateObjects[addr] = src.stateObjects[addr].deepCopy(dst)
-			dst.stateObjectsDirty[addr] = struct{}{}
+		cpy := object.deepCopy(dst)
+		if cpy.writeState == unchanged {
+			cpy.writeState = needsCommit
 		}
-	}
-	for addr := range src.stateObjectsDirtyStorage {
-		dst.stateObjectsDirtyStorage[addr] = struct{}{}
+		dst.stateObjects[addr] = cpy
 	}
 
 	// Deep copy logs
@@ -972,22 +929,6 @@ func copyStateDB(dst, src *StateDB) {
 
 	// Copy preimages
 	maps.Copy(dst.preimages, src.preimages)
-
-	if src.snap != nil {
-		dst.snaps = src.snaps
-		dst.snap = src.snap
-		// deep copy needed
-		dst.snapDestructs = make(map[common.Hash]struct{})
-		maps.Copy(dst.snapDestructs, src.snapDestructs)
-		dst.snapAccounts = make(map[common.Hash][]byte)
-		maps.Copy(dst.snapAccounts, src.snapAccounts)
-		dst.snapStorage = make(map[common.Hash]map[common.Hash][]byte)
-		for k, v := range src.snapStorage {
-			temp := make(map[common.Hash][]byte)
-			maps.Copy(temp, v)
-			dst.snapStorage[k] = temp
-		}
-	}
 }
 
 // deepCopyLogs deep-copies StateDB.logs from the left to the right.
@@ -1031,8 +972,9 @@ func (s *StateDB) GetRefund() uint64 {
 	return s.refund
 }
 
-// Finalise finalises the state by removing the self destructed objects
-// and clears the journal as well as the refunds.
+// Finalise ends a transaction: it removes the self destructed objects, and clears
+// the journal as well as the refunds. If setStorageRoot, it also writes the
+// changes into the tries and sets the storage roots of the accounts.
 func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 	for addr := range stateDB.journal.dirties {
 		so, exist := stateDB.stateObjects[addr]
@@ -1047,36 +989,37 @@ func (stateDB *StateDB) Finalise(deleteEmptyObjects bool, setStorageRoot bool) {
 		}
 
 		if so.selfDestructed || (deleteEmptyObjects && so.empty()) {
-			stateDB.deleteStateObject(so)
-
-			// If state snapshotting is active, also mark the destruction there.
-			// Note, we can't do this only at the end of a block because multiple
-			// transactions within the same block might self destruct and then
-			// resurrect an account; but the snapshotter needs both events.
-			if stateDB.snap != nil {
-				stateDB.snapDestructs[so.addrHash] = struct{}{} // We need to maintain account deletions explicitly (will remain set indefinitely)
-				delete(stateDB.snapAccounts, so.addrHash)       // Clear out any previously updated account data (may be recreated via a resurrect)
-				delete(stateDB.snapStorage, so.addrHash)        // Clear out any previously updated storage data (may be recreated via a resurrect)
-			}
+			so.deleted = true
 		} else {
-			so.updateStorageTrie()
-			so.setStorageRoot(setStorageRoot, stateDB.stateObjectsDirtyStorage)
-			stateDB.updateStateObject(so)
+			so.finalise()
 		}
 		so.created = false
-		stateDB.stateObjectsDirty[addr] = struct{}{}
+		so.writeState = needsTrieUpdate
 	}
 	// Invalidate journal because reverting across transactions is not allowed.
 	stateDB.clearJournalAndRefund()
 
-	if setStorageRoot && len(stateDB.stateObjectsDirtyStorage) > 0 {
-		for addr := range stateDB.stateObjectsDirtyStorage {
-			if so := stateDB.getStateObject(addr); so != nil {
-				so.updateStorageRoot()
-				stateDB.updateStateObject(so)
-			}
+	if setStorageRoot {
+		stateDB.updateTries()
+	}
+}
+
+// updateTries writes the changes of the finished transactions into the tries.
+// Whatever walks the tries (RawDump, GetProof, ForEachStorage, ...) sees the
+// changes only after it.
+func (s *StateDB) updateTries() {
+	for _, so := range s.stateObjects {
+		if so.writeState != needsTrieUpdate {
+			continue
 		}
-		stateDB.stateObjectsDirtyStorage = make(map[common.Address]struct{})
+		if so.deleted {
+			s.deleteStateObject(so)
+		} else {
+			so.updateStorageTrie()
+			so.updateStorageRoot()
+			s.updateStateObject(so)
+		}
+		so.writeState = needsCommit
 	}
 }
 
@@ -1111,7 +1054,7 @@ func (s *StateDB) clearJournalAndRefund() {
 // the state as the database keeps the states of the chain, writing it to disk
 // if must.
 func (s *StateDB) CommitBlock(number uint64, must bool) error {
-	storages, err := s.prepareCommit(true)
+	storages, accounts, err := s.prepareCommit(true)
 	if err != nil {
 		return err
 	}
@@ -1123,26 +1066,42 @@ func (s *StateDB) CommitBlock(number uint64, must bool) error {
 	if err != nil {
 		return err
 	}
-	s.updateSnapshots(root)
+	s.updateSnapshots(root, accounts)
 	return nil
 }
 
 // updateSnapshots adds the changes s committed as root to the snapshot as a new
-// layer.
-func (s *StateDB) updateSnapshots(root common.Hash) {
+// layer. accounts are the encoded accounts of the commit by the hash of their
+// address.
+func (s *StateDB) updateSnapshots(root common.Hash, accounts map[common.Hash][]byte) {
 	if s.snap == nil {
 		return
 	}
 	if EnabledExpensive {
 		defer func(start time.Time) { s.SnapshotCommits += time.Since(start) }(time.Now())
 	}
-	s.snaps.Add(root, s.snap.Root(), s.snapDestructs, s.snapAccounts, s.snapStorage)
-	s.snap, s.snapDestructs, s.snapAccounts, s.snapStorage = nil, nil, nil, nil
+	destructs := make(map[common.Hash]struct{})
+	storage := make(map[common.Hash]map[common.Hash][]byte)
+	for _, so := range s.stateObjects {
+		_, written := accounts[so.addrHash]
+		if so.deleted || (written && so.recreated) {
+			destructs[so.addrHash] = struct{}{}
+		}
+		if written && len(so.snapStorage) > 0 {
+			slots := make(map[common.Hash][]byte, len(so.snapStorage))
+			for key, value := range so.snapStorage {
+				slots[crypto.Keccak256Hash(key[:])] = encodeSlot(value)
+			}
+			storage[so.addrHash] = slots
+		}
+	}
+	s.snaps.Add(root, s.snap.Root(), destructs, accounts, storage)
+	s.snap = nil
 }
 
 // Commit writes the state to the underlying in-memory trie database.
 func (s *StateDB) Commit(deleteEmptyObjects bool) (common.Hash, error) {
-	storages, err := s.prepareCommit(deleteEmptyObjects)
+	storages, _, err := s.prepareCommit(deleteEmptyObjects)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -1153,16 +1112,19 @@ func (s *StateDB) Commit(deleteEmptyObjects bool) (common.Hash, error) {
 }
 
 // prepareCommit writes the changes of s to its tries without committing them,
-// and returns the storage tries to commit with the account trie.
-func (s *StateDB) prepareCommit(deleteEmptyObjects bool) ([]statedb.StateTrie, error) {
+// and returns the storage tries to commit with the account trie, and the encoded
+// accounts it wrote by the hash of their address.
+func (s *StateDB) prepareCommit(deleteEmptyObjects bool) ([]statedb.StateTrie, map[common.Hash][]byte, error) {
 	if s.dbErr != nil {
-		return nil, fmt.Errorf("commit aborted due to earlier error: %v", s.dbErr)
+		return nil, nil, fmt.Errorf("commit aborted due to earlier error: %v", s.dbErr)
 	}
 
 	defer s.clearJournalAndRefund()
 
 	for addr := range s.journal.dirties {
-		s.stateObjectsDirty[addr] = struct{}{}
+		if so, exist := s.stateObjects[addr]; exist {
+			so.writeState = needsCommit
+		}
 	}
 
 	objectEncoder := getStateObjectEncoder(len(s.stateObjects))
@@ -1171,14 +1133,13 @@ func (s *StateDB) prepareCommit(deleteEmptyObjects bool) ([]statedb.StateTrie, e
 		storages             []statedb.StateTrie
 	)
 	// Commit objects to the trie.
-	for addr, stateObject := range s.stateObjects {
-		_, isDirty := s.stateObjectsDirty[addr]
+	for _, stateObject := range s.stateObjects {
 		switch {
-		case stateObject.selfDestructed || (isDirty && deleteEmptyObjects && stateObject.empty()):
+		case stateObject.selfDestructed || (stateObject.writeState != unchanged && deleteEmptyObjects && stateObject.empty()):
 			// If the object has been removed, don't bother syncing it
 			// and just mark it for deletion in the trie.
 			s.deleteStateObject(stateObject)
-		case isDirty:
+		case stateObject.writeState != unchanged:
 			// Write any contract code associated with the state object.
 			if stateObject.code != nil && stateObject.dirtyCode {
 				s.db.WriteCode(common.BytesToHash(stateObject.CodeHash()), stateObject.code)
@@ -1187,7 +1148,7 @@ func (s *StateDB) prepareCommit(deleteEmptyObjects bool) ([]statedb.StateTrie, e
 			// Write any storage changes in the state object to its storage trie.
 			tr, err := stateObject.prepareStorageTrie()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if tr != nil {
 				storages = append(storages, tr)
@@ -1196,13 +1157,14 @@ func (s *StateDB) prepareCommit(deleteEmptyObjects bool) ([]statedb.StateTrie, e
 			stateObjectsToUpdate = append(stateObjectsToUpdate, stateObject)
 			objectEncoder.encode(stateObject)
 		}
-		delete(s.stateObjectsDirty, addr)
+		stateObject.writeState = unchanged
 	}
 
+	accounts := make(map[common.Hash][]byte, len(stateObjectsToUpdate))
 	for _, so := range stateObjectsToUpdate {
-		s.updateStateObject(so)
+		accounts[so.addrHash] = s.updateStateObject(so)
 	}
-	return storages, nil
+	return storages, accounts, nil
 }
 
 // GetTxHash returns the hash of current running transaction.

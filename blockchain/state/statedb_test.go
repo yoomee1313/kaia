@@ -37,9 +37,11 @@ import (
 
 	"github.com/kaiachain/kaia/blockchain/types"
 	"github.com/kaiachain/kaia/blockchain/types/account"
+	"github.com/kaiachain/kaia/blockchain/types/accountkey"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
@@ -182,7 +184,7 @@ func TestFinaliseDeferredStorageRoot(t *testing.T) {
 		stateDB := newState()
 		stateDB.AddBalance(addr, big.NewInt(100))
 		stateDB.Finalise(true, false)
-		assert.Contains(t, stateDB.stateObjectsDirtyStorage, addr)
+		assert.Equal(t, needsTrieUpdate, stateDB.stateObjects[addr].writeState)
 
 		stateDB.SubBalance(addr, big.NewInt(100))
 		stateDB.Finalise(true, false)
@@ -1025,4 +1027,81 @@ func TestFlatTrieStorage(t *testing.T) {
 	require.NoError(t, statedb.OpenFlatTrie(flat))
 	merkle := run(statedb.NewDatabase(database.NewMemoryDBManager(), nil))
 	require.Equal(t, merkle, run(statedb.NewDatabase(flat, nil)))
+}
+
+// TestUpdateTriesOnce checks that a state that writes its tries only when the root
+// is computed, and reads through the snapshot, reads the same values and gets the
+// same root as one that writes them after every transaction.
+func TestUpdateTriesOnce(t *testing.T) {
+	const blocks, txs, ops, addrs, slots = 20, 6, 12, 6, 5
+	for seed := range int64(20) {
+		r := rand.New(rand.NewSource(seed))
+		perTxDB := statedb.NewDatabase(database.NewMemoryDBManager(), nil)
+		onceDisk := database.NewMemoryDBManager()
+		onceDB := statedb.NewDatabase(onceDisk, &statedb.Config{Retention: statedb.RetentionConfig{ArchiveMode: true}})
+		require.NoError(t, onceDB.Start(0))
+		snaps := snapshot.New(onceDisk, onceDB, 1)
+		snaps.Open(types.EmptyRootHash, 0, false) // wait until it is built
+
+		root := types.EmptyRootHash
+		for block := range uint64(blocks) {
+			perTx, err := New(root, perTxDB, nil, nil)
+			require.NoError(t, err)
+			once, err := New(root, onceDB, snaps, nil)
+			require.NoError(t, err)
+			require.NotNil(t, once.snap)
+
+			for range txs {
+				revision := [2]int{perTx.Snapshot(), once.Snapshot()}
+				for range ops {
+					addr := common.BytesToAddress([]byte{byte(1 + r.Intn(addrs))})
+					slot := common.BytesToHash([]byte{byte(1 + r.Intn(slots))})
+					value := common.BytesToHash([]byte{byte(r.Intn(4))})
+					op := r.Intn(10)
+					for _, s := range []*StateDB{perTx, once} {
+						switch {
+						case op == 0:
+							s.SelfDestruct(addr)
+						case op == 1 && s.GetNonce(addr) == 0:
+							s.CreateSmartContractAccount(addr, params.CodeFormatEVM, params.Rules{})
+						case op == 2 && !s.Exist(addr):
+							s.CreateEOA(addr, false, accountkey.NewAccountKeyLegacy())
+							s.AddBalance(addr, common.Big1)
+						case op > 2 && s.IsProgramAccount(addr):
+							s.SetNonce(addr, 1)
+							s.SetState(addr, slot, value)
+						}
+					}
+					require.Equal(t, perTx.Exist(addr), once.Exist(addr))
+					require.Equal(t, perTx.GetBalance(addr), once.GetBalance(addr))
+					require.Equal(t, perTx.GetState(addr, slot), once.GetState(addr, slot))
+					require.Equal(t, perTx.GetCommittedState(addr, slot), once.GetCommittedState(addr, slot))
+				}
+				if r.Intn(3) == 0 {
+					perTx.RevertToSnapshot(revision[0])
+					once.RevertToSnapshot(revision[1])
+				}
+				perTx.Finalise(true, true)
+				once.Finalise(true, false)
+				if r.Intn(4) == 0 {
+					// The changes of the original must not reach the copy.
+					dropped := once
+					once = once.Copy()
+					for i := range byte(addrs) {
+						dropped.SelfDestruct(common.BytesToAddress([]byte{1 + i}))
+					}
+					dropped.Finalise(true, true)
+				}
+			}
+			root = once.IntermediateRoot(true)
+			require.Equal(t, perTx.IntermediateRoot(true), root, "seed %d block %d", seed, block)
+
+			committed, err := perTx.Commit(true)
+			require.NoError(t, err)
+			require.Equal(t, root, committed)
+			require.NoError(t, once.CommitBlock(block, false))
+			require.NoError(t, snaps.Verify(root), "seed %d block %d", seed, block)
+		}
+		onceDB.Stop(blocks)
+	}
 }

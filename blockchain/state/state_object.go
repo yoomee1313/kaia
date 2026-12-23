@@ -92,9 +92,16 @@ type stateObject struct {
 	storageTrie statedb.StateTrie // storage trie, which becomes non-nil on first access
 	code        Code              // contract bytecode, which gets set when code is loaded
 
-	originStorage Storage // Storage cache of original entries to dedup rewrites
-	dirtyStorage  Storage // Storage entries that need to be flushed to disk
-	fakeStorage   Storage // Fake storage which constructed by caller for debugging purpose.
+	originStorage  Storage // Slots as they are in the storage trie
+	pendingStorage Storage // Slots changed by the finished transactions, not in the storage trie yet
+	dirtyStorage   Storage // Slots changed by the current transaction
+	fakeStorage    Storage // Fake storage which constructed by caller for debugging purpose.
+
+	// Slots this block changed in the storage trie, for its snapshot diff layer.
+	// By the commit pendingStorage is already empty, and originStorage also has the
+	// slots only read. To be removed once every block takes its changed slots from
+	// its block access list (EIP-7928).
+	snapStorage Storage
 
 	// Cache flags.
 	// When an object is marked self-destructed it will be delete from the trie
@@ -110,11 +117,31 @@ type stateObject struct {
 	// the end of transaction and no longer accessible anymore.
 	deleted bool
 
+	// Flag whether the object replaced another one at its address in this block. The
+	// storage of the other is gone, though the snapshot of the parent still has it.
+	recreated bool
+
 	// Flag whether the object was created in the current transaction
 	created bool
 
+	// What is left to do with the changes of the finished transactions.
+	writeState writeState
+
 	encoded atomic.Value // RLP-encoded data
 }
+
+// writeState is what is left to do with the changes of a stateObject:
+//
+//	unchanged --Finalise--> needsTrieUpdate --updateTries--> needsCommit --commit--> unchanged
+//
+// A transaction that changes the object again takes it back to needsTrieUpdate.
+type writeState uint8
+
+const (
+	unchanged       writeState = iota // nothing
+	needsTrieUpdate                   // to be written into the tries, and committed
+	needsCommit                       // in the tries, to be committed
+)
 
 type encodedData struct {
 	err         error  // RLP-encoding error from stateObjectEncoder
@@ -131,12 +158,14 @@ func (s *stateObject) empty() bool {
 // newObject creates a state object.
 func newObject(db *StateDB, address common.Address, data account.Account) *stateObject {
 	return &stateObject{
-		db:            db,
-		address:       address,
-		addrHash:      crypto.Keccak256Hash(address[:]),
-		account:       data,
-		originStorage: make(Storage),
-		dirtyStorage:  make(Storage),
+		db:             db,
+		address:        address,
+		addrHash:       crypto.Keccak256Hash(address[:]),
+		account:        data,
+		originStorage:  make(Storage),
+		pendingStorage: make(Storage),
+		snapStorage:    make(Storage),
+		dirtyStorage:   make(Storage),
 	}
 }
 
@@ -203,12 +232,21 @@ func (s *stateObject) GetState(key common.Hash) common.Hash {
 	return s.GetCommittedState(key)
 }
 
-// GetCommittedState retrieves a value from the committed account storage trie.
+// GetCommittedState returns the value of a slot before the current transaction.
 func (s *stateObject) GetCommittedState(key common.Hash) common.Hash {
+	// If a finished transaction changed the slot, return that value
+	if value, pending := s.pendingStorage[key]; pending {
+		return value
+	}
 	// If we have the original value cached, return that
 	value, cached := s.originStorage[key]
 	if cached {
 		return value
+	}
+	// The slots set since the account was recreated are above, and those of the
+	// account it replaced are gone.
+	if s.recreated {
+		return common.Hash{}
 	}
 	// Track the amount of time wasted on reading the storage trie
 	var (
@@ -230,15 +268,6 @@ func (s *stateObject) GetCommittedState(key common.Hash) common.Hash {
 	if s.db.snap != nil {
 		if EnabledExpensive {
 			meter = &s.db.SnapshotStorageReads
-		}
-		// If the object was destructed in *this* block (and potentially resurrected),
-		// the storage has been cleared out, and we should *not* consult the previous
-		// snapshot about any storage values. The only possible alternatives are:
-		//   1) resurrect happened, and new slot values were set -- those should
-		//      have been handles via pendingStorage above.
-		//   2) we don't have new values, and can deliver empty response back
-		if _, destructed := s.db.snapDestructs[s.addrHash]; destructed {
-			return common.Hash{}
 		}
 		enc, err = s.db.snap.Storage(s.addrHash, crypto.Keccak256Hash(key.Bytes()))
 	}
@@ -340,46 +369,50 @@ func (s *stateObject) UpdateKey(newKey accountkey.AccountKey, currentBlockNumber
 	return s.account.UpdateKey(newKey, currentBlockNumber)
 }
 
-// updateStorageTrie writes cached storage modifications into the object's storage trie.
+// finalise ends the current transaction for the storage: its changes become
+// changes of a finished transaction.
+func (s *stateObject) finalise() {
+	maps.Copy(s.pendingStorage, s.dirtyStorage)
+	clear(s.dirtyStorage)
+}
+
+// updateStorageTrie writes the storage changes of the finished transactions into
+// the object's storage trie.
 func (s *stateObject) updateStorageTrie() statedb.StateTrie {
 	// Track the amount of time wasted on updating the storage trie
 	if EnabledExpensive {
 		defer func(start time.Time) { s.db.StorageUpdates += time.Since(start) }(time.Now())
 	}
-	// The snapshot storage map for the object
-	var storage map[common.Hash][]byte
 	// Insert all the pending updates into the trie
 	tr := s.getStorageTrie()
-	for key, value := range s.dirtyStorage {
-		delete(s.dirtyStorage, key)
+	for key, value := range s.pendingStorage {
+		delete(s.pendingStorage, key)
 
 		// Skip noop changes, persist actual changes
 		if value == s.originStorage[key] {
 			continue
 		}
 		s.originStorage[key] = value
+		s.snapStorage[key] = value
 
-		var v []byte
-		if (value == common.Hash{}) {
+		if v := encodeSlot(value); v == nil {
 			s.setError(tr.TryDelete(key[:]))
 		} else {
-			// Encoding []byte cannot fail, ok to ignore the error.
-			v, _ = rlp.EncodeToBytes(bytes.TrimLeft(value[:], "\x00"))
 			s.setError(tr.TryUpdate(key[:], v))
-		}
-		// If state snapshotting is active, cache the data til commit
-		if s.db.snap != nil {
-			if storage == nil {
-				// Retrieve the old storage map, if available, create a new one otherwise
-				if storage = s.db.snapStorage[s.addrHash]; storage == nil {
-					storage = make(map[common.Hash][]byte)
-					s.db.snapStorage[s.addrHash] = storage
-				}
-			}
-			storage[crypto.Keccak256Hash(key[:])] = v // v will be nil if it's deleted
 		}
 	}
 	return tr
+}
+
+// encodeSlot returns the value of a slot as the storage trie and the snapshot keep
+// it, or nil if the slot is deleted.
+func encodeSlot(value common.Hash) []byte {
+	if (value == common.Hash{}) {
+		return nil
+	}
+	// Encoding []byte cannot fail, ok to ignore the error.
+	v, _ := rlp.EncodeToBytes(bytes.TrimLeft(value[:], "\x00"))
+	return v
 }
 
 // updateStorageRoot sets the storage trie root to the newly updated one.
@@ -393,27 +426,11 @@ func (s *stateObject) updateStorageRoot() {
 	}
 }
 
-// setStorageRoot calls SetStorageRoot if updateStorageRoot flag is given true.
-// Otherwise, it just marks the object and update their root hash later.
-func (s *stateObject) setStorageRoot(updateStorageRoot bool, objectsToUpdate map[common.Address]struct{}) {
-	if acc := account.GetProgramAccount(s.account); acc != nil {
-		if updateStorageRoot {
-			// Track the amount of time wasted on hashing the storage trie
-			if EnabledExpensive {
-				defer func(start time.Time) { s.db.StorageHashes += time.Since(start) }(time.Now())
-			}
-			acc.SetStorageRoot(s.storageTrie.HashExt())
-			return
-		}
-		// If updateStorageRoot == false, it just marks the object and updates its storage root later.
-		objectsToUpdate[s.Address()] = struct{}{}
-	}
-}
-
 // prepareStorageTrie writes the storage changes of the object to its storage
 // trie and sets the root of the trie in the account, and returns the trie to
 // commit, or nil if the object is not a program account.
 func (s *stateObject) prepareStorageTrie() (statedb.StateTrie, error) {
+	s.finalise()
 	s.updateStorageTrie()
 	if s.dbErr != nil {
 		return nil, s.dbErr
@@ -471,10 +488,14 @@ func (s *stateObject) deepCopy(db *StateDB) *stateObject {
 	}
 	stateObject.code = s.code
 	stateObject.dirtyStorage = s.dirtyStorage.Copy()
+	stateObject.pendingStorage = s.pendingStorage.Copy()
+	stateObject.snapStorage = s.snapStorage.Copy()
 	stateObject.originStorage = s.originStorage.Copy()
 	stateObject.selfDestructed = s.selfDestructed
 	stateObject.dirtyCode = s.dirtyCode
 	stateObject.deleted = s.deleted
+	stateObject.recreated = s.recreated
+	stateObject.writeState = s.writeState
 	return stateObject
 }
 

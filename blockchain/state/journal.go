@@ -97,8 +97,7 @@ type (
 		account *common.Address
 	}
 	resetObjectChange struct {
-		prev         *stateObject
-		prevdestruct bool
+		prev *stateObject
 	}
 	selfDestructChange struct {
 		account     *common.Address
@@ -160,7 +159,6 @@ type (
 
 func (ch createObjectChange) revert(s *StateDB) {
 	delete(s.stateObjects, *ch.account)
-	delete(s.stateObjectsDirty, *ch.account)
 }
 
 func (ch createObjectChange) dirtied() *common.Address {
@@ -169,13 +167,10 @@ func (ch createObjectChange) dirtied() *common.Address {
 
 func (ch resetObjectChange) revert(s *StateDB) {
 	s.setStateObject(ch.prev)
-	if !ch.prevdestruct && s.snap != nil {
-		delete(s.snapDestructs, ch.prev.addrHash)
-	}
 }
 
 func (ch resetObjectChange) dirtied() *common.Address {
-	return nil
+	return &ch.prev.address
 }
 
 func (ch selfDestructChange) revert(s *StateDB) {
