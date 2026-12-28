@@ -312,9 +312,10 @@ func NewBlockChain(db database.DBManager, cacheConfig *CacheConfig, chainConfig 
 	if _, err := state.New(head.Root(), bc.stateCache, bc.snaps, nil); err != nil {
 		// Head state is missing, before the state recovery, find out the
 		// disk layer point of snapshot(if it's enabled). Make sure the
-		// rewound point is lower than disk layer.
+		// rewound point is lower than disk layer. With live pruning, the snapshot is
+		// regenerated instead of recovered, so there is no need to rewind that far.
 		var diskRoot common.Hash
-		if bc.cacheConfig.SnapshotCacheSize > 0 {
+		if bc.cacheConfig.SnapshotCacheSize > 0 && !bc.db.ReadPruningEnabled() {
 			diskRoot = bc.db.ReadSnapshotRoot()
 		}
 		if diskRoot != (common.Hash{}) {
@@ -696,7 +697,17 @@ func (bc *BlockChain) setHeadBeyondRoot(head uint64, root common.Hash, repair bo
 	bc.futureBlocks.Purge()
 	bc.db.ClearBlockChainCache()
 
-	return rootNumber, bc.loadLastState()
+	if err := bc.loadLastState(); err != nil {
+		return rootNumber, err
+	}
+	// With live pruning, blocks re-executed after the rewind get new storage ExtHashes
+	// which the tries kept from the first execution do not refer to. Drop the snapshot,
+	// which is regenerated at the next start.
+	if bc.snaps != nil && bc.db.ReadPruningEnabled() {
+		bc.snaps.Disable()
+		bc.db.DeleteSnapshotDisabled()
+	}
+	return rootNumber, nil
 }
 
 // FastSyncCommitHead sets the current head block to the one defined by the hash

@@ -136,6 +136,11 @@ func loadSnapshot(diskdb database.DBManager, triedb *statedb.Database, cache int
 	if diskdb.ReadSnapshotDisabled() {
 		return nil, true, nil
 	}
+	// With live pruning, re-executed blocks have the same roots but new storage
+	// ExtHashes, so the snapshot of the earlier execution cannot be recovered.
+	if recovery && diskdb.ReadPruningEnabled() {
+		return nil, false, errors.New("snapshot recovery is not possible with live pruning")
+	}
 	// Retrieve the block number and hash of the snapshot, failing if no snapshot
 	// is present in the database (or crashed mid-update).
 	baseRoot := diskdb.ReadSnapshotRoot()

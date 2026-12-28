@@ -23,8 +23,10 @@
 package snapshot
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
+	"sort"
 	"testing"
 	"time"
 
@@ -990,4 +992,56 @@ func TestGenerateWithLivePruning(t *testing.T) {
 	helper.diskdb.DeleteStorageSnapshot(hashData([]byte("small-1")), hashData([]byte("key-0")))
 	helper.diskdb.DeleteAccountSnapshot(hashData([]byte("small-2")))
 	generate()
+}
+
+// Tests that a regenerated snapshot does not keep an account whose storage root has
+// the right Merkle hash but the ExtHash of another execution.
+func TestGenerateReplacesStaleExtHash(t *testing.T) {
+	helper, addContract := newLivePruningHelper(t)
+	acc1, acc2 := addContract("acc-1", 3), addContract("acc-2", 3)
+	root := helper.commitLivePruning(t, acc1, acc2)
+
+	stale := acc1.DeepCopy()
+	pa := account.GetProgramAccount(stale)
+	pa.SetStorageRoot(pa.GetStorageRoot().Unextend().Extend())
+	helper.diskdb.WriteAccountSnapshot(hashData([]byte("acc-1")), encodeExtAccount(stale))
+	helper.diskdb.WriteAccountSnapshot(hashData([]byte("acc-2")), encodeExtAccount(acc2))
+
+	waitGeneration(t, generateSnapshot(helper.diskdb, statedb.NewDatabase(helper.diskdb), 16, root), root)
+	if got := helper.diskdb.ReadAccountSnapshot(hashData([]byte("acc-1"))); !bytes.Equal(got, encodeExtAccount(acc1)) {
+		t.Fatalf("the snapshot has another account than the trie: %x", got)
+	}
+}
+
+// Tests that a generation interrupted by a clean stop resumes from its marker.
+func TestResumeGenerationWithLivePruning(t *testing.T) {
+	helper, addContract := newLivePruningHelper(t)
+	accs, hashes := []account.Account{}, []common.Hash{}
+	for i := range 10 {
+		name := fmt.Sprintf("acc-%d", i)
+		accs, hashes = append(accs, addContract(name, 3)), append(hashes, hashData([]byte(name)))
+	}
+	root := helper.commitLivePruning(t, accs...)
+	waitGeneration(t, generateSnapshot(helper.diskdb, helper.triedb, 16, root), root)
+
+	// Pretend that the generation stopped at the middle account. The account before the
+	// marker tells whether the generation resumed or started over.
+	sort.Slice(hashes, func(i, j int) bool { return bytes.Compare(hashes[i][:], hashes[j][:]) < 0 })
+	journalProgress(helper.diskdb.GetSnapshotDB(), hashes[5][:], nil)
+	helper.diskdb.WriteAccountSnapshot(hashes[0], []byte("before the marker"))
+	for _, hash := range hashes[6:] {
+		helper.diskdb.DeleteAccountSnapshot(hash)
+	}
+
+	if _, err := New(helper.diskdb, helper.triedb, 1, root, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := helper.diskdb.ReadAccountSnapshot(hashes[0]); string(got) != "before the marker" {
+		t.Error("the generation started over")
+	}
+	for _, hash := range hashes[6:] {
+		if len(helper.diskdb.ReadAccountSnapshot(hash)) == 0 {
+			t.Errorf("account %x is not generated", hash)
+		}
+	}
 }

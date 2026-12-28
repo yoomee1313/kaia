@@ -397,6 +397,10 @@ func (dl *diskLayer) generateRange(root common.ExtHash, prefix []byte, kind stri
 	}
 	last := result.last()
 
+	// With live pruning, a proven account may still hold the ExtHash of a storage
+	// root that is not in the trie. Compare the accounts with the trie instead.
+	exact := kind == "account" && dl.diskdb.ReadPruningEnabled()
+
 	// Construct contextual logger
 	logCtx := []interface{}{"kind", kind, "prefix", hexutil.Encode(prefix)}
 	if len(origin) > 0 {
@@ -405,7 +409,7 @@ func (dl *diskLayer) generateRange(root common.ExtHash, prefix []byte, kind stri
 	localLogger := logger.NewWith(logCtx...)
 
 	// The range prover says the range is correct, skip trie iteration
-	if result.valid() {
+	if result.valid() && !exact {
 		snapSuccessfulRangeProofMeter.Mark(1)
 		localLogger.Trace("Proved state range", "last", hexutil.Encode(last))
 
@@ -418,8 +422,10 @@ func (dl *diskLayer) generateRange(root common.ExtHash, prefix []byte, kind stri
 		// Only abort the iteration when both database and trie are exhausted
 		return !result.diskMore && !result.trieMore, last, nil
 	}
-	localLogger.Trace("Detected outdated state range", "last", hexutil.Encode(last), "err", result.proofErr)
-	snapFailedRangeProofMeter.Mark(1)
+	if !result.valid() {
+		localLogger.Trace("Detected outdated state range", "last", hexutil.Encode(last), "err", result.proofErr)
+		snapFailedRangeProofMeter.Mark(1)
+	}
 
 	// Special case, the entire trie is missing. In the original trie scheme,
 	// all the duplicated subtries will be filter out(only one copy of data
@@ -437,7 +443,7 @@ func (dl *diskLayer) generateRange(root common.ExtHash, prefix []byte, kind stri
 	// We use the snap data to build up a cache which can be used by the
 	// main account trie as a primary lookup when resolving hashes
 	var snapNodeCache database.DBManager
-	if len(result.keys) > 0 {
+	if len(result.keys) > 0 && !exact {
 		snapNodeCache = database.NewMemoryDBManager()
 		snapTrieDb := statedb.NewDatabase(snapNodeCache)
 		snapTrie, _ := statedb.NewTrie(common.Hash{}, snapTrieDb, nil)

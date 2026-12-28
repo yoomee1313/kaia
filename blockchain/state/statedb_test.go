@@ -44,6 +44,7 @@ import (
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/check.v1"
 )
 
@@ -1059,5 +1060,56 @@ func TestSetStorage(t *testing.T) {
 			assert.Equal(t, map[common.Hash]common.Hash{overridden: val(7), added: val(8)}, override)
 			assert.NoError(t, state.Error())
 		})
+	}
+}
+
+// TestSnapshotRecoveryWithLivePruning checks that blocks can be executed on top of the
+// snapshot after an unclean shutdown lost the tries that the snapshot on disk refers to.
+func TestSnapshotRecoveryWithLivePruning(t *testing.T) {
+	val := func(n int64) common.Hash { return common.BigToHash(big.NewInt(n)) }
+	contracts := []common.Address{common.HexToAddress("0xaaaa"), common.HexToAddress("0xbbbb")}
+	if bytes.Compare(crypto.Keccak256(contracts[0][:]), crypto.Keccak256(contracts[1][:])) > 0 {
+		contracts[0], contracts[1] = contracts[1], contracts[0]
+	}
+
+	for i, written := range contracts {
+		for _, async := range []bool{false, true} {
+			t.Run(fmt.Sprintf("contract=%d/async=%v", i, async), func(t *testing.T) {
+				exec := func(sdb Database, tree *snapshot.Tree, parent common.Hash, n int64) common.Hash {
+					t.Helper()
+					state, err := New(parent, sdb, tree, nil)
+					require.NoError(t, err)
+					state.SetState(written, val(1), val(n))
+					root, err := state.Commit(false)
+					require.NoError(t, err)
+					return root
+				}
+				dbm := database.NewMemoryDBManager()
+				dbm.WritePruningEnabled()
+				sdb := NewDatabase(dbm)
+				state, _ := New(common.Hash{}, sdb, nil, nil)
+				for _, addr := range contracts {
+					state.SetCode(addr, []byte{1})
+					state.SetState(addr, val(2), val(5))
+				}
+				root1, err := state.Commit(false)
+				require.NoError(t, err)
+				require.NoError(t, sdb.TrieDB().Commit(root1, false, 0))
+				tree, err := snapshot.New(dbm, sdb.TrieDB(), 1, root1, async, true, false)
+				require.NoError(t, err)
+
+				// The snapshot of root2 is on disk, its tries are only in memory.
+				root2 := exec(sdb, tree, root1, 7)
+				require.NoError(t, tree.Cap(root2, 0))
+				_, err = tree.Journal(root2)
+				require.NoError(t, err)
+
+				sdb = NewDatabase(dbm)
+				tree, err = snapshot.New(dbm, sdb.TrieDB(), 1, root1, async, true, true)
+				require.NoError(t, err)
+				require.Equal(t, root2, exec(sdb, tree, root1, 7))
+				exec(sdb, tree, root2, 8)
+			})
+		}
 	}
 }

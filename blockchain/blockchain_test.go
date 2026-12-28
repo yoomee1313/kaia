@@ -1578,6 +1578,163 @@ func TestStatePruning(t *testing.T) {
 	blockchain.Stop()
 }
 
+// snapshotTestChain runs a chain with the snapshot, whose blocks write to two contracts each.
+type snapshotTestChain struct {
+	*BlockChain
+	t      *testing.T
+	db     database.DBManager
+	config *params.ChainConfig
+	blocks types.Blocks
+}
+
+func newSnapshotTestChain(t *testing.T, pruning bool) *snapshotTestChain {
+	var (
+		key, _    = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		sender    = crypto.PubkeyToAddress(key.PublicKey)
+		contracts = []common.Address{common.HexToAddress("0xc0de0001"), common.HexToAddress("0xc0de0002")}
+		contract  = GenesisAccount{
+			Balance: common.Big0,
+			Code:    common.FromHex("0x60003560005500"), // sstore(0, calldataload(0))
+			Storage: map[common.Hash]common.Hash{{1}: {1}},
+		}
+		gspec = &Genesis{Config: params.TestChainConfig, Alloc: GenesisAlloc{
+			sender: {Balance: big.NewInt(params.KAIA)}, contracts[0]: contract, contracts[1]: contract,
+		}}
+		signer = types.LatestSignerForChainID(gspec.Config.ChainID)
+		gendb  = database.NewMemoryDBManager()
+		c      = &snapshotTestChain{t: t, db: database.NewMemoryDBManager(), config: gspec.Config}
+	)
+	c.blocks, _ = GenerateChain(gspec.Config, gspec.MustCommit(gendb), faker.NewFaker(), gendb, 10, func(i int, gen *BlockGen) {
+		for _, to := range contracts {
+			tx, err := types.SignTx(types.NewTransaction(gen.TxNonce(sender), to, common.Big0, 100000, common.Big1,
+				common.BigToHash(big.NewInt(int64(i+2))).Bytes()), signer, key)
+			require.NoError(t, err)
+			gen.AddTx(tx)
+		}
+	})
+	if pruning {
+		c.db.WritePruningEnabled()
+	}
+	gspec.MustCommit(c.db)
+	c.open(false)
+	return c
+}
+
+func (c *snapshotTestChain) open(async bool) {
+	c.t.Helper()
+	chain, err := NewBlockChain(c.db, &CacheConfig{
+		CacheSize:            512,
+		BlockInterval:        DefaultBlockInterval,
+		TriesInMemory:        DefaultTriesInMemory,
+		LivePruningRetention: DefaultLivePruningRetention,
+		TrieNodeCacheConfig:  statedb.GetEmptyTrieNodeCacheConfig(),
+		SnapshotCacheSize:    1,
+		SnapshotAsyncGen:     async,
+	}, c.config, faker.NewFaker(), vm.Config{})
+	require.NoError(c.t, err)
+	c.BlockChain = chain
+}
+
+// crash reopens the chain on a copy of the database, as if the process was killed.
+func (c *snapshotTestChain) crash(async bool) {
+	c.t.Helper()
+	old, crashed := c.BlockChain, database.NewMemoryDBManager()
+	for _, key := range c.db.GetMemDB().Keys() {
+		val, err := c.db.GetMemDB().Get(key)
+		require.NoError(c.t, err)
+		require.NoError(c.t, crashed.GetMemDB().Put(key, val))
+	}
+	old.Stop()
+	c.db = crashed
+	c.open(async)
+}
+
+func (c *snapshotTestChain) root(num int) common.Hash { return c.blocks[num-1].Root() }
+
+// insert imports the blocks after the head up to num.
+func (c *snapshotTestChain) insert(num int) {
+	c.t.Helper()
+	_, err := c.InsertChain(c.blocks[c.CurrentBlock().NumberU64():num])
+	require.NoError(c.t, err)
+	require.Equal(c.t, uint64(num), c.CurrentBlock().NumberU64())
+}
+
+// layers returns the number of snapshot layers from the head down to the disk layer.
+func (c *snapshotTestChain) layers() int {
+	return len(c.Snapshots().Snapshots(c.CurrentBlock().Root(), 1000, false))
+}
+
+func TestSnapshotUncleanShutdownWithLivePruning(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("async=%v", async), func(t *testing.T) {
+			// The snapshot on disk is ahead of the tries on disk.
+			c := newSnapshotTestChain(t, true)
+			c.insert(4)
+			require.NoError(t, c.stateCache.TrieDB().Commit(c.root(4), false, 4))
+			c.insert(6)
+			require.NoError(t, c.Snapshots().Cap(c.root(6), 0))
+			c.crash(async)
+			require.Equal(t, uint64(4), c.CurrentBlock().NumberU64())
+			c.insert(9)
+
+			// A clean restart loads the snapshot without regenerating it.
+			c.Stop()
+			c.open(false)
+			assert.Greater(t, c.layers(), 1)
+			assert.NoError(t, c.Snapshots().Verify(c.root(9)))
+			c.insert(10)
+			c.Stop()
+		})
+	}
+	t.Run("after a clean restart", func(t *testing.T) {
+		c := newSnapshotTestChain(t, true)
+		c.insert(3)
+		require.NoError(t, c.Snapshots().Cap(c.root(3), 0))
+		c.insert(8)
+		c.Stop()
+		c.open(false)
+		c.insert(9)
+		c.crash(false)
+		// Block 8 has its state on disk and must not be executed again.
+		require.Equal(t, uint64(8), c.CurrentBlock().NumberU64())
+		c.insert(10)
+		assert.NoError(t, c.Snapshots().Verify(c.root(10)))
+		c.Stop()
+	})
+}
+
+// TestSnapshotSetHead checks that blocks re-executed after a rewind, whose storage tries
+// get new ExtHashes with live pruning, do not leave a wrong snapshot behind.
+func TestSnapshotSetHead(t *testing.T) {
+	for _, pruning := range []bool{false, true} {
+		for _, belowDiskLayer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pruning=%v/belowDiskLayer=%v", pruning, belowDiskLayer), func(t *testing.T) {
+				c := newSnapshotTestChain(t, pruning)
+				c.insert(8)
+				if belowDiskLayer {
+					require.NoError(t, c.Snapshots().Cap(c.root(6), 0))
+				}
+				require.NoError(t, c.SetHead(4))
+				require.Equal(t, uint64(4), c.CurrentBlock().NumberU64())
+				if belowDiskLayer {
+					// Drop the tries of the first execution, as the garbage collection would.
+					for num := 5; num <= 8; num++ {
+						c.stateCache.TrieDB().Dereference(c.root(num))
+					}
+				}
+				c.insert(9)
+				assert.Equal(t, pruning, c.Snapshots().Snapshot(c.root(9)) == nil)
+
+				c.Stop()
+				c.open(false)
+				assert.NoError(t, c.Snapshots().Verify(c.root(9)))
+				c.insert(10)
+				c.Stop()
+			})
+		}
+	}
+}
+
 // TODO-Kaia-FailedTest Failed test. Enable this later.
 /*
 // Tests that doing large reorgs works even if the state associated with the
