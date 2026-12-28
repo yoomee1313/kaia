@@ -2903,6 +2903,12 @@ func testEstimateGas(t *testing.T, mockBackend *mock_api.MockBackend, fnEstimate
 		gas1000  = hexutil.Uint64(1000)
 		gas40000 = hexutil.Uint64(40000)
 		baddata  = hexutil.Bytes(hexutil.MustDecode("0xdeadbeef"))
+
+		// overrides
+		balance    = &KAIA2_1
+		revertCode = hexutil.Bytes(hexutil.MustDecode(codeRevertHello))
+		sloadCode  = hexutil.Bytes(hexutil.MustDecode("0x600054600757fe5b00")) // if (sload(0) == 0) invalid()
+		storage    = map[common.Hash]common.Hash{{}: common.HexToHash("0x01")}
 	)
 
 	any := gomock.Any()
@@ -3036,6 +3042,39 @@ func testEstimateGas(t *testing.T, mockBackend *mock_api.MockBackend, fnEstimate
 			// We return ErrIntrinsicGas instead of ErrFloorDataGas when floor data gas hits the cap.
 			// So EstimateGas will be able to return expected gas instead of this error.
 			// expectErr: "insufficient gas for floor data gas cost",
+		},
+		{ // balance override
+			args: EthTransactionArgs{
+				From:  &account2, // sender has 0 KAIA
+				To:    &account1,
+				Value: &KAIA,
+			},
+			overrides: EthStateOverride{account2: {Balance: &balance}},
+			expectGas: 21000,
+		},
+		{ // code override
+			args: EthTransactionArgs{
+				From: &account1,
+				To:   &account2,
+			},
+			overrides: EthStateOverride{account2: {Code: &revertCode}},
+			expectErr: "execution reverted: hello",
+		},
+		{ // state override
+			args: EthTransactionArgs{
+				From: &account1,
+				To:   &account2,
+			},
+			overrides: EthStateOverride{account2: {Code: &sloadCode, State: &storage}},
+			expectGas: 23117, // 21000 + cold SLOAD 2100 + 17
+		},
+		{ // stateDiff override
+			args: EthTransactionArgs{
+				From: &account1,
+				To:   &account2,
+			},
+			overrides: EthStateOverride{account2: {Code: &sloadCode, StateDiff: &storage}},
+			expectGas: 23117,
 		},
 	}
 
