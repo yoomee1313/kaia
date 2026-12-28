@@ -25,6 +25,7 @@ package state
 import (
 	"math/big"
 
+	"github.com/kaiachain/kaia/blockchain/types/accountkey"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/params"
 )
@@ -113,6 +114,10 @@ type (
 	nonceChange struct {
 		account *common.Address
 		prev    uint64
+	}
+	keyChange struct {
+		account *common.Address
+		prev    accountkey.AccountKey
 	}
 	storageChange struct {
 		account       *common.Address
@@ -205,6 +210,14 @@ func (ch nonceChange) revert(s *StateDB) {
 }
 
 func (ch nonceChange) dirtied() *common.Address {
+	return ch.account
+}
+
+func (ch keyChange) revert(s *StateDB) {
+	s.getStateObject(*ch.account).setKey(ch.prev)
+}
+
+func (ch keyChange) dirtied() *common.Address {
 	return ch.account
 }
 

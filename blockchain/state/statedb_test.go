@@ -1345,6 +1345,22 @@ func TestDumpKeepsNoObjects(t *testing.T) {
 	assert.Empty(t, s.stateObjects)
 }
 
+// TestRevertUpdateKey checks that a key update is reverted.
+func TestRevertUpdateKey(t *testing.T) {
+	s := NewMemory()
+	addr := common.HexToAddress("0x1")
+	s.CreateEOA(addr, false, accountkey.NewAccountKeyLegacy())
+	s.IncNonce(addr)
+	root := s.IntermediateRoot(true)
+
+	revision := s.Snapshot()
+	require.NoError(t, s.UpdateKey(addr, accountkey.NewAccountKeyFail(), 0))
+	assert.Equal(t, accountkey.AccountKeyTypeFail, s.GetKey(addr).Type())
+	s.RevertToSnapshot(revision)
+	assert.Equal(t, accountkey.AccountKeyTypeLegacy, s.GetKey(addr).Type())
+	assert.Equal(t, root, s.IntermediateRoot(true))
+}
+
 // brokenTrie is a trie whose iterators cannot read their first node.
 type brokenTrie struct{ statedb.StateTrie }
 

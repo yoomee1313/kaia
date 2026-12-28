@@ -299,7 +299,21 @@ func (s *stateObject) setState(key, value common.Hash) {
 }
 
 func (s *stateObject) UpdateKey(newKey accountkey.AccountKey, currentBlockNumber uint64) error {
-	return s.account.UpdateKey(newKey, currentBlockNumber)
+	prev := s.GetKey().DeepCopy()
+	if err := s.account.UpdateKey(newKey, currentBlockNumber); err != nil {
+		return err
+	}
+	s.db.journal.append(keyChange{
+		account: &s.address,
+		prev:    prev,
+	})
+	return nil
+}
+
+func (s *stateObject) setKey(key accountkey.AccountKey) {
+	if ak := account.GetAccountWithKey(s.account); ak != nil {
+		ak.SetKey(key)
+	}
 }
 
 // finalise ends the current transaction for the storage: its changes become
