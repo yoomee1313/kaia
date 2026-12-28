@@ -906,3 +906,88 @@ func TestGenerateWithIncompleteStorage(t *testing.T) {
 	snap.genAbort <- stop
 	<-stop
 }
+
+// newLivePruningHelper returns a helper on a live pruning database, and a function that
+// adds a contract with the given number of slots and returns its account.
+func newLivePruningHelper(t *testing.T) (*testHelper, func(name string, slots int) account.Account) {
+	diskdb := database.NewMemoryDBManager()
+	diskdb.WritePruningEnabled()
+	triedb := statedb.NewDatabase(diskdb)
+	accTrie, _ := statedb.NewSecureTrie(common.Hash{}, triedb, nil)
+	helper := &testHelper{diskdb: diskdb, triedb: triedb, accTrie: accTrie}
+
+	return helper, func(name string, slots int) account.Account {
+		stTrie, _ := statedb.NewSecureStorageTrie(common.ExtHash{}, triedb, nil)
+		for i := range slots {
+			stTrie.Update(fmt.Appendf(nil, "key-%d", i), fmt.Appendf(nil, "val-%d", i))
+		}
+		root, err := stTrie.CommitExt(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if root.IsZeroExtended() {
+			t.Fatal("the storage root must be extended")
+		}
+		acc, _ := genSmartContractAccount(0, big.NewInt(1), common.Hash{}, types.EmptyCodeHash.Bytes())
+		account.GetProgramAccount(acc).SetStorageRoot(root)
+		accTrie.Update([]byte(name), encodeExtAccount(acc))
+		return acc
+	}
+}
+
+func encodeExtAccount(acc account.Account) []byte {
+	val, _ := rlp.EncodeToBytes(account.NewAccountSerializerExtWithAccount(acc))
+	return val
+}
+
+// commitLivePruning writes the account trie and its storage tries to disk.
+func (t *testHelper) commitLivePruning(tb testing.TB, accs ...account.Account) common.Hash {
+	root, _ := t.accTrie.CommitExt(nil)
+	for _, acc := range accs {
+		t.triedb.Reference(account.GetProgramAccount(acc).GetStorageRoot(), root)
+	}
+	if err := t.triedb.Commit(root.Unextend(), false, 0); err != nil {
+		tb.Fatal(err)
+	}
+	return root.Unextend()
+}
+
+// waitGeneration waits until snap is generated, checks its root and stops the generator.
+func waitGeneration(t *testing.T, snap *diskLayer, root common.Hash) {
+	t.Helper()
+	select {
+	case <-snap.genPending:
+		checkSnapRoot(t, snap, root)
+	case <-time.After(3 * time.Second):
+		t.Error("Snapshot generation failed")
+	}
+	stop := make(chan *generatorStats)
+	snap.genAbort <- stop
+	<-stop
+}
+
+// Tests that the snapshot of a live pruning database, where the storage roots are
+// ExtHashes, is generated both from scratch and over an existing flat state.
+func TestGenerateWithLivePruning(t *testing.T) {
+	helper, addContract := newLivePruningHelper(t)
+	accs := []account.Account{addContract("large", storageCheckRange+100)}
+	for i := range accountCheckRange + 10 {
+		accs = append(accs, addContract(fmt.Sprintf("small-%d", i), 2))
+	}
+	root := helper.commitLivePruning(t, accs...)
+
+	generate := func() {
+		t.Helper()
+		waitGeneration(t, generateSnapshot(helper.diskdb, statedb.NewDatabase(helper.diskdb), 16, root), root)
+	}
+	generate()
+	if t.Failed() {
+		return
+	}
+	generate()
+
+	helper.addSnapStorage("large", []string{"key-1", "not-in-trie"}, []string{"bad", "bad"})
+	helper.diskdb.DeleteStorageSnapshot(hashData([]byte("small-1")), hashData([]byte("key-0")))
+	helper.diskdb.DeleteAccountSnapshot(hashData([]byte("small-2")))
+	generate()
+}
