@@ -3062,6 +3062,87 @@ func TestEthAPI_EstimateGas(t *testing.T) {
 }
 
 // TestEthAPI_Config tests the eth_config method.
+// TestEthAPI_StateOverride checks that the `state` override replaces the whole storage of the account.
+func TestEthAPI_StateOverride(t *testing.T) {
+	mockCtrl, mockBackend, api := testInitForEthApi(t)
+	defer mockCtrl.Finish()
+
+	var (
+		chainConfig = &params.ChainConfig{
+			IstanbulCompatibleBlock:  common.Big0,
+			LondonCompatibleBlock:    common.Big0,
+			EthTxTypeCompatibleBlock: common.Big0,
+			MagmaCompatibleBlock:     common.Big0,
+			KoreCompatibleBlock:      common.Big0,
+			ShanghaiCompatibleBlock:  common.Big0,
+		}
+		contract = common.HexToAddress("0xcccc")
+		slot0    = common.HexToHash("0x00")
+		slot1    = common.HexToHash("0x01")
+		slot2    = common.HexToHash("0x02")
+		val      = func(n int64) common.Hash { return common.BigToHash(big.NewInt(n)) }
+		// sstore(2, add(sload(2), 1)); return (sload(0), sload(1), sload(2))
+		code  = hexutil.MustDecode("0x60025460010160025560005460005260015460205260025460405260606000f3")
+		gspec = &blockchain.Genesis{Alloc: blockchain.GenesisAlloc{
+			contract: {
+				Balance: common.Big0,
+				Code:    code,
+				Storage: map[common.Hash]common.Hash{slot0: val(5), slot1: val(9), slot2: val(3)},
+			},
+		}, Config: chainConfig}
+
+		dbm    = database.NewMemoryDBManager()
+		db     = state.NewDatabase(dbm)
+		block  = gspec.MustCommit(dbm)
+		header = block.Header()
+		any    = gomock.Any()
+	)
+	mockBackend.EXPECT().ChainConfig().Return(chainConfig).AnyTimes()
+	mockBackend.EXPECT().RPCGasCap().Return(common.Big0).AnyTimes()
+	mockBackend.EXPECT().RPCEVMTimeout().Return(5 * time.Second).AnyTimes()
+	mockBackend.EXPECT().IsConsoleLogEnabled().Return(false).AnyTimes()
+	mockBackend.EXPECT().StateAndHeaderByNumberOrHash(any, any).DoAndReturn(func(...interface{}) (*state.StateDB, *types.Header, error) {
+		statedb, err := state.New(block.Root(), db, nil, nil)
+		return statedb, header, err
+	}).AnyTimes()
+	mockBackend.EXPECT().GetEVM(any, any, any, any, any).DoAndReturn(func(_ context.Context, msg blockchain.Message, state *state.StateDB, header *types.Header, vmConfig vm.Config) (*vm.EVM, func() error, error) {
+		txContext := blockchain.NewEVMTxContext(msg, header, chainConfig)
+		blockContext := blockchain.NewEVMBlockContext(header, &testChainContext{header: header}, nil)
+		return vm.NewEVM(blockContext, txContext, state, chainConfig, &vmConfig), func() error { return nil }, nil
+	}).AnyTimes()
+
+	var (
+		args    = EthTransactionArgs{To: &contract}
+		latest  = rpc.NewBlockNumberOrHashWithNumber(rpc.LatestBlockNumber)
+		storage = map[common.Hash]common.Hash{slot0: val(7)}
+	)
+	for _, tc := range []struct {
+		name     string
+		override EthOverrideAccount
+		expected [3]int64
+	}{
+		{"none", EthOverrideAccount{}, [3]int64{5, 9, 4}},
+		{"stateDiff", EthOverrideAccount{StateDiff: &storage}, [3]int64{7, 9, 4}},
+		{"state", EthOverrideAccount{State: &storage}, [3]int64{7, 0, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ret, err := api.Call(context.Background(), args, latest, &EthStateOverride{contract: tc.override})
+			require.NoError(t, err)
+			require.Len(t, ret, 96)
+			for i, expected := range tc.expected {
+				assert.Equal(t, val(expected), common.BytesToHash(ret[32*i:32*(i+1)]), i)
+			}
+		})
+	}
+
+	// Writing to the cleared slot costs SstoreSetGas instead of SstoreResetGas.
+	gas, err := api.EstimateGas(context.Background(), args, nil, &EthStateOverride{})
+	require.NoError(t, err)
+	gasOverridden, err := api.EstimateGas(context.Background(), args, nil, &EthStateOverride{contract: {State: &storage}})
+	require.NoError(t, err)
+	assert.Greater(t, gasOverridden, gas)
+}
+
 func TestEthAPI_Config(t *testing.T) {
 	expectedChainConfig := params.TestChainConfig.Copy()
 	expectedChainConfig.IstanbulCompatibleBlock = big.NewInt(75373312)

@@ -40,6 +40,7 @@ import (
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/crypto"
 	"github.com/kaiachain/kaia/params"
+	"github.com/kaiachain/kaia/snapshot"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/kaiachain/kaia/storage/statedb"
 	"github.com/stretchr/testify/assert"
@@ -999,4 +1000,64 @@ func TestSetCodeToEOARevertMatchesRoot(t *testing.T) {
 		return root
 	}
 	assert.Equal(t, commitRoot(false), commitRoot(true))
+}
+
+// TestSetStorage checks that SetStorage replaces the whole storage of an account.
+func TestSetStorage(t *testing.T) {
+	var (
+		addr       = common.HexToAddress("0xaaaa")
+		overridden = common.HexToHash("0x01")
+		cleared    = common.HexToHash("0x02")
+		dirty      = common.HexToHash("0x03")
+		added      = common.HexToHash("0x04")
+		val        = func(n int64) common.Hash { return common.BigToHash(big.NewInt(n)) }
+	)
+
+	dbm := database.NewMemoryDBManager()
+	sdb := NewDatabase(dbm)
+	base, _ := New(common.Hash{}, sdb, nil, nil)
+	base.SetCode(addr, []byte{0x60, 0x00})
+	base.SetState(addr, overridden, val(5))
+	base.SetState(addr, cleared, val(9))
+	root, err := base.Commit(false)
+	assert.NoError(t, err)
+	assert.NoError(t, sdb.TrieDB().Commit(root, false, 0))
+	snaps, err := snapshot.New(dbm, sdb.TrieDB(), 1, root, false, true, false)
+	assert.NoError(t, err)
+
+	for name, tree := range map[string]*snapshot.Tree{"trie": nil, "snapshot": snaps} {
+		t.Run(name, func(t *testing.T) {
+			state, err := New(root, sdb, tree, nil)
+			assert.NoError(t, err)
+			assert.Equal(t, tree != nil, state.snap != nil)
+
+			check := func(s *StateDB, slots map[common.Hash]common.Hash) {
+				t.Helper()
+				for _, key := range []common.Hash{overridden, cleared, dirty, added} {
+					assert.Equal(t, slots[key], s.GetState(addr, key), key.Hex())
+				}
+			}
+
+			state.SetState(addr, dirty, val(3))
+			override := map[common.Hash]common.Hash{overridden: val(7), added: val(8)}
+			state.SetStorage(addr, override)
+			check(state, override)
+			assert.Equal(t, val(7), state.GetCommittedState(addr, overridden))
+			assert.Equal(t, common.Hash{}, state.GetCommittedState(addr, cleared))
+
+			snap := state.Snapshot()
+			state.SetState(addr, overridden, val(10))
+			state.SetState(addr, cleared, val(11))
+			state.SetState(addr, added, common.Hash{})
+			written := map[common.Hash]common.Hash{overridden: val(10), cleared: val(11)}
+			check(state, written)
+			check(state.Copy(), written)
+
+			state.RevertToSnapshot(snap)
+			check(state, override)
+			check(state.Copy(), override)
+			assert.Equal(t, map[common.Hash]common.Hash{overridden: val(7), added: val(8)}, override)
+			assert.NoError(t, state.Error())
+		})
+	}
 }

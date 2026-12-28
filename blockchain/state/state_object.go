@@ -93,7 +93,6 @@ type stateObject struct {
 
 	originStorage Storage // Storage cache of original entries to dedup rewrites
 	dirtyStorage  Storage // Storage entries that need to be flushed to disk
-	fakeStorage   Storage // Fake storage which constructed by caller for debugging purpose.
 
 	// Cache flags.
 	// When an object is marked self-destructed it will be delete from the trie
@@ -290,19 +289,16 @@ func (s *stateObject) SetState(db Database, key, value common.Hash) {
 }
 
 // SetStorage replaces the entire state storage with the given one.
-//
-// After this function is called, all original state will be ignored and state
-// lookup only happens in the fake state storage.
+// The change is not journaled, and the storage root is not updated.
 //
 // Note this function should only be used for debugging purpose.
 func (s *stateObject) SetStorage(storage map[common.Hash]common.Hash) {
-	// Allocate fake storage if it's nil.
-	if s.fakeStorage == nil {
-		s.fakeStorage = make(Storage)
+	s.storageTrie, _ = s.openStorageTrie(s.address, common.ExtHash{}, s.db.db)
+	s.originStorage = Storage(storage).Copy()
+	s.dirtyStorage = make(Storage)
+	if s.db.snap != nil {
+		s.db.snapDestructs[s.addrHash] = struct{}{}
 	}
-	maps.Copy(s.fakeStorage, storage)
-	// Don't bother journal since this function should only be used for
-	// debugging and the `fake` storage won't be committed to database.
 }
 
 // IsContractAccount returns true is the account has a non-empty codeHash.
