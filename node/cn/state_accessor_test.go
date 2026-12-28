@@ -200,3 +200,33 @@ func TestStateAtBlockStopsRegenerationWhenCancelled(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 1, preloaded, "regeneration went on to the next block")
 }
+
+// corruptingModule is a block state module that changes the state the block is executed on.
+type corruptingModule struct{ failingInitModule }
+
+func (corruptingModule) InitializeState(_ *types.Header, statedb *state.StateDB) error {
+	statedb.AddBalance(common.HexToAddress("0xbad"), common.Big1)
+	return nil
+}
+
+// TestStateAtBlockChecksEveryRegeneratedRoot checks that a wrongly regenerated
+// state is an error, also when it is the first regenerated block.
+func TestStateAtBlockChecksEveryRegeneratedRoot(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	cn, chain := newStateAccessorTestCN(t, key)
+	staking := stakingmock.NewMockStakingModule(gomock.NewController(t))
+	staking.EXPECT().AllocPreloadRef().Return(uint64(1)).AnyTimes()
+	staking.EXPECT().FreePreloadRef(gomock.Any()).AnyTimes()
+	staking.EXPECT().PreloadFromState(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	cn.stakingModule = staking
+
+	first := chain.GetBlockByNumber(1)
+	_, release, err := cn.stateAtBlock(context.Background(), first, 128, nil, false, false)
+	if assert.NoError(t, err) {
+		release()
+	}
+
+	chain.Processor().(*blockchain.StateProcessor).RegisterBlockStateModule(corruptingModule{})
+	_, _, err = cn.stateAtBlock(context.Background(), first, 128, nil, false, false)
+	assert.ErrorContains(t, err, "incorrectly regenerated historical state for block 1")
+}
