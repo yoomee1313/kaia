@@ -35,7 +35,9 @@ import (
 	valset_mock "github.com/kaiachain/kaia/kaiax/valset/mock"
 	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/storage/database"
+	"github.com/kaiachain/kaia/work/builder"
 	"github.com/kaiachain/kaia/work/mocks"
+	"github.com/stretchr/testify/assert"
 )
 
 // newSequenceEvent stands in for istanbul.NewSequenceEvent.
@@ -349,4 +351,30 @@ func TestCommitNewWorkQualifiedOnly(t *testing.T) {
 			w.commitNewWork()
 		})
 	}
+}
+
+// Tests that a failed bundle leaves no trace of its blob txs in the task.
+func TestCommitBundleTransactionRestoresBlobGas(t *testing.T) {
+	var (
+		blobTx = types.NewTx(&types.TxInternalDataEthereumBlob{BlobHashes: []common.Hash{{1}, {2}}})
+		badTx  = types.NewTransaction(0, common.Address{}, common.Big0, 0, common.Big0, nil)
+		bundle = builder.NewBundle(builder.NewTxOrGenList(blobTx, badTx), common.Hash{}, false)
+	)
+	chain := mocks.NewMockBlockChain(gomock.NewController(t))
+	apply := func(tx *types.Transaction, receipt *types.Receipt, err error) {
+		chain.EXPECT().ApplyTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), tx, gomock.Any(), gomock.Any()).Return(receipt, nil, err)
+	}
+	apply(blobTx, &types.Receipt{Status: types.ReceiptStatusSuccessful}, nil)
+	apply(badTx, nil, errors.New("bad tx"))
+
+	blobGasUsed := uint64(params.BlobTxBlobGasPerBlob)
+	statedb, err := state.New(common.Hash{}, state.NewDatabase(database.NewMemoryDBManager()), nil, nil)
+	assert.NoError(t, err)
+	task := NewTask(params.TestChainConfig, nil, statedb, &types.Header{Number: common.Big1, Time: common.Big1, BlockScore: common.Big1, BlobGasUsed: &blobGasUsed})
+	task.blobs = 1
+
+	err, _, _ = task.commitBundleTransaction(bundle, chain, common.Address{}, nil)
+	assert.EqualError(t, err, "bad tx")
+	assert.Equal(t, uint64(params.BlobTxBlobGasPerBlob), *task.header.BlobGasUsed)
+	assert.Equal(t, 1, task.blobs)
 }

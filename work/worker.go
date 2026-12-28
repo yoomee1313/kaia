@@ -963,6 +963,10 @@ func (env *Task) commitBundleTransaction(bundle *builder.Bundle, bc BlockChain, 
 	lastSnapshot := env.state.Copy()
 	gasUsedSnapshot := env.header.GasUsed
 	blobGasUsedSnapshot := env.header.BlobGasUsed
+	if blobGasUsedSnapshot != nil {
+		blobGasUsed := *blobGasUsedSnapshot
+		blobGasUsedSnapshot = &blobGasUsed
+	}
 	blobsSnapshot := env.blobs
 	tcountSnapshot := env.tcount
 	txs := []*types.Transaction{}
