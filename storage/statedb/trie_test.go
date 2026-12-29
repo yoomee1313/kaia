@@ -43,6 +43,7 @@ import (
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func init() {
@@ -354,6 +355,54 @@ func TestStorageTrie(t *testing.T) {
 	trie = newStorageTrie(true)
 	root, _ = trie.CommitExt(nil)
 	assert.False(t, root.IsZeroExtended())
+}
+
+// Tests that TryGetNode returns the nodes whose hash is the merkle hash, with and without live pruning.
+func TestTryGetNodeMerkleHash(t *testing.T) {
+	collect := func(pruning bool) (common.Hash, [][]byte) {
+		dbm := database.NewMemoryDBManager()
+		if pruning {
+			NewDatabase(dbm, nil).writePruningEnabled()
+		}
+		db := NewDatabase(dbm, nil)
+		trie, _ := newMerkleTrie(common.Hash{}, db, nil)
+		for i := range 500 {
+			hash := crypto.Keccak256(big.NewInt(int64(i)).Bytes())
+			trie.Update(hash[:4], hash[:1+i%32]) // short keys, so that some leaves are embedded in their parent
+		}
+		root, err := trie.Commit(nil)
+		require.NoError(t, err)
+		require.NoError(t, db.Commit(root, false, 0))
+
+		trie, err = newMerkleTrie(root, db, nil)
+		require.NoError(t, err)
+
+		var (
+			nodes    [][]byte
+			embedded int
+		)
+		for it := trie.NodeIterator(nil); it.Next(true); {
+			if it.Leaf() {
+				continue
+			}
+			if common.EmptyHash(it.Hash()) {
+				embedded++
+				continue
+			}
+			node, _, err := trie.TryGetNode(hexToCompact(it.Path()))
+			require.NoError(t, err)
+			require.Equal(t, it.Hash(), crypto.Keccak256Hash(node))
+			nodes = append(nodes, node)
+		}
+		require.NotEmpty(t, nodes)
+		require.NotZero(t, embedded)
+		return root, nodes
+	}
+
+	root, nodes := collect(false)
+	pruningRoot, pruningNodes := collect(true)
+	require.Equal(t, root, pruningRoot)
+	require.Equal(t, nodes, pruningNodes)
 }
 
 func TestPruningByUpdate(t *testing.T) {

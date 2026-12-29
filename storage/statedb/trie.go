@@ -202,6 +202,7 @@ func (t *merkleTrie) tryGet(origNode node, key []byte, pos int) (value []byte, n
 
 // TryGetNode attempts to retrieve a trie node by compact-encoded path. It is not
 // possible to use keybyte-encoding as the path might contain odd nibbles.
+// The node is returned in the encoding for merkle hashing, i.e. without ExtHash extensions.
 func (t *merkleTrie) TryGetNode(path []byte) ([]byte, int, error) {
 	item, newroot, resolved, err := t.tryGetNode(t.root, compactToHex(path), 0)
 	if err != nil {
@@ -223,9 +224,8 @@ func (t *merkleTrie) tryGetNode(origNode node, path []byte, pos int) (item []byt
 	}
 	// If we reached the requested path, return the current node
 	if pos >= len(path) {
-		// Although we most probably have the original node expanded, encoding
-		// that into consensus form can be nasty (needs to cascade down) and
-		// time consuming. Instead, just pull the hash up from disk directly.
+		// The original node may be expanded or not. Resolve it by its hash, so that
+		// its children are not expanded and encoding it does not cascade down.
 		var hash hashNode
 		if node, ok := origNode.(hashNode); ok {
 			hash = node
@@ -235,7 +235,15 @@ func (t *merkleTrie) tryGetNode(origNode node, path []byte, pos int) (item []byt
 		if hash == nil {
 			return nil, origNode, 0, errors.New("non-consensus node")
 		}
-		blob, err := t.db.nodeBlob(common.BytesToExtHash(hash))
+		n, err := t.resolveHash(hash, path)
+		if err != nil {
+			return nil, origNode, 1, err
+		}
+		hasher := newHasher(nil)
+		defer returnHasherToPool(hasher)
+
+		collapsed, _ := hasher.hashChildren(n, nil, false)
+		blob, err := rlp.EncodeToBytes(hasher.nodeForHashing(collapsed))
 		return blob, origNode, 1, err
 	}
 	// Path still needs to be traversed, descend into children

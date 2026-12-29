@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/kaiachain/kaia/blockchain/types/account"
 	"github.com/kaiachain/kaia/common"
 )
 
@@ -312,10 +313,10 @@ func (fi *fastIterator) Hash() common.Hash {
 	return fi.iterators[0].it.Hash()
 }
 
-// Account returns the current account blob.
+// Account returns the current account blob, without ExtHash extensions.
 // Note the returned account is not a copy, please don't modify it.
 func (fi *fastIterator) Account() []byte {
-	return fi.curAccount
+	return account.UnextendSerializedAccount(fi.curAccount)
 }
 
 // Slot returns the current storage slot.
