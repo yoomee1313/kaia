@@ -140,12 +140,12 @@ func NewDatabaseWithNewCache(db database.DBManager, cacheConfig *statedb.TrieNod
 	}
 }
 
-// NewDatabaseWithExistingCache creates a backing store for state with given cache. The returned database
-// is safe for concurrent use and retains a lot of collapsed RLP trie nodes in a
-// large memory cache.
-func NewDatabaseWithExistingCache(db database.DBManager, cache statedb.TrieNodeCache) Database {
+// NewIsolatedDatabase creates a backing store for state on the disk database and
+// the trie node cache of trieDB. The tries committed to the memory of the returned
+// database stay out of trieDB.
+func NewIsolatedDatabase(trieDB *statedb.Database) Database {
 	return &cachingDB{
-		db:            statedb.NewDatabaseWithExistingCache(db, cache),
+		db:            trieDB.Isolated(),
 		codeSizeCache: getCodeSizeCache(),
 		codeCache:     lru.NewSizeConstrainedCache[common.Hash, []byte](codeCacheSize),
 	}

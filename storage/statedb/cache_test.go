@@ -19,12 +19,14 @@
 package statedb
 
 import (
+	"bytes"
 	"os"
 	"reflect"
 	"runtime"
 	"testing"
 
 	"github.com/kaiachain/kaia/common"
+	"github.com/kaiachain/kaia/storage/database"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -82,4 +84,38 @@ func TestFastCache_SaveAndLoad(t *testing.T) {
 	for idx, key := range keys {
 		assert.Equal(t, fastCacheFromFile.Get(key), vals[idx])
 	}
+}
+
+// TestDatabase_Isolated tests that an isolated database shares the disk and the
+// trie node cache with the original, but not the trie nodes in memory.
+func TestDatabase_Isolated(t *testing.T) {
+	db := NewDatabaseWithNewCache(database.NewMemoryDBManager(), &TrieNodeCacheConfig{
+		CacheType:         CacheTypeLocal,
+		LocalCacheSizeMiB: 10,
+	})
+	commit := func(db *Database, key string) common.Hash {
+		trie, err := NewTrie(common.Hash{}, db, nil)
+		assert.NoError(t, err)
+		trie.Update([]byte(key), bytes.Repeat([]byte{1}, 40))
+		root, err := trie.Commit(nil)
+		assert.NoError(t, err)
+		return root
+	}
+	has := func(db *Database, root common.Hash) bool {
+		_, err := NewTrie(root, db, nil)
+		return err == nil
+	}
+
+	isolated := db.Isolated()
+	inDB, inIsolated := commit(db, "a"), commit(isolated, "b")
+	assert.True(t, has(db, inDB))
+	assert.True(t, has(isolated, inIsolated))
+	assert.False(t, has(db, inIsolated))
+	assert.False(t, has(isolated, inDB))
+
+	assert.NoError(t, db.Commit(inDB, false, 0))
+	assert.True(t, has(isolated, inDB))
+
+	db.trieNodeCache.Set([]byte("key"), []byte("value"))
+	assert.Equal(t, []byte("value"), isolated.trieNodeCache.Get([]byte("key")))
 }

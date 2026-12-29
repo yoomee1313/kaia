@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/VictoriaMetrics/fastcache"
 	"github.com/alecthomas/units"
 	lru "github.com/hashicorp/golang-lru"
 	"github.com/kaiachain/kaia/blockchain/state"
@@ -441,7 +440,6 @@ func (bc *BlockChain) warmUpTrieCache(mainTrieDB *statedb.Database, minLoad uint
 ) {
 	defer func() { bc.quitWarmUp = nil }()
 
-	cache := mainTrieDB.TrieNodeCache()
 	mainTrieCacheLimit := mainTrieDB.GetTrieNodeLocalCacheByteLimit()
 	if minLoad == 0 {
 		minLoad = DefaultWarmUpMinLoad
@@ -457,18 +455,16 @@ func (bc *BlockChain) warmUpTrieCache(mainTrieDB *statedb.Database, minLoad uint
 	)
 
 	updateContext := func() {
-		switch c := cache.(type) {
-		case *statedb.FastCache:
-			stats := c.UpdateStats().(fastcache.Stats)
-			progress = stats.BytesSize * 100 / mainTrieCacheLimit
+		if cachedSize, ok := mainTrieDB.TrieNodeLocalCacheBytes(); ok {
+			progress = cachedSize * 100 / mainTrieCacheLimit
 			context = []interface{}{
 				"warmUpCnt", trieReadCnt,
 				"cacheLimit", units.Base2Bytes(mainTrieCacheLimit).String(),
-				"cachedSize", units.Base2Bytes(stats.BytesSize).String(),
+				"cachedSize", units.Base2Bytes(cachedSize).String(),
 				"progress", progress,
 				"elapsed", time.Since(started),
 			}
-		default:
+		} else {
 			context = []interface{}{
 				"warmUpCnt", trieReadCnt,
 				"cacheLimit", units.Base2Bytes(mainTrieCacheLimit).String(),
@@ -561,11 +557,10 @@ func (bc *BlockChain) StartCollectingTrieStats(contractAddr common.Address) erro
 	}
 
 	mainTrieDB := bc.StateCache().TrieDB()
-	cache := mainTrieDB.TrieNodeCache()
-	if cache == nil {
+	if !mainTrieDB.HasTrieNodeCache() {
 		return fmt.Errorf("target cache is nil")
 	}
-	db := state.NewDatabaseWithExistingCache(bc.db, cache)
+	db := state.NewIsolatedDatabase(mainTrieDB)
 
 	startNode := block.Root().ExtendZero()
 	// If the contractAddr is given, start collecting stats from the root of storage trie
@@ -684,11 +679,10 @@ func (bc *BlockChain) prepareWarmUp() (*types.Block, state.Database, *statedb.Da
 	}
 
 	mainTrieDB := bc.StateCache().TrieDB()
-	cache := mainTrieDB.TrieNodeCache()
-	if cache == nil {
+	if !mainTrieDB.HasTrieNodeCache() {
 		return nil, nil, nil, fmt.Errorf("target cache is nil")
 	}
-	db := state.NewDatabaseWithExistingCache(bc.db, cache)
+	db := state.NewIsolatedDatabase(mainTrieDB)
 	return block, db, mainTrieDB, nil
 }
 

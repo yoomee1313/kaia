@@ -88,7 +88,7 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 		if preferDisk {
 			// Create an ephemeral trie.Database for isolating the live one. Otherwise
 			// the internal junks created by tracing will be persisted into the disk.
-			database = state.NewDatabaseWithExistingCache(cn.ChainDB(), cn.blockchain.StateCache().TrieDB().TrieNodeCache())
+			database = state.NewIsolatedDatabase(cn.blockchain.StateCache().TrieDB())
 			if statedb, err = state.New(block.Root(), database, nil, nil); err == nil {
 				logger.Info("Found disk backend for state trie", "root", block.Root(), "number", block.Number())
 				return statedb, noopReleaser, nil
@@ -103,7 +103,7 @@ func (cn *CN) stateAtBlock(ctx context.Context, block *types.Block, reexec uint6
 
 		// Create an ephemeral trie.Database for isolating the live one. Otherwise
 		// the internal junks created by tracing will be persisted into the disk.
-		database = state.NewDatabaseWithExistingCache(cn.ChainDB(), cn.blockchain.StateCache().TrieDB().TrieNodeCache())
+		database = state.NewIsolatedDatabase(cn.blockchain.StateCache().TrieDB())
 
 		// If we didn't check the live database, do check state over ephemeral database,
 		// otherwise we would rewind past a persisted block (specific corner case is

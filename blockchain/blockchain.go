@@ -1173,9 +1173,7 @@ func (bc *BlockChain) Stop() {
 		logger.Error("Failed to find recent block from persistent", "blockNumber", number)
 		triedb.Stop(number)
 	}
-	if triedb.TrieNodeCache() != nil {
-		_ = triedb.TrieNodeCache().Close()
-	}
+	triedb.CloseTrieNodeCache()
 
 	if bc.vmConfig.EnableOpDebug {
 		vm.PrintOpCodeExecTime()

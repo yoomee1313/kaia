@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/VictoriaMetrics/fastcache"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/prque"
 	"github.com/kaiachain/kaia/log"
@@ -348,15 +349,15 @@ func NewDatabaseWithNewCache(diskDB database.DBManager, cacheConfig *TrieNodeCac
 	}
 }
 
-// NewDatabaseWithExistingCache creates a new trie database to store ephemeral trie content
-// before its written out to disk or garbage collected. It also acts as a read cache
-// for nodes loaded from disk.
-func NewDatabaseWithExistingCache(diskDB database.DBManager, cache TrieNodeCache) *Database {
+// Isolated returns a new trie database on the disk database and the trie node
+// cache of db, with no trie node in memory. The tries committed to its memory
+// stay out of db.
+func (db *Database) Isolated() *Database {
 	return &Database{
-		diskDB:        diskDB,
+		diskDB:        db.diskDB,
 		nodes:         map[common.ExtHash]*cachedNode{{}: {}},
 		preimages:     make(map[common.Hash][]byte),
-		trieNodeCache: cache,
+		trieNodeCache: db.trieNodeCache,
 	}
 }
 
@@ -379,14 +380,26 @@ func (db *Database) DiskDB() database.DBManager {
 	return db.diskDB
 }
 
-// TrieNodeCache retrieves the trieNodeCache of the trie database.
-func (db *Database) TrieNodeCache() TrieNodeCache {
-	return db.trieNodeCache
+// HasTrieNodeCache returns whether the trie database has a trie node cache.
+func (db *Database) HasTrieNodeCache() bool {
+	return db.trieNodeCache != nil
 }
 
-// GetTrieNodeCacheConfig returns the configuration of TrieNodeCache.
-func (db *Database) GetTrieNodeCacheConfig() *TrieNodeCacheConfig {
-	return db.trieNodeCacheConfig
+// TrieNodeLocalCacheBytes returns the byte size of the trie nodes in the cache,
+// or false if the cache is not a local one.
+func (db *Database) TrieNodeLocalCacheBytes() (uint64, bool) {
+	cache, ok := db.trieNodeCache.(*FastCache)
+	if !ok {
+		return 0, false
+	}
+	return cache.UpdateStats().(fastcache.Stats).BytesSize, true
+}
+
+// CloseTrieNodeCache closes the trie node cache, if any.
+func (db *Database) CloseTrieNodeCache() {
+	if db.trieNodeCache != nil {
+		_ = db.trieNodeCache.Close()
+	}
 }
 
 // GetTrieNodeLocalCacheByteLimit returns the byte size of trie node cache.

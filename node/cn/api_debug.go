@@ -104,7 +104,7 @@ func (api *DebugCNAPI) DumpStateTrie(ctx context.Context, blockNrOrHash rpc.Bloc
 		Tries: make([]Trie, 0),
 	}
 
-	db := state.NewDatabaseWithExistingCache(api.cn.chainDB, api.cn.blockchain.StateCache().TrieDB().TrieNodeCache())
+	db := state.NewIsolatedDatabase(api.cn.blockchain.StateCache().TrieDB())
 	stateDB, err := state.New(block.Root(), db, nil, nil)
 	if err != nil {
 		return DumpStateTrieResult{}, err
