@@ -739,15 +739,22 @@ func (kCfg *KaiaConfig) SetKaiaConfig(ctx *cli.Context, stack *node.Node) {
 	cfg.TrieNodeCacheConfig = statedb.TrieNodeCacheConfig{
 		CacheType: statedb.TrieNodeCacheType(ctx.String(TrieNodeCacheTypeFlag.
 			Name)).ToValid(),
-		NumFetcherPrefetchWorker:  ctx.Int(NumFetcherPrefetchWorkerFlag.Name),
-		UseSnapshotForPrefetch:    ctx.Bool(UseSnapshotForPrefetchFlag.Name),
-		LocalCacheSizeMiB:         ctx.Int(TrieNodeCacheLimitFlag.Name),
-		FastCacheFileDir:          ctx.String(DataDirFlag.Name) + "/fastcache",
-		FastCacheSavePeriod:       ctx.Duration(TrieNodeCacheSavePeriodFlag.Name),
-		RedisEndpoints:            ctx.StringSlice(TrieNodeCacheRedisEndpointsFlag.Name),
-		RedisClusterEnable:        ctx.Bool(TrieNodeCacheRedisClusterFlag.Name),
-		RedisPublishBlockEnable:   ctx.Bool(TrieNodeCacheRedisPublishBlockFlag.Name),
-		RedisSubscribeBlockEnable: ctx.Bool(TrieNodeCacheRedisSubscribeBlockFlag.Name),
+		NumFetcherPrefetchWorker: ctx.Int(NumFetcherPrefetchWorkerFlag.Name),
+		UseSnapshotForPrefetch:   ctx.Bool(UseSnapshotForPrefetchFlag.Name),
+		LocalCacheSizeMiB:        ctx.Int(TrieNodeCacheLimitFlag.Name),
+		FastCacheFileDir:         ctx.String(DataDirFlag.Name) + "/fastcache",
+		FastCacheSavePeriod:      ctx.Duration(TrieNodeCacheSavePeriodFlag.Name),
+		RedisEndpoints:           ctx.StringSlice(TrieNodeCacheRedisEndpointsFlag.Name),
+		RedisClusterEnable:       ctx.Bool(TrieNodeCacheRedisClusterFlag.Name),
+	}
+	publish, subscribe := ctx.Bool(TrieNodeCacheRedisPublishBlockFlag.Name), ctx.Bool(TrieNodeCacheRedisSubscribeBlockFlag.Name)
+	if publish || subscribe {
+		cfg.KESConfig = &blockchain.KESConfig{
+			RedisEndpoints:     ctx.StringSlice(TrieNodeCacheRedisEndpointsFlag.Name),
+			RedisClusterEnable: ctx.Bool(TrieNodeCacheRedisClusterFlag.Name),
+			PublishBlock:       publish,
+			SubscribeBlock:     subscribe,
+		}
 	}
 
 	if ctx.IsSet(VMEnableDebugFlag.Name) {

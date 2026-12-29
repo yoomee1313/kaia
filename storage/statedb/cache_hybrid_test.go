@@ -67,7 +67,7 @@ func TestHybridCache_Get(t *testing.T) {
 
 	// Prepare caches to be integrated with a hybrid cache
 	localCache := newFastCache(getTestHybridConfig())
-	remoteCache, err := newRedisCache(getTestHybridConfig())
+	remoteCache, err := NewRedisCache(getTestHybridConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestHybridCache_Has(t *testing.T) {
 
 	// Prepare caches to be integrated with a hybrid cache
 	localCache := newFastCache(getTestHybridConfig())
-	remoteCache, err := newRedisCache(getTestHybridConfig())
+	remoteCache, err := NewRedisCache(getTestHybridConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

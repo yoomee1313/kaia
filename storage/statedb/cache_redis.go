@@ -80,9 +80,9 @@ func newRedisClient(endpoints []string, isCluster bool) (redis.UniversalClient, 
 	}), nil
 }
 
-// newRedisCache creates a redis cache containing redis client, setItemCh and pubSub.
+// NewRedisCache creates a redis cache containing redis client, setItemCh and pubSub.
 // It generates worker goroutines to process Set commands asynchronously.
-func newRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
+func NewRedisCache(config *TrieNodeCacheConfig) (*RedisCache, error) {
 	cli, err := newRedisClient(config.RedisEndpoints, config.RedisClusterEnable)
 	if err != nil {
 		logger.Error("failed to create a redis client", "err", err, "endpoint", config.RedisEndpoints,
@@ -165,10 +165,6 @@ func (cache *RedisCache) PublishBlock(msg string) error {
 
 func (cache *RedisCache) SubscribeBlockCh() <-chan *redis.Message {
 	return cache.subscribe(redisSubscriptionChannelBlock).ChannelSize(redisSubscriptionChannelSize)
-}
-
-func (cache *RedisCache) UnsubscribeBlock() error {
-	return cache.pubSub.Unsubscribe(redisSubscriptionChannelBlock)
 }
 
 func (cache *RedisCache) UpdateStats() interface{} {

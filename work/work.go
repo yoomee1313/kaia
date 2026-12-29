@@ -322,10 +322,6 @@ type BlockChain interface {
 	// Save trie node cache to this
 	SaveTrieNodeCacheToDisk() error
 
-	// KES
-	BlockSubscriptionLoop(pool *blockchain.TxPool)
-	CloseBlockSubscriptionLoop()
-
 	// read-only mode
 	CurrentBlockUpdateLoop(pool *blockchain.TxPool)
 

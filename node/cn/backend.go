@@ -286,6 +286,7 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 			TriesInMemory:        config.TriesInMemory,
 			LivePruningRetention: config.LivePruningRetention,
 			TrieNodeCacheConfig:  &config.TrieNodeCacheConfig,
+			KESConfig:            config.KESConfig,
 			SenderTxHashIndexing: config.SenderTxHashIndexing,
 			SnapshotCacheSize:    config.SnapshotCacheSize,
 			SnapshotAsyncGen:     config.SnapshotAsyncGen,
@@ -463,11 +464,6 @@ func New(ctx *node.ServiceContext, config *Config) (*CN, error) {
 				}
 			}
 		}()
-	}
-
-	// Only for KES nodes
-	if config.TrieNodeCacheConfig.RedisSubscribeBlockEnable {
-		go cn.blockchain.BlockSubscriptionLoop(cn.txPool.(*blockchain.TxPool))
 	}
 
 	if config.DBType == database.RocksDB && config.RocksDBConfig.Secondary {

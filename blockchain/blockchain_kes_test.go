@@ -19,19 +19,24 @@
 package blockchain
 
 import (
+	"math/big"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/influxdata/influxdb/pkg/deep"
-	"github.com/kaiachain/kaia/blockchain/state"
 	"github.com/kaiachain/kaia/blockchain/types"
+	"github.com/kaiachain/kaia/blockchain/vm"
 	"github.com/kaiachain/kaia/common"
 	"github.com/kaiachain/kaia/common/hexutil"
+	"github.com/kaiachain/kaia/consensus/faker"
+	"github.com/kaiachain/kaia/crypto"
+	"github.com/kaiachain/kaia/params"
 	"github.com/kaiachain/kaia/rlp"
 	"github.com/kaiachain/kaia/storage/database"
-	mock_statedb "github.com/kaiachain/kaia/storage/statedb/mocks"
+	"github.com/kaiachain/kaia/storage/statedb"
+	"github.com/stretchr/testify/require"
 )
 
 func getTestBlock(t *testing.T) types.Block {
@@ -98,10 +103,17 @@ func getTestLogs(t *testing.T) ([]*types.Receipt, []*types.LogForStorage, []byte
 	return testReceipts, testStorageLogs, encodedBlockLogs
 }
 
+func newTestKESRedis(t *testing.T, mr *miniredis.Miniredis) *statedb.RedisCache {
+	cache, err := statedb.NewRedisCache(&statedb.TrieNodeCacheConfig{RedisEndpoints: []string{mr.Addr()}})
+	require.NoError(t, err)
+	t.Cleanup(func() { cache.Close() })
+	return cache
+}
+
 func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
-	defer mockCtrl.Finish()
-	mockTrieNodeCache := mock_statedb.NewMockTrieNodeCache(mockCtrl)
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
 
 	chainCh := make(chan ChainEvent)
 	logsCh := make(chan []*types.Log)
@@ -109,7 +121,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 	defer close(logsCh)
 
 	// prepare Blockchain to be tested
-	bc := BlockChain{stateCache: state.NewDatabaseWithExistingCache(database.NewMemoryDBManager(), mockTrieNodeCache)}
+	bc := BlockChain{kesRedis: newTestKESRedis(t, mr)}
 	bc.SubscribeChainEvent(chainCh)
 	bc.SubscribeLogsEvent(logsCh)
 
@@ -154,7 +166,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 
 	// in normal case, block logs are retrieved by remote cache
 	{
-		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return(encodedBlockLogs).Times(1)
+		bc.kesRedis.Set(blockLogsKey, encodedBlockLogs)
 		bc.db = nil
 
 		go checkSubscribedData()
@@ -169,7 +181,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 
 	// if remote cache has invalid block logs, block logs are retrieved by database
 	{
-		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return([]byte{0x1, 0x2}).Times(1)
+		bc.kesRedis.Set(blockLogsKey, []byte{0x1, 0x2})
 		bc.db = NewChainDB(database.NewMemoryDBManager())
 		bc.db.writeReceipts(block.Hash(), block.NumberU64(), receipts)
 
@@ -185,7 +197,7 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 
 	// if remote cache doesn't have block logs, block logs are retrieved by database
 	{
-		mockTrieNodeCache.EXPECT().Get(blockLogsKey).Return(nil).Times(1)
+		mr.FlushAll()
 		bc.db = NewChainDB(database.NewMemoryDBManager())
 		bc.db.writeReceipts(block.Hash(), block.NumberU64(), receipts)
 
@@ -198,4 +210,104 @@ func TestBlockChain_sendKESSubscriptionData(t *testing.T) {
 			t.Fatal("timeout")
 		}
 	}
+}
+
+// TestBlockChain_KES checks that a service node follows the blocks of the node
+// that inserts them, including the ones whose message was missed. Its
+// transaction pool stores the known blob sidecars and requests the others.
+func TestBlockChain_KES(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+
+	var (
+		key, _ = crypto.GenerateKey()
+		addr   = crypto.PubkeyToAddress(key.PublicKey)
+		config = params.TestKaiaConfig("osaka")
+		db     = database.NewMemoryDBManager() // shared by the KES nodes
+		sealer = faker.NewFaker()
+	)
+	config.Governance.KIP71.LowerBoundBaseFee = 1
+	config.Governance.KIP71.UpperBoundBaseFee = 1
+	gspec := &Genesis{
+		Config: config,
+		Alloc:  GenesisAlloc{addr: {Balance: new(big.Int).Mul(big.NewInt(100), big.NewInt(params.KAIA))}},
+	}
+	genesis := gspec.MustCommit(db)
+
+	newChain := func(kesConfig *KESConfig) *BlockChain {
+		chain, err := NewBlockChain(db, &CacheConfig{
+			ArchiveMode:         true,
+			CacheSize:           512,
+			BlockInterval:       DefaultBlockInterval,
+			TriesInMemory:       DefaultTriesInMemory,
+			TrieNodeCacheConfig: statedb.GetEmptyTrieNodeCacheConfig(),
+			KESConfig:           kesConfig,
+		}, config, sealer, vm.Config{})
+		require.NoError(t, err)
+		return chain
+	}
+	numSubscribers := func() int {
+		return mr.PubSubNumSub("latestBlock")["latestBlock"]
+	}
+
+	service := newChain(&KESConfig{RedisEndpoints: []string{mr.Addr()}, SubscribeBlock: true})
+	defer service.Stop()
+	require.Eventually(t, func() bool { return numSubscribers() == 1 }, 5*time.Second, time.Millisecond)
+
+	poolConfig := testTxPoolConfig
+	poolConfig.BlobStorageConfig = &BlobStorageConfig{
+		BaseDir:   t.TempDir(),
+		Retention: 200 * 365 * 24 * time.Hour, // the test blocks are from 1970
+	}
+	pool := NewTxPool(poolConfig, config, service, &dummyGovModule{chainConfig: config})
+	defer pool.Stop()
+
+	// The service node knows the sidecar of the first transaction only.
+	var txs types.Transactions
+	for nonce := uint64(0); nonce < 2; nonce++ {
+		txs = append(txs, blobTransaction(nonce, 100000, newGkei(50), newGkei(1), big.NewInt(1000000), key, 1, nil))
+	}
+	require.NoError(t, pool.AddLocal(txs[0]))
+
+	// The first block is inserted without being published, as if its message was missed.
+	silent := newChain(nil)
+	blocks, _ := GenerateChain(config, genesis, sealer, db, len(txs), func(i int, b *BlockGen) {
+		b.SetRewardbase(common.Address{1})
+		b.SetBlobGasUsed(uint64(params.BlobTxBlobGasPerBlob))
+		b.SetExcessBlobGas(0)
+		b.AddTxWithChain(silent, txs[i].WithoutBlobTxSidecar())
+	})
+	_, err = silent.InsertChain(blocks[:1])
+	require.NoError(t, err)
+	silent.Stop()
+
+	publisher := newChain(&KESConfig{RedisEndpoints: []string{mr.Addr()}, PublishBlock: true})
+	defer publisher.Stop()
+	_, err = publisher.InsertChain(blocks[1:])
+	require.NoError(t, err)
+
+	// The known sidecar is stored, and the other is requested from the peers.
+	require.Eventually(t, func() bool {
+		sidecar, err := pool.GetBlobSidecarFromStorage(blocks[0].Number(), 0)
+		return err == nil && sidecar != nil
+	}, 5*time.Second, 50*time.Millisecond)
+	select {
+	case missing := <-pool.SubscribeMissingBlobSidecars():
+		require.Equal(t, txs[1].Hash(), missing.TxHash)
+		require.Equal(t, blocks[1].Number(), missing.BlockNum)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the missing sidecar is not requested")
+	}
+
+	// The chain and the transaction pool follow the new head.
+	require.Equal(t, blocks[1].Hash(), service.CurrentBlock().Hash())
+	require.Eventually(t, func() bool {
+		pending, queued := pool.Stats()
+		return pending == 0 && queued == 0 && pool.GetPendingNonce(addr) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+
+	// The subscription ends with the chain.
+	service.Stop()
+	require.Eventually(t, func() bool { return numSubscribers() == 0 }, 5*time.Second, time.Millisecond)
 }

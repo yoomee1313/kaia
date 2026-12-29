@@ -51,7 +51,7 @@ func TestSubscription(t *testing.T) {
 	wg := sync.WaitGroup{}
 
 	wg.Go(func() {
-		cache, err := newRedisCache(getTestRedisConfig())
+		cache, err := NewRedisCache(getTestRedisConfig())
 		assert.Nil(t, err)
 
 		ch := cache.SubscribeBlockCh()
@@ -73,7 +73,7 @@ func TestSubscription(t *testing.T) {
 	})
 	time.Sleep(sleepDurationForAsyncBehavior)
 
-	cache, err := newRedisCache(getTestRedisConfig())
+	cache, err := NewRedisCache(getTestRedisConfig())
 	assert.Nil(t, err)
 
 	if err := cache.PublishBlock(msg1); err != nil {
@@ -91,7 +91,7 @@ func TestSubscription(t *testing.T) {
 func TestRedisCache(t *testing.T) {
 	storage.SkipLocalTest(t)
 
-	cache, err := newRedisCache(getTestRedisConfig())
+	cache, err := NewRedisCache(getTestRedisConfig())
 	assert.Nil(t, err)
 
 	key, value := randBytes(32), randBytes(500)
@@ -109,7 +109,7 @@ func TestRedisCache(t *testing.T) {
 func TestRedisCache_Set_LargeData(t *testing.T) {
 	storage.SkipLocalTest(t)
 
-	cache, err := newRedisCache(getTestRedisConfig())
+	cache, err := NewRedisCache(getTestRedisConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestRedisCache_Set_LargeData(t *testing.T) {
 func TestRedisCache_SetAsync(t *testing.T) {
 	storage.SkipLocalTest(t)
 
-	cache, err := newRedisCache(getTestRedisConfig())
+	cache, err := NewRedisCache(getTestRedisConfig())
 	assert.Nil(t, err)
 
 	key, value := randBytes(32), randBytes(500)
@@ -144,7 +144,7 @@ func TestRedisCache_SetAsync(t *testing.T) {
 func TestRedisCache_SetAsync_LargeData(t *testing.T) {
 	storage.SkipLocalTest(t)
 
-	cache, err := newRedisCache(getTestRedisConfig())
+	cache, err := NewRedisCache(getTestRedisConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestRedisCache_SetAsync_LargeData(t *testing.T) {
 func TestRedisCache_SetAsync_LargeNumberItems(t *testing.T) {
 	storage.SkipLocalTest(t)
 
-	cache, err := newRedisCache(getTestRedisConfig())
+	cache, err := NewRedisCache(getTestRedisConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -136,6 +136,7 @@ type Config struct {
 	SenderTxHashIndexing bool
 	ParallelDBWrite      bool
 	TrieNodeCacheConfig  statedb.TrieNodeCacheConfig
+	KESConfig            *blockchain.KESConfig `toml:",omitempty"` // nil if the node is not a KES node
 	SnapshotCacheSize    int
 	SnapshotAsyncGen     bool
 
